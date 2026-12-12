@@ -201,7 +201,6 @@ final class Social {
         penBtn.setTextColor(on ? 0xFF061226 : 0xFFF4F8FF);
         if (penTools == null) buildPenTools();
         penTools.setVisibility(on ? View.VISIBLE : View.GONE);
-        clearBtn.setVisibility(iAmHost ? View.VISIBLE : View.GONE);
         if (on && penColor == 0) {
             int mine = parse(myColor, PEN_COLORS[5]);
             int pick = PEN_COLORS[5];
@@ -212,7 +211,7 @@ final class Social {
         if (on) a.osd("Pen on: draw on the picture, everyone sees it. Tap the pen again to stop.", 3000);
     }
 
-    /** The colours, the eraser and (for the host) "erase everything", beside the buttons while the pen is on. */
+    /** The colours, the eraser and "erase everything", beside the buttons while the pen is on (everyone can erase anything). */
     void buildPenTools() {
         penTools = new LinearLayout(a);
         penTools.setOrientation(LinearLayout.VERTICAL);
@@ -273,9 +272,8 @@ final class Social {
         draw.invalidate();
     }
 
-    /** The host wipes every line, everyone's. */
+    /** Wipes every line, everyone's (anyone in the room can). */
     void clearAll() {
-        if (!iAmHost) return;
         draw.endMine();
         draw.clear();
         sendDraw("c|0|1||clear");
@@ -465,7 +463,7 @@ final class Social {
             if (!first && Math.hypot(x - lx, y - ly) < dp(1.5f)) return;
             lx = x; ly = y;
             if (mine != null) { if (!first) mine.path.lineTo(x, y); mine.pts.add(new float[] { x, y }); }
-            else { eraseAt(x, y, "me", iAmHost); ring = true; rx = x; ry = y; }
+            else { eraseAt(x, y, "me", true); ring = true; rx = x; ry = y; }
             RectF r = minePic;
             int nx = Math.round(Math.max(0, Math.min(1, (x - r.left) / r.width())) * 1000), ny = Math.round(Math.max(0, Math.min(1, (y - r.top) / r.height())) * 1000);
             if (pts.length() > 0) pts.append(',');
@@ -497,12 +495,12 @@ final class Social {
             boolean host = from != null && from.startsWith("h:");
             String by = from != null && from.length() > 2 ? from.substring(2) : String.valueOf(name);
             String mode = f[4];
-            if ("clear".equals(mode)) { if (host) { endMine(); clear(); } return; }
+            if ("clear".equals(mode)) { endMine(); clear(); return; }
             if ("erase".equals(mode)) {
                 RectF r = picture();
                 String[] n = f[3].isEmpty() ? new String[0] : f[3].split(",");
                 for (int i = 0; i + 1 < n.length; i += 2) {
-                    try { eraseAt(r.left + Integer.parseInt(n[i]) / 1000f * r.width(), r.top + Integer.parseInt(n[i + 1]) / 1000f * r.height(), by, host); } catch (NumberFormatException e) { }
+                    try { eraseAt(r.left + Integer.parseInt(n[i]) / 1000f * r.width(), r.top + Integer.parseInt(n[i + 1]) / 1000f * r.height(), by, true); } catch (NumberFormatException e) { }
                 }
                 invalidate();
                 return;

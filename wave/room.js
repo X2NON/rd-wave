@@ -565,6 +565,7 @@ const Room = {
     m.from = this.s.id;
     m.mid = Math.random().toString(36).slice(2, 12);
     m.seq = this.s.seqN = (this.s.seqN || 0) + 1;
+    if (this.s.host) m.ht = Date.now();   // the host's clock, so guests can tell how old a position is
     return m;
   },
   /** A line in RD Wave's log about the room, so a room that didn't stay together can be looked into afterwards. */
@@ -717,7 +718,6 @@ const Room = {
       m.who = mem.name;
       if (m.k === 'game') { Games.hostOp(mem.id, m); return; }
       if (m.k !== 'chat' && m.k !== 'react' && m.k !== 'draw') return;
-      if (m.k === 'draw' && String(m.d).endsWith('|clear')) return;   // only the host erases everything
       // passed on to the other guests: without the guest's "to the host" address, or every other guest drops it as not theirs
       const fwd = Object.assign({}, m);
       delete fwd.to; delete fwd.not; delete fwd.via;
@@ -737,7 +737,7 @@ const Room = {
       case 'want': if (!mem.sender) mem.sender = new RoomSender(mem); mem.sender.want(m.gaps, m.f); break;
       case 'next': this.nextEp(s, mem.name); break;
       case 'ev': this.hostEvent(s, mem, m); break;
-      case 'ping': this.sendTo(mem.id, { type: 'pong', at: m.at }); break;
+      case 'ping': this.sendTo(mem.id, { type: 'pong', at: m.at, w: m.w }); break;
       case 'name': mem.name = String(m.name || mem.name).slice(0, 24); break;
     }
     this.changed();
@@ -811,7 +811,16 @@ const Room = {
       case 'cmd': this.onCmd(s, m); break;
       case 'soc': this.gotSoc(s, m); return;
       case 'nextfail': if (this.nextId) Next.say(this.nextId, String(m.text || '').slice(0, 200), true); break;
-      case 'pong': s.rtt = Math.max(20, Math.min(3000, performance.now() - m.at)); break;
+      case 'pong': {
+        s.rtt = Math.max(20, Math.min(3000, performance.now() - m.at));
+        // how far the host's clock is from ours, from the quickest of the last pings (the least held up)
+        if (m.ht && m.w) {
+          const rtt = Date.now() - m.w;
+          s.clk = (s.clk || []).concat({ rtt, off: m.ht - (m.w + rtt / 2) }).slice(-12);
+          s.off = s.clk.reduce((a, b) => b.rtt < a.rtt ? b : a).off;
+        }
+        break;
+      }
     }
     this.changed();
   },
@@ -850,6 +859,7 @@ const Room = {
         const want = hd ? (hd.paused ? hd.t : hd.t + (now - hd.at) / 1000) : 0;
         if (hd && now - hd.at < 4000 && !(s.mine.paused === hd.paused && Math.abs(s.mine.t - want) < 2)) s.play = { t: want, paused: hd.paused };
         else { s.held = null; s.play = { t: s.mine.t, paused: s.mine.paused }; }
+        s.playAt = s.mine.at || now;
       }
       this.autoWait(s);
     }
@@ -864,7 +874,7 @@ const Room = {
       return { id: m.id, name: m.name, stats: Object.assign({}, m.stats), online: !m.offline, link: p && p.open ? 'direct' : 'relay' };
     });
     const queue = (s.queue || []).map(q => ({ n: q.n, title: q.title, label: q.label || null, name: q.name, size: q.size, state: q.state }));
-    return { members: [me, ...others], video: this.publicVideo(s), phase: s.phase, play: s.play, lastT: s.lastT, queue };
+    return { members: [me, ...others], video: this.publicVideo(s), phase: s.phase, play: s.play, at: s.playAt || 0, lastT: s.lastT, queue };
   },
   publicVideo(s) {
     if (!s.video) return null;
@@ -1101,6 +1111,7 @@ const Room = {
     if (cmd === 'play') s.play.paused = false;
     if (cmd === 'pause') s.play.paused = true;
     if (cmd === 'seek') s.play.t = t;
+    if (cmd === 'play' || cmd === 'pause' || cmd === 'seek') s.playAt = Date.now();
     if (cmd === 'play' || cmd === 'pause' || cmd === 'seek') { s.held = { t: cmd === 'seek' ? t : s.play.t, paused: s.play.paused, at: Date.now() }; this.rlog('everyone: ' + cmd + ' at ' + clock(cmd === 'seek' ? t : s.play.t) + (note ? ' (' + note + ')' : '')); }
     this.toAll({ type: 'cmd', cmd, t, note: note || '' }, except);
     if (s.mine.open) await this.cmdMine(cmd, t, note);
@@ -1122,6 +1133,7 @@ const Room = {
       if (m.ev === 'play') s.play.paused = false;
       if (m.ev === 'pause') s.play.paused = true;
       s.play.t = m.t;
+      s.playAt = Date.now();
       s.held = { t: m.t, paused: s.play.paused, at: Date.now() };
       this.rlog(note + (mem ? ' (' + m.via + ')' : '') + '; telling everyone');
       this.toAll({ type: 'cmd', cmd: m.ev, t: m.t, note }, mem ? mem.id : null);
@@ -1176,7 +1188,7 @@ const Room = {
       this.openMine(s);
     }
     this.sendHost({ type: 'stats', stats: this.myStats(s) });
-    if (s.n % 3 === 0) this.sendHost({ type: 'ping', at: performance.now() });
+    if (s.n % 3 === 0 || (s.clk || []).length < 3) this.sendHost({ type: 'ping', at: performance.now(), w: Date.now() });
     s.status = Date.now() - s.lastHost > 20e3 ? 'lost' : 'in';
     this.changed();
   },
@@ -1185,7 +1197,7 @@ const Room = {
     if (!r) return;
     const before = s.video;
     s.roster = r;
-    s.play = r.play || s.play;
+    if (r.play) { s.play = r.play; s.playAt = r.at || 0; }
     s.lastT = r.lastT || 0;
     const wasPlaying = s.phase === 'playing';
     s.phase = r.phase;
@@ -1547,16 +1559,37 @@ const Room = {
     try {
       const me = await Host.pc('room/cmd', {});
       if (!me.open || this.s !== s) return;
-      const target = host.t + (host.paused ? 0 : s.rtt / 2000);
+      // how old the host's position is: by the host's clock when we know it (a message held up behind the
+      // video or on the relay arrives late by a different amount each time), else half a round trip
+      let age = s.rtt / 2000;
+      if (s.playAt && s.off != null) { const a = (Date.now() + s.off - s.playAt) / 1000; if (a > -0.5 && a < 8) age = Math.max(0, a); }
+      const target = host.t + (host.paused ? 0 : age);
       const drift = me.t - target;
+      if (Math.abs(drift) > 2.5) s.drifts = [];
       if (Math.abs(drift) > 2.5) { this.rlog('catching up: ' + Math.abs(drift).toFixed(1) + ' s ' + (drift > 0 ? 'ahead of' : 'behind') + ' ' + (s.hostName || 'the host') + ', going to ' + clock(target)); await this.cmdMine('seek', target); }
-      if (host.paused !== me.paused && !me.ended) { this.rlog('catching up: ' + (host.paused ? 'pausing' : 'playing') + ' like ' + (s.hostName || 'the host')); await this.cmdMine(host.paused ? 'pause' : 'play', target); }
-      // catch up gently (the players keep the pitch): from 0.35 s off until back within 0.1 s, so the speed
-      // doesn't flip back and forth around one line (each change of speed is a moment the sound can stumble)
-      const was = s.rate || 1, off = Math.abs(drift);
-      let rate = 1;
-      if (!host.paused && off <= 2.5 && (off > 0.35 || (was !== 1 && off > 0.1 && (drift > 0) === (was < 1)))) rate = drift > 0 ? 0.94 : 1.06;
-      if (rate !== was) { s.rate = rate; await this.cmdMine('rate', rate); }
+      if (host.paused !== me.paused && !me.ended) { s.drifts = []; this.rlog('catching up: ' + (host.paused ? 'pausing' : 'playing') + ' like ' + (s.hostName || 'the host')); await this.cmdMine(host.paused ? 'pause' : 'play', target); }
+      // catch up gently (the players keep the pitch). Each change of speed is a moment the sound can stumble,
+      // so only start on a steady reading (three in a row on the same side, the middle one 0.4 s or more off),
+      // keep going until steadily back within 0.12 s (or past it), and never start again within 4 s
+      const was = s.rate || 1, now = Date.now();
+      s.drifts = (s.drifts || []).concat(drift).slice(-3);
+      const ds = s.drifts.slice().sort((a, b) => a - b), mid = ds[1];
+      const steady = ds.length === 3 && (ds[0] > 0) === (ds[2] > 0) && Math.abs(mid) >= 0.4;
+      let rate = was;
+      if (host.paused || Math.abs(drift) > 2.5) rate = 1;
+      else if (was === 1) { if (steady && now - (s.rateAt || 0) > 4000) rate = mid > 0 ? 0.94 : 1.06; }
+      else {
+        // stop on a steady reading too: the last two both within 0.12 s, or both past the line (one stray reading isn't enough)
+        const l2 = s.drifts.slice(-2), past = d => (d > 0) !== (was < 1);
+        if (now - s.rateAt > 1500 && l2.length === 2 && (l2.every(d => Math.abs(d) < 0.12) || l2.every(past))) rate = 1;
+        else if (now - s.rateAt > 1500 && past(drift) && Math.abs(drift) > 0.6) rate = 1;   // clearly overshot
+      }
+      if (rate !== was) {
+        s.rate = rate; s.rateAt = now;
+        if (rate !== 1) this.rlog('catching up gently: ' + Math.abs(mid).toFixed(1) + ' s ' + (mid > 0 ? 'ahead of ' : 'behind ') + (s.hostName || 'the host') + ', playing at ' + rate + 'x');
+        else if (!host.paused) this.rlog('in step with ' + (s.hostName || 'the host') + ' again');
+        await this.cmdMine('rate', rate);
+      }
     } catch (e) { /* the player closed meanwhile */ } finally { s.following = false; }
   },
 
@@ -1571,7 +1604,7 @@ const Room = {
     if (m.cmd === 'play' || m.cmd === 'pause' || m.cmd === 'seek') s.pend = null;   // someone's newer say
     if (m.cmd === 'play') s.play.paused = false;
     if (m.cmd === 'pause') s.play.paused = true;
-    if (m.cmd === 'seek' || m.cmd === 'play' || m.cmd === 'pause') s.play.t = m.t;
+    if (m.cmd === 'seek' || m.cmd === 'play' || m.cmd === 'pause') { s.play.t = m.t; s.playAt = m.ht || 0; s.drifts = []; }
     if (m.cmd === 'play' && s.phase !== 'playing') s.phase = 'playing';
     if (s.mine.open) this.cmdMine(m.cmd, m.t, m.note);
   },
@@ -1588,7 +1621,7 @@ const Room = {
     if (this.s !== s) return;
     if (!r || !r.open) { s.mine.open = false; s.mine.ready = false; return; }
     if (r.waiting && !s.mine.waiting) s.mine.waitSince = Date.now();
-    Object.assign(s.mine, { t: r.t, len: r.len, paused: r.paused, waiting: r.waiting, ready: r.ready, ended: r.ended });
+    Object.assign(s.mine, { t: r.t, at: Date.now(), len: r.len, paused: r.paused, waiting: r.waiting, ready: r.ready, ended: r.ended });
     if (r.len > 0 && s.video && !s.video.duration && s.host) s.video.duration = r.len;
   },
 
@@ -1632,6 +1665,7 @@ const Room = {
     else {
       if (m.ev === 'play' || m.ev === 'pause' || m.ev === 'seek') {
         s.localAt = Date.now(); s.play.t = m.t; if (m.ev !== 'seek') s.play.paused = m.ev === 'pause';
+        s.playAt = s.off != null ? Date.now() + s.off : 0; s.drifts = [];
         s.pend = { t: m.t, paused: s.play.paused, at: Date.now() };
         this.rlog('you: ' + m.ev + ' at ' + clock(m.t));
       }

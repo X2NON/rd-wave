@@ -189,7 +189,7 @@ namespace RdPlayer
         DateTime mineSent;
         Point mineLast;
 
-        /// <summary>The colours, the eraser and (for the host) "erase everything", beside the buttons while the pen is on.</summary>
+        /// <summary>The colours, the eraser and "erase everything", beside the buttons while the pen is on (everyone can erase anything).</summary>
         void BuildPenTools()
         {
             penTools = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 84, 40), Visibility = Visibility.Collapsed };
@@ -208,11 +208,11 @@ namespace RdPlayer
                 col.Children.Add(sw);
             }
             col.Children.Add(new Border { Height = 1, Margin = new Thickness(4, 6, 4, 6), Background = line });
-            eraserBtn = ToolButton(EraserIcon, "Eraser: rub out your lines" , delegate { SetEraser(!erasing); });
+            eraserBtn = ToolButton(EraserIcon, "Eraser: rub out anyone's lines", delegate { SetEraser(!erasing); });
             col.Children.Add(eraserBtn);
             undoBtn = ToolButton(UndoIcon, "Undo your last line, for everyone (Ctrl+Z)", UndoMine);
             col.Children.Add(undoBtn);
-            clearBtn = ToolButton(TrashIcon, "Erase everything, for everyone (host)", ClearAll);
+            clearBtn = ToolButton(TrashIcon, "Erase everything, for everyone", ClearAll);
             col.Children.Add(clearBtn);
             Panel.SetZIndex(penTools, 41);
             root.Children.Add(penTools);
@@ -265,8 +265,6 @@ namespace RdPlayer
             if (p != null) p.Stroke = on ? new SolidColorBrush(deep) : text;
             if (penTools == null) BuildPenTools();
             penTools.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
-            clearBtn.Visibility = IAmHost ? Visibility.Visible : Visibility.Collapsed;
-            eraserBtn.ToolTip = IAmHost ? "Eraser: rub out anyone's lines (you're the host)" : "Eraser: rub out your lines";
             if (on && penColor == null) SetPenColor(Array.Exists(PenColors, c => string.Equals(c, MyColor, StringComparison.OrdinalIgnoreCase)) ? MyColor : PenColors[5]);
             if (!on) SetEraser(false);
             if (on) Note("Pen on: draw on the picture, everyone sees it. Ctrl+Z undoes; right-click or D stops.");
@@ -339,10 +337,9 @@ namespace RdPlayer
             return (p - (a + ab * t)).Length;
         }
 
-        /// <summary>The host wipes every line, everyone's.</summary>
+        /// <summary>Wipes every line, everyone's (anyone in the room can).</summary>
         void ClearAll()
         {
-            if (!IAmHost) return;
             EndMine();
             while (allStrokes.Count > 0) Remove(allStrokes[0]);
             Dictionary<string, object> d = new Dictionary<string, object>();
@@ -417,7 +414,7 @@ namespace RdPlayer
             if (!first && (p - mineLast).Length < 2.5) return;
             mineLast = p;
             if (mine.Line != null) mine.Line.Points.Add(p);
-            else EraseAt(p, "me", IAmHost);
+            else EraseAt(p, "me", true);
             Rect r = mine.Pic;
             int x = (int)Math.Round(Math.Max(0, Math.Min(1, (p.X - r.X) / r.Width)) * 1000), y = (int)Math.Round(Math.Max(0, Math.Min(1, (p.Y - r.Y) / r.Height)) * 1000);
             minePts.Add(x + "," + y);
@@ -456,7 +453,6 @@ namespace RdPlayer
             string mode = f[4];
             if (mode == "clear")
             {
-                if (!host) return;
                 EndMine();
                 while (allStrokes.Count > 0) Remove(allStrokes[0]);
                 return;
@@ -469,7 +465,7 @@ namespace RdPlayer
                 {
                     double x, y;
                     if (!double.TryParse(e[i], out x) || !double.TryParse(e[i + 1], out y)) continue;
-                    EraseAt(new Point(pic.X + x / 1000 * pic.Width, pic.Y + y / 1000 * pic.Height), by, host);
+                    EraseAt(new Point(pic.X + x / 1000 * pic.Width, pic.Y + y / 1000 * pic.Height), by, true);
                 }
                 return;
             }

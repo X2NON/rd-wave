@@ -99,7 +99,6 @@ const Side = {
   /** A piece of a line drawn over the video ("id|part|end|x,y,…|colour, erase or clear", 0-1000 across the picture): everyone sees it. */
   draw(d) {
     if (!Room.s || typeof d !== 'string' || !/^[a-z0-9]{1,12}|d{1,4}|[01]|[d,]*|(#[0-9a-f]{6}|erase|clear)$/i.test(d)) return;
-    if (d.endsWith('|clear') && !Room.s.host) return;   // only the host erases everything
     Room.social({ k: 'draw', d: d.slice(0, 4000) });
   },
   /** The player draws your lines in your colour. */
