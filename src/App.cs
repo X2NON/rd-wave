@@ -17,7 +17,7 @@ namespace RdPlayer
 {
     public static class App
     {
-        public const string Version = "3.15";
+        public const string Version = "3.16";
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         static extern IntPtr FindWindow(string cls, string title);

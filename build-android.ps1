@@ -17,7 +17,13 @@ $env:PATH = "$jdk;$env:PATH"
 $src = Join-Path $root 'android'
 $vlc = Join-Path $src 'vendor\libvlc-3.7.8\x'
 $out = Join-Path $src 'build'
-if (-not (Test-Path "$vlc\classes.jar")) { throw "libVLC isn't unpacked at $vlc" }
+if (-not (Test-Path "$vlc\classes.jar")) {
+    # first build from a fresh checkout: unpack the .aar kept in the repository (it's a zip)
+    $aar = Join-Path $src 'vendor\libvlc-3.7.8\libvlc-all-3.7.8.aar'
+    if (-not (Test-Path $aar)) { throw "libVLC for Android is missing: $aar" }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($aar, $vlc)
+}
 Remove-Item -Recurse -Force $out -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force "$out\assets\wave", "$out\classes", "$out\dex", "$out\gen" | Out-Null
 "tools: $(Split-Path $bt -Leaf) / $(Split-Path $platform -Leaf) / $jdk"

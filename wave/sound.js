@@ -9,7 +9,7 @@ const Sound = (() => {
   const NAMES = ['cursor', 'decide', 'category', 'option', 'cancel', 'oskenter', 'oskcancel', 'ok', 'ng', 'trophy', 'coldboot'];
   const buf = {};
   const last = {};
-  let ctx = null, master = null, loading = null;
+  let ctx = null, master = null, loading = null, broken = false;
   let focused = true;   // while another window is in front, the app makes no sound at all
 
   function ensure() {
@@ -18,11 +18,19 @@ const Sound = (() => {
       return ctx;
     }
     const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return null;
-    ctx = new AC();
-    master = ctx.createGain();
-    master.gain.value = 0.75;
-    master.connect(ctx.destination);
+    if (!AC || broken) return null;
+    // A PC with no working audio output (no speakers, the audio service off, a broken driver) refuses to start
+    // Web Audio. Then the app is simply silent: nothing here may throw, or the click that asked for a sound dies.
+    try {
+      ctx = new AC();
+      master = ctx.createGain();
+      master.gain.value = 0.75;
+      master.connect(ctx.destination);
+    } catch (e) {
+      ctx = null; master = null; broken = true;
+      console.warn('No sound on this PC:', e && e.message);
+      return null;
+    }
     loading = Promise.all(NAMES.map(n => fetch('sound/' + n + '.flac')
       .then(r => r.arrayBuffer())
       .then(a => new Promise((ok, bad) => ctx.decodeAudioData(a, ok, bad)))
@@ -33,6 +41,9 @@ const Sound = (() => {
 
   /** Plays an effect; returns a handle with stop(fadeSeconds). */
   function play(name, volume) {
+    try { return playNow(name, volume); } catch (e) { return null; }   // a sound must never break what asked for it
+  }
+  function playNow(name, volume) {
     if (!focused) return null;
     if (conf().sounds === false && name !== 'coldboot') return null;
     const c = ensure();
@@ -58,7 +69,7 @@ const Sound = (() => {
   }
 
   // Where autoplay is blocked, the first touch or key starts audio.
-  ['pointerdown', 'keydown', 'touchstart'].forEach(ev => addEventListener(ev, () => { ensure(); Music.unlock(); }, { passive: true, capture: true }));
+  ['pointerdown', 'keydown', 'touchstart'].forEach(ev => addEventListener(ev, () => { try { ensure(); Music.unlock(); } catch (e) { /* silent PC */ } }, { passive: true, capture: true }));
 
   /** The window came to the front (true) or another one did (false): effects still ringing are cut short
       and the menu theme fades out, and both come back with the window. */
@@ -66,16 +77,18 @@ const Sound = (() => {
     v = !!v;
     if (v === focused) return;
     focused = v;
-    if (ctx && master) {
-      const g = master.gain, t = ctx.currentTime;
-      g.cancelScheduledValues(t);
-      g.setValueAtTime(g.value, t);
-      g.linearRampToValueAtTime(v ? 0.75 : 0, t + (v ? 0.05 : 0.12));
-    }
-    Music.setFocused(v);
+    try {
+      if (ctx && master) {
+        const g = master.gain, t = ctx.currentTime;
+        g.cancelScheduledValues(t);
+        g.setValueAtTime(g.value, t);
+        g.linearRampToValueAtTime(v ? 0.75 : 0, t + (v ? 0.05 : 0.12));
+      }
+      Music.setFocused(v);
+    } catch (e) { /* silent PC */ }
   }
 
-  return { ensure, play, setFocused, get focused() { return focused; }, ready: () => { ensure(); return loading || Promise.resolve(); } };
+  return { ensure, play, setFocused, get focused() { return focused; }, ready: () => { try { ensure(); } catch (e) { /* silent */ } return loading || Promise.resolve(); } };
 })();
 
 const Music = (() => {
@@ -102,9 +115,11 @@ const Music = (() => {
     if (loading) return loading;
     ctx = Sound.ensure();
     if (!ctx) return (loading = Promise.reject(new Error('no audio')));
-    gain = ctx.createGain();
-    gain.gain.value = 0;
-    gain.connect(ctx.destination);
+    try {
+      gain = ctx.createGain();
+      gain.gain.value = 0;
+      gain.connect(ctx.destination);
+    } catch (e) { ctx = null; gain = null; return (loading = Promise.reject(e)); }
     const get = name => fetch('sound/' + name).then(r => r.arrayBuffer()).then(a => new Promise((ok, bad) => ctx.decodeAudioData(a, ok, bad)));
     const i = get('menu-intro.flac').then(b => { intro = b; }).catch(() => { intro = null; });
     get('menu.flac').then(b => { loop = b; if (pendingLoop) { const p = pendingLoop; pendingLoop = null; startLoop(p.when); } }).catch(() => { /* quiet */ });
@@ -219,8 +234,6 @@ const Intro = {
       '<div class="skip">' + (phone ? 'Tap to skip' : 'Press any key to skip') + '</div>';
     document.body.append(el);
     document.body.classList.add('booting');
-    Sound.ready().then(() => { if (!finished) chime = Sound.play('coldboot', 1); });
-
     const finish = () => {
       if (finished) return;
       finished = true;
@@ -241,5 +254,6 @@ const Intro = {
     const timer = setTimeout(finish, 9000);
     addEventListener('keydown', skip, true);
     addEventListener('pointerdown', skip, true);
+    try { Sound.ready().then(() => { if (!finished) chime = Sound.play('coldboot', 1); }).catch(() => {}); } catch (e) { /* silent PC */ }
   }
 };
