@@ -1,0 +1,17 @@
+Soundboard sounds (wave/sfx)
+
+CC0 / public domain, from BigSoundBank (Joseph SARDIN, https://bigsoundbank.com):
+  airhorn.mp3 (#1831 pneumatic horn), applause.mp3 (#2482), bell.mp3 (#0479 counter bell), boing.mp3 (#2277),
+  crickets.mp3 (#0424 nocturnal insect), drumroll.mp3 (#2402), kiss.mp3 (#2196), partyhorn.mp3 (#1558),
+  rimshot.mp3 (#0433 battery joke), scratch.mp3 (#2858 vinyl scratch), whoosh.mp3 (#1796)
+
+Public domain (PDSounds, via Wikimedia Commons):
+  ooh.ogg (File:Ohhh_ahhh.ogg), hurray.ogg (File:Hurray.ogg)
+
+Creative Commons Attribution:
+  laugh.wav: "Approx 800 Laugh 1" by lonemonk (https://freesound.org/people/lonemonk/sounds/72842/),
+    CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/), via Wikimedia Commons
+  trombone.ogg: "Sad Trombone" by Joe Lamb (http://soundbible.com/1830-Sad-Trombone.html),
+    CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/), via Wikimedia Commons
+  dundun.ogg: "DunDunDunnn" by copyc4t (https://freesound.org/people/copyc4t/sounds/146434/),
+    CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), via Wikimedia Commons

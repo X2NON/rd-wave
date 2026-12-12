@@ -17,7 +17,7 @@ const REACT_GLYPH = Object.fromEntries(REACTIONS.map(([k, g]) => [k, g]));
 // ================================================================== the panel
 
 const Side = {
-  on: false, tab: 'chat', wide: false, el: null, log: [], flying: Store.get('wave.danmaku', true), lastReact: 0,
+  on: false, tab: 'chat', wide: false, el: null, log: [], flying: Store.get('wave.danmaku', true), lastReact: 0, lastSfx: 0, sfxOpen: Store.get('wave.sfxOpen', true),
 
   build() {
     if (this.el) return this.el;
@@ -28,7 +28,13 @@ const Side = {
     const reacts = h('div.side-reacts', null, REACTIONS.map(([k, g, t]) => h('button.side-react.r-' + k, { type: 'button', title: t, onclick: () => this.react(k) }, h('span.rg', null, g))));
     const fly = h('input', { type: 'checkbox', onchange: e => { this.flying = e.target.checked; Store.set('wave.danmaku', this.flying); if (Host.kind !== 'web') Host.pc('room/social', { kind: 'danmaku', on: this.flying ? 1 : 0 }).catch(() => null); } });
     fly.checked = this.flying;
-    this.chatEl = h('div.side-chat', null, this.logEl, reacts, form, h('label.side-opt', null, fly, h('span', null, 'Show comments flying over the video')));
+    // the soundboard: everyone in the room hears what you press
+    this.sfxBtns = {};
+    const grid = h('div.sfx-grid', null, SFX.map(([k, label]) => (this.sfxBtns[k] = h('button.sfx-btn', { type: 'button', title: 'Play "' + label + '" for everyone', onclick: () => this.sfx(k) }, h('i.sfx-wave'), h('span', null, label)))));
+    const sfxHead = h('button.sfx-head', { type: 'button', onclick: () => { this.sfxOpen = !this.sfxOpen; Store.set('wave.sfxOpen', this.sfxOpen); box.classList.toggle('open', this.sfxOpen); } },
+      h('span.sfx-note', null, '\u266A'), h('span', null, 'Soundboard'), h('span.sfx-sub', null, 'everyone hears it'), h('span.sfx-chev', null, '\u203A'));
+    const box = h('div.sfx' + (this.sfxOpen ? '.open' : ''), null, sfxHead, grid);
+    this.chatEl = h('div.side-chat', null, this.logEl, reacts, box, form, h('label.side-opt', null, fly, h('span', null, 'Show comments flying over the video')));
     this.gamesEl = h('div.side-games');
     this.wideBtn = h('button.side-icon', { type: 'button', title: 'Wider panel', onclick: () => Host.pc('room/panel', { on: 1, tab: this.tab, wide: this.wide ? 0 : 1 }).catch(() => null) }, '⇔');
     this.el = h('aside', { id: 'side' },
@@ -99,6 +105,20 @@ const Side = {
     Room.social({ k: 'react', what });
   },
 
+  sfx(key) {
+    if (!Room.s || !SFX_BY[key]) return;
+    if (Date.now() - this.lastSfx < 1200) return;   // one sound at a time from each person
+    this.lastSfx = Date.now();
+    Room.social({ k: 'sfx', what: key });
+  },
+  /** Someone played a sound: its button lights up in their colour. */
+  sfxLit(key, color) {
+    const b = this.sfxBtns && this.sfxBtns[key];
+    if (!b) return;
+    b.style.setProperty('--who', color || 'rgb(var(--glow))');
+    b.classList.remove('lit'); void b.offsetWidth; b.classList.add('lit');
+  },
+
   /** A piece of a line drawn over the video ("id|part|end|x,y,…|colour, erase or clear", 0-1000 across the picture): everyone sees it. */
   draw(d) {
     if (!Room.s || typeof d !== 'string' || !/^[a-z0-9]{1,12}|d{1,4}|[01]|[d,]*|(#[0-9a-f]{6}|erase|clear)$/i.test(d)) return;
@@ -123,7 +143,8 @@ const Side = {
     for (const e of this.log) {
       if (e.note) { L.append(h('div.side-note', null, e.note)); continue; }
       L.append(h('div.side-line' + (e.mine ? '.mine' : ''), null,
-        h('b', { style: { color: e.color } }, e.who), ' ', e.react ? h('span.side-big.rg.r-' + e.react, null, REACT_GLYPH[e.react]) : e.text));
+        h('b', { style: { color: e.color } }, e.who), ' ', e.react ? h('span.side-big.rg.r-' + e.react, null, REACT_GLYPH[e.react])
+          : e.sfx ? h('span.side-sfx', null, '\u266A ' + (SFX_BY[e.sfx] ? SFX_BY[e.sfx][1] : e.sfx)) : e.text));
     }
     if (atEnd || this.log.length && this.log[this.log.length - 1].mine) L.scrollTop = L.scrollHeight;
   },

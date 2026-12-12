@@ -550,6 +550,7 @@ const Room = {
   },
 
   loop(s) {
+    if (typeof Sfx !== 'undefined') setTimeout(() => Sfx.preload(), 3000);   // the soundboard ready before anyone presses it
     const tick = async () => {
       if (this.s !== s) return;
       s.n++;
@@ -679,6 +680,8 @@ const Room = {
     } else if (m.k === 'react' && REACT_GLYPH[m.what]) {
       Side.add({ who, react: m.what, color, mine });
       Host.pc('room/social', { kind: 'react', what: m.what, name: who, mine: mine ? 1 : 0, color }).catch(() => null);
+    } else if (m.k === 'sfx' && typeof SFX_BY !== 'undefined' && SFX_BY[m.what]) {
+      Sfx.play(m.what, m.by).then(ok => { if (ok) { Side.add({ who, sfx: m.what, color, mine }); Side.sfxLit(m.what, color); } });
     }
   },
 
@@ -717,7 +720,7 @@ const Room = {
       m.by = mem.id;
       m.who = mem.name;
       if (m.k === 'game') { Games.hostOp(mem.id, m); return; }
-      if (m.k !== 'chat' && m.k !== 'react' && m.k !== 'draw') return;
+      if (m.k !== 'chat' && m.k !== 'react' && m.k !== 'draw' && m.k !== 'sfx') return;
       // passed on to the other guests: without the guest's "to the host" address, or every other guest drops it as not theirs
       const fwd = Object.assign({}, m);
       delete fwd.to; delete fwd.not; delete fwd.via;

@@ -1327,3 +1327,27 @@ body.side::after { display: none; }
 .mj-claimed { display: flex; align-items: center; gap: 10px; flex: 1 1 100%; }
 .mj-claimed > div { display: flex; flex-direction: column; gap: 5px; flex: 1; }
 .mj-clock.mini { flex: 1 1 80px; max-width: 160px; }
+
+/* the soundboard, under the reactions */
+.sfx { margin: 8px 12px 0; border: 1px solid rgba(255, 255, 255, .08); border-radius: 12px; background: rgba(255, 255, 255, .03); }
+.sfx-head { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; background: none; border: 0; color: var(--text); font: 600 13px var(--font); cursor: pointer; }
+.sfx-note { color: rgb(var(--glow)); font-size: 15px; }
+.sfx-sub { color: var(--faint, rgba(244, 248, 255, .45)); font-weight: 400; font-size: 12px; }
+.sfx-chev { margin-left: auto; transition: transform .2s; font-size: 17px; opacity: .7; }
+.sfx.open .sfx-chev { transform: rotate(90deg); }
+.sfx-grid { display: none; grid-template-columns: repeat(4, 1fr); gap: 5px; padding: 0 8px 8px; max-height: 150px; overflow-y: auto; }
+.sfx.open .sfx-grid { display: grid; }
+.sfx-btn {
+  position: relative; overflow: hidden; display: flex; align-items: center; justify-content: center; gap: 5px; min-height: 30px; padding: 3px 5px;
+  border: 1px solid rgba(255, 255, 255, .09); border-radius: 9px; background: rgba(255, 255, 255, .05); color: var(--text);
+  font: 12px/1.15 var(--font); cursor: pointer; transition: transform .12s, background .15s;
+}
+.sfx-btn span { position: relative; text-align: center; }
+.sfx-btn:hover { background: rgba(var(--glow), .14); transform: translateY(-1px); }
+.sfx-btn:active { transform: scale(.94); }
+.sfx-wave { position: absolute; inset: 0; background: var(--who, rgb(var(--glow))); opacity: 0; transform: scaleX(0); transform-origin: left; pointer-events: none; }
+.sfx-btn.lit .sfx-wave { animation: sfx-lit 1.6s ease-out; }
+.sfx-btn.lit { animation: sfx-bump .35s ease-out; }
+@keyframes sfx-lit { 0% { opacity: .55; transform: scaleX(0); } 35% { opacity: .45; transform: scaleX(1); } 100% { opacity: 0; transform: scaleX(1); } }
+@keyframes sfx-bump { 40% { transform: scale(1.08); } }
+.side-sfx { color: var(--faint, rgba(244, 248, 255, .7)); font-style: italic; }

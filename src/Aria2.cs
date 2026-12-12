@@ -215,6 +215,14 @@ namespace RdPlayer
             return Convert.ToString(gid);
         }
 
+        /// <summary>A speed cap for one download, in bytes a second (0 = none).</summary>
+        public Task<object> Limit(string gid, long bytesPerSec)
+        {
+            Dictionary<string, object> o = new Dictionary<string, object>();
+            o["max-download-limit"] = bytesPerSec > 0 ? bytesPerSec.ToString() : "0";
+            return Call("aria2.changeOption", gid, o);
+        }
+
         public Task<object> Status(string gid)
         {
             return Call("aria2.tellStatus", gid,

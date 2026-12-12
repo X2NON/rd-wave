@@ -593,6 +593,7 @@ namespace RdPlayer
         public long Speed;
         public long Prefix;        // finished without a gap from the start of the file
         public List<long[]> Pieces = new List<long[]>();
+        public long Cap;           // the speed cap now on it (0 = full speed): gentler once it's far ahead of what plays
         public bool ForRoom;       // fetched for watching together: smaller stretches per connection, so the start comes first   // the finished stretches of the file, [from, to) (what a room can pass on)
         public string State = "active";   // active, done, error, stopped
         public string Message;
@@ -702,6 +703,7 @@ namespace RdPlayer
         public string VlcPath;
         public string Player = "builtin";   // "builtin" or "vlc"
         public bool SkipIntro = true;       // the built-in player offers "Skip Intro"
+        public bool Gentle = true;          // a download that's far ahead of what's playing slows down, leaving the line to games and calls
         public bool AutoDelete;             // delete a download once it has been watched in the built-in player
         public readonly List<LocalEntry> Library = new List<LocalEntry>();
 
@@ -728,6 +730,8 @@ namespace RdPlayer
                 if (Json.S(o, "player") == "vlc") Player = "vlc";
                 object si = Json.Get(o, "skipIntro");
                 if (si is bool) SkipIntro = (bool)si;
+                object gd = Json.Get(o, "gentle");
+                if (gd is bool) Gentle = (bool)gd;
                 object ad = Json.Get(o, "autoDelete");
                 if (ad is bool) AutoDelete = (bool)ad;
                 foreach (object x in Json.A(o, "library"))
@@ -790,6 +794,7 @@ namespace RdPlayer
                 root["player"] = Player;
                 root["skipIntro"] = SkipIntro;
                 root["autoDelete"] = AutoDelete;
+                root["gentle"] = Gentle;
                 root["library"] = lib;
                 string tmp = FileName + ".tmp";
                 File.WriteAllText(tmp, Json.Write(root), Encoding.UTF8);

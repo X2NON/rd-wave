@@ -241,9 +241,10 @@ window.WaveGL = (function () {
       gl.drawArrays(gl.POINTS, 0, phone() ? 50 : NS);
     }
 
+    let idle = false;   // behind another window or under a video: hold still (a game in front wants the graphics card)
     function loop(ms) {
       raf = 0;
-      if (document.hidden) return;
+      if (document.hidden || idle) return;
       if (ms - last > (phone() ? 32 : 15)) { draw(ms); last = ms; }
       if (!calm) raf = requestAnimationFrame(loop);
     }
@@ -257,6 +258,7 @@ window.WaveGL = (function () {
       kind: 'webgl',
       start() { draw(performance.now()); kick(); },
       setCalm(v) { calm = v; if (v) draw(performance.now()); else kick(); },
+      setIdle(v) { idle = !!v; if (!idle) kick(); },
       setTint(hex) {
         const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex || '');
         if (!m) { tint = [1, 1, 1]; return; }

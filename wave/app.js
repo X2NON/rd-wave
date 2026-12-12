@@ -1602,10 +1602,13 @@ Host.on('played', m => Stremio.played(m).catch(e => console.warn('Stremio:', e.m
 // sound). The PC app says when that changes (the page's own focus events miss it whenever the video
 // or a dialog has the keyboard); in a plain browser tab the tab's focus is enough. On the phone, the
 // app going to the background already stops it.
-if (Host.kind === 'pc') Host.on('focus', m => Sound.setFocused(!!m.on));
+// The moving background holds still too while another window is in front or a video plays: drawing it
+// sixty times a second slowed down games running beside RD Wave.
+const Still = { away: false, film: false, set(k, v) { this[k] = !!v; try { Waves.setIdle(this.away || this.film); } catch (e) { /* not built yet */ } } };
+if (Host.kind === 'pc') Host.on('focus', m => { Sound.setFocused(!!m.on); Still.set('away', !m.on); });
 else if (Host.kind === 'web') {
-  addEventListener('blur', () => Sound.setFocused(false));
-  addEventListener('focus', () => Sound.setFocused(true));
+  addEventListener('blur', () => { Sound.setFocused(false); Still.set('away', true); });
+  addEventListener('focus', () => { Sound.setFocused(true); Still.set('away', false); });
 }
 window.onPlayed = m => Host.emit(Object.assign({ type: 'played' }, typeof m === 'string' ? JSON.parse(m) : m));   // the Android app calls this
 window.onPlayerClosed = () => Host.emit({ type: 'cinema', on: false });   // the phone's player closed: stop looking for a next episode
@@ -1887,7 +1890,9 @@ function aboutSection() {
   const kind = Host.kind === 'pc' ? 'Windows' : Host.kind === 'android' ? 'Android' : 'browser';
   const draw = (busy, note, bad) => {
     sec.innerHTML = '';
-    sec.append(h('h3', null, 'About'), h('div.faint', null, 'RD Wave ' + CFG.version + ' · ' + kind + ' · catalogue by Cinemeta'));
+    sec.append(h('h3', null, 'About'), h('div.faint', null, 'RD Wave ' + CFG.version + ' · ' + kind + ' · catalogue by Cinemeta'),
+      h('div.faint', { style: { fontSize: '12px', marginTop: '6px', maxWidth: '640px', lineHeight: '1.5' } },
+        'Soundboard: most sounds CC0 from BigSoundBank (Joseph Sardin) and PDSounds. "Approx 800 Laugh 1" by lonemonk and "Sad Trombone" by Joe Lamb, CC BY 3.0; "DunDunDunnn" by copyc4t, CC BY 4.0; via Wikimedia Commons.'));
     if (!Updates.can()) return;
     const u = Updates.info;
     const msg = h('div.dimtext', { style: { minHeight: '20px', marginTop: '10px', fontSize: '13px' } });
@@ -2224,9 +2229,10 @@ const Waves = (() => {
       x.fill();
     }
   }
+  let idle = false;
   function loop(ts) {
     raf = 0;
-    if (document.hidden) return;
+    if (document.hidden || idle) return;
     if (ts - last > (phone() ? 40 : 30)) { draw(ts); last = ts; }
     if (!calm) raf = requestAnimationFrame(loop);
   }
@@ -2238,6 +2244,7 @@ const Waves = (() => {
     kind: '2d',
     start() { draw(30000); kick(); },
     setCalm(v) { calm = v; if (v) draw(30000); else kick(); },
+    setIdle(v) { idle = !!v; if (!idle) kick(); },
     setTint() {}
   };
 })();
@@ -2412,7 +2419,7 @@ window.onMagnet = async m => {
 
 // ------------------------------------------------------------------ settings
 
-const Settings = Object.assign({ theme: 'auto', calm: false, intro: true, music: true, musicVolume: 0.45, sounds: true, skipIntro: true, onlineSubs: true, autoDelete: false },
+const Settings = Object.assign({ theme: 'auto', calm: false, intro: true, music: true, musicVolume: 0.45, sounds: true, sfx: true, sfxVolume: 0.7, gentle: true, skipIntro: true, onlineSubs: true, autoDelete: false },
   Store.get('wave.settings', {}));
 function saveSettings() { Store.set('wave.settings', Object.assign({}, Settings)); applyTheme(); }
 
@@ -3302,6 +3309,13 @@ function toggle(key, onChange) {
   return b;
 }
 
+function sfxVolume() {
+  const r = h('input.range', { type: 'range', min: '0', max: '100', value: String(Math.round((Settings.sfxVolume != null ? Settings.sfxVolume : 0.7) * 100)), 'aria-label': 'Soundboard volume' });
+  r.addEventListener('input', () => { Settings.sfxVolume = r.value / 100; });
+  r.addEventListener('change', () => { saveSettings(); if (typeof Sfx !== 'undefined') Sfx.play('bell'); });
+  return r;
+}
+
 function volume() {
   const r = h('input.range', { type: 'range', min: '0', max: '100', value: String(Math.round((Settings.musicVolume != null ? Settings.musicVolume : 0.45) * 100)), 'aria-label': 'Music volume' });
   r.addEventListener('input', () => { Settings.musicVolume = r.value / 100; Music.setVolume(); });
@@ -3359,9 +3373,13 @@ function viewSettings() {
         h('span.dimtext', null, 'Subtitles from OpenSubtitles in the player\'s Subtitles menu, for every film and episode. When a video has none in your language, the best match is added by itself.'))),
     Host.kind !== 'web' ? subStyleSection() : null,
     Host.kind !== 'pc' && Downloads.available() ? h('div.section', null, h('h3', null, 'Downloads'), autoDeleteRow()) : null,
+    Host.kind === 'pc' ? h('div.section', null, h('h3', null, 'Network'),
+      h('div.inline', { style: { gap: '14px' } }, toggle('gentle', v => Host.pc('prefs', { gentle: v ? '1' : '0' }).catch(() => null)),
+        h('span.dimtext', null, 'Leave room for games and calls: once the video you\'re watching has downloaded well ahead of where you are, the rest comes down at a gentler speed.'))) : null,
     h('div.section', null, h('h3', null, 'Sound'),
       h('div.inline', { style: { gap: '14px' } }, toggle('music', v => Music.setEnabled(v)), h('span.dimtext', null, 'Menu music'), volume()),
       h('div.inline', { style: { gap: '14px', marginTop: '12px' } }, toggle('sounds'), h('span.dimtext', null, 'Sound effects')),
+      h('div.inline', { style: { gap: '14px', marginTop: '12px' } }, toggle('sfx'), h('span.dimtext', null, 'Soundboard in rooms (what others press plays here)'), sfxVolume()),
       h('div.inline', { style: { gap: '14px', marginTop: '12px' } }, toggle('intro'), h('span.dimtext', null, 'Intro when RD Wave starts'))),
     aboutSection()));
 }
@@ -3372,6 +3390,7 @@ function viewSettings() {
 Host.on('cinema', m => {
   document.body.classList.toggle('cinema', !!m.on);
   Sound.setCinema(!!m.on);   // the room sidebar beside the video is this page: no menu sounds or music over the film
+  Still.set('film', !!m.on);
   if (!m.on) { Music.release(); Downloads.poke(); }
 });
 Host.on('toast', m => toast(m.text, m.bad));
@@ -3398,7 +3417,7 @@ function boot() {
   if (RD.hasAuth()) RD.loadUser().catch(() => null);
   setTimeout(() => Updates.quietly(), 8000);
   if (Host.kind === 'pc') {
-    Host.pc('prefs', { skipIntro: Settings.skipIntro !== false ? '1' : '0', autoDelete: Settings.autoDelete ? '1' : '0' }).catch(() => null);
+    Host.pc('prefs', { skipIntro: Settings.skipIntro !== false ? '1' : '0', autoDelete: Settings.autoDelete ? '1' : '0', gentle: Settings.gentle !== false ? '1' : '0' }).catch(() => null);
     SubStyle.send();
     Host.pc('state').then(st => {
       RD.pcAuth = !!st.signedIn;

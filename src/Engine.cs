@@ -189,6 +189,48 @@ namespace RdPlayer
             Paths.Log("player set to " + p);
         }
 
+        public void SetGentle(bool on)
+        {
+            if (store.Gentle == on) return;
+            store.Gentle = on;
+            store.Save();
+            Paths.Log("gentle downloads " + (on ? "on" : "off"));
+        }
+
+        // What the built-in player is showing, and where it is (from its position reports every few seconds).
+        string playPath;
+        double playSec, playLen;
+        DateTime playSeen;
+
+        /// <summary>
+        /// Full speed until a download is well ahead of what's playing, then a cap: a whole episode at full speed
+        /// fills the internet line for half a minute, and games and calls beside RD Wave lag while it does.
+        /// The cap is three times the video's own rate (at least 3 MB/s), and comes off again if playback catches up.
+        /// A download nobody is watching while something else plays waits its turn at 3 MB/s.
+        /// </summary>
+        async Task Pace(Transfer t)
+        {
+            long cap = 0;
+            bool playing = store.Gentle && Window != null && Window.IsPlaying && playLen > 60 && (DateTime.UtcNow - playSeen).TotalSeconds < 30;
+            if (playing && t.Total > 0)
+            {
+                if (string.Equals(playPath, t.FilePath, StringComparison.OrdinalIgnoreCase))
+                {
+                    double lead = (double)t.Prefix / t.Total * playLen - playSec;
+                    if (lead > 300 || (t.Cap > 0 && lead > 120)) cap = Math.Max(3L << 20, (long)(t.Total / playLen * 3));
+                }
+                else cap = 3L << 20;
+            }
+            if (cap == t.Cap) return;
+            try
+            {
+                await aria.Limit(t.Gid, cap);
+                Paths.Log((cap > 0 ? "download gentler (" + Fmt.Size(cap) + "/s, far enough ahead): " : "download at full speed again: ") + t.Name);
+                t.Cap = cap;
+            }
+            catch { }
+        }
+
         public void SetAutoDelete(bool on)
         {
             if (store.AutoDelete == on) return;
@@ -1279,6 +1321,12 @@ namespace RdPlayer
                     };
                 }
                 string path = target;
+                Action<double, double> save = r.SavePosition;
+                r.SavePosition = (sec, len) =>
+                {
+                    playPath = path; playSec = sec; playLen = len; playSeen = DateTime.UtcNow;
+                    if (save != null) save(sec, len);
+                };
                 r.Progress = () =>
                 {
                     Transfer t = FindTransfer(path);
@@ -1376,6 +1424,7 @@ namespace RdPlayer
                     t.Pieces = PieceRanges(Json.S(st, "bitfield"), Json.L(st, "pieceLength"), t.Total);
                     t.Prefix = t.Pieces.Count > 0 && t.Pieces[0][0] == 0 ? t.Pieces[0][1] : 0;
                     changed = true;
+                    if (state == "active") await Pace(t);
 
                     if (state == "complete")
                     {
@@ -1451,6 +1500,7 @@ namespace RdPlayer
                 if (!IsHttpUrl(url)) return false;
                 string proxy = await Task.Run(() => SystemProxy.For(url));
                 t.Gid = await aria.AddUri(url, Path.GetDirectoryName(t.FilePath), Path.GetFileName(t.FilePath), proxy, t.ForRoom ? "4M" : null);
+                t.Cap = 0;
                 Paths.Log("retrying with a fresh link (" + t.Retries + ", " + SystemProxy.Describe(proxy) + "): " + t.Name);
                 return true;
             }
