@@ -81,6 +81,8 @@ namespace RdPlayer
     public partial class Engine
     {
         RoomFile room;
+        /// <summary>The room's coming episodes, filling ahead of time (name|size -> copy); one becomes the room's copy when the room moves on to it.</summary>
+        readonly Dictionary<string, RoomFile> roomPre = new Dictionary<string, RoomFile>();
         bool roomPlay;
         bool roomFetch;  // the next download is a room's: the start of the file fills at full speed   // the next built-in player opens for a room: paused, and reporting what you do to the page
 
@@ -233,11 +235,24 @@ namespace RdPlayer
         public object RoomOpen(string name, long size)
         {
             if (size <= 0 || size > (512L << 30)) throw new Problem("The host's video has no size.");
-            RoomLeave();
+            RoomLeave(true);
             string dir = Path.Combine(Paths.DataDir, "room");
             try { foreach (string f in Directory.Exists(dir) ? Directory.GetFiles(dir) : new string[0]) File.Delete(f); } catch { }
-            room = new RoomFile(dir, SafeFileName(name), size);
-            Paths.Log("room: receiving " + room.Name + " (" + Fmt.Size(size) + ")");
+            RoomFile pre;
+            string key = SafeFileName(name) + "|" + size;
+            bool had;
+            lock (roomPre) { had = roomPre.TryGetValue(key, out pre); if (had) roomPre.Remove(key); }
+            if (had)
+            {
+                // already here, or partly: filled while the episode before it played
+                room = pre;
+                Paths.Log("room: receiving " + room.Name + " (" + Fmt.Size(size) + "), " + Fmt.Size(pre.Have) + " of it already here");
+            }
+            else
+            {
+                room = new RoomFile(dir, SafeFileName(name), size);
+                Paths.Log("room: receiving " + room.Name + " (" + Fmt.Size(size) + ")");
+            }
             Dictionary<string, object> d = new Dictionary<string, object>();
             d["path"] = room.FilePath;
             return d;
@@ -255,12 +270,54 @@ namespace RdPlayer
             };
         }
 
-        public void RoomWrite(long off, byte[] b, int n)
+        public void RoomWrite(long off, byte[] b, int n, string pre)
         {
             RoomFile r = room;
+            if (!string.IsNullOrEmpty(pre))
+            {
+                lock (roomPre) roomPre.TryGetValue(pre, out r);
+                if (r == null) throw new Problem("That episode isn't being filled ahead any more.");
+            }
             if (r == null) throw new Problem("Not in a room.");
             r.Write(off, b, n);
         }
+
+        /// <summary>A coming episode, filled ahead of time: opened (or the one already filling), with what it has.
+        /// keep: the room's whole list of coming episodes (name|size, comma-separated); the others are let go.</summary>
+        public object RoomPre(string name, long size, string keep)
+        {
+            if (size <= 0 || size > (512L << 30)) throw new Problem("That episode has no size.");
+            string key = SafeFileName(name) + "|" + size;
+            HashSet<string> wanted = new HashSet<string>();
+            foreach (string k in (keep ?? "").Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                int bar = k.LastIndexOf('|');
+                if (bar > 0) wanted.Add(SafeFileName(k.Substring(0, bar)) + k.Substring(bar));
+            }
+            wanted.Add(key);
+            RoomFile r;
+            lock (roomPre)
+            {
+                foreach (string k in roomPre.Keys.ToList())
+                    if (!wanted.Contains(k)) { RoomFile old = roomPre[k]; roomPre.Remove(k); old.Dispose(); }
+                if (!roomPre.TryGetValue(key, out r))
+                {
+                    string dir = Path.Combine(Paths.DataDir, "room", "pre");
+                    r = new RoomFile(dir, SafeFileName(name), size);
+                    roomPre[key] = r;
+                    Paths.Log("room: filling ahead " + r.Name + " (" + Fmt.Size(size) + ")");
+                }
+            }
+            Dictionary<string, object> d = new Dictionary<string, object>();
+            d["key"] = key;
+            d["size"] = r.Size;
+            d["have"] = r.Have;
+            d["ranges"] = r.Ranges.Select(x => (object)new object[] { x[0], x[1] }).ToArray();
+            return d;
+        }
+
+        /// <summary>Whether the room's player shows Next (the page knows whether the room's video is an episode).</summary>
+        public void RoomHasNext(bool on) { Player.RoomNext = on; }
 
         /// <summary>The guest's copy: how much has come, and where the player needs it next.</summary>
         public object RoomState()
@@ -327,8 +384,17 @@ namespace RdPlayer
             finally { roomPlay = false; }
         }
 
-        public void RoomLeave()
+        public void RoomLeave() { RoomLeave(false); }
+
+        /// <summary>switching: the room moves on to another video, so the episodes filling ahead stay.</summary>
+        void RoomLeave(bool switching)
         {
+            if (!switching)
+            {
+                List<RoomFile> pres;
+                lock (roomPre) { pres = roomPre.Values.ToList(); roomPre.Clear(); }
+                foreach (RoomFile p in pres) p.Dispose();
+            }
             RoomFile r = room;
             room = null;
             if (r == null) return;

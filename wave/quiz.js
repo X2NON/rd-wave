@@ -622,7 +622,7 @@ class QuizSim {
     this.note = QuizAI.name() + ' is writing questions about the first ' + qzClock(this.upTo) + '…';
     this.make();
   }
-  pubNow() { if (Games.sim === this) Games.publish(); }
+  pubNow() { if (Games.sims.quiz === this) Games.publish('quiz'); }
   async make() {
     const why = QuizNotes.why();
     if (why) { this.phase = 'error'; this.note = why; return; }

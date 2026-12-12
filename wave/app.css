@@ -741,6 +741,33 @@ body.side::after { display: none; }
 @keyframes f-glow { 50% { box-shadow: 0 0 22px 0 var(--c); } }
 .f-status.mine { color: #fff; font-weight: 600; }
 
+/* who is where: dots on the panel's tabs, on a game's bar, and names on the game cards */
+.side-who { display: inline-flex; gap: 3px; margin-left: 6px; vertical-align: middle; }
+.side-who:empty { display: none; }
+.g-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; box-shadow: 0 0 0 1.5px rgba(5, 10, 24, .9); }
+.side-more { font-size: 10px; color: var(--dim, rgba(244, 248, 255, .62)); }
+.g-here { display: inline-flex; gap: 4px; margin-left: 4px; }
+.g-who { display: block; color: #9dffa8; font-size: 12px; font-weight: 600; }
+.g-card.g-live { border-color: rgba(157, 255, 168, .35); }
+
+/* Watch together: up next */
+.upnext { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; }
+.uphead { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.uphead > b { font-size: 15px; margin-right: auto; }
+.uplabel { font-size: 12.5px; color: var(--dim, rgba(244, 248, 255, .62)); margin-right: 4px; align-self: center; }
+.uprow { display: flex; gap: 12px; align-items: baseline; font-size: 13.5px; }
+.uprow b { font-weight: 600; min-width: 90px; }
+.uprow span { color: var(--dim, rgba(244, 248, 255, .62)); }
+.uprow.bad span { color: #ff9a8f; }
+
+/* Chess */
+.ch-stage { cursor: default; }
+.ch-dot { background: #f2ead8; box-shadow: 0 0 0 1.5px #1a1d26; }
+.ch-dot.ch-black { background: #262a35; box-shadow: 0 0 0 1.5px rgba(236, 230, 216, .85); }
+.ch-moves { display: flex; gap: 6px; overflow-x: auto; white-space: nowrap; font-size: 12.5px; padding: 2px 2px 4px; color: var(--dim, rgba(244, 248, 255, .62)); scrollbar-width: thin; }
+.ch-moves .ch-no { color: var(--faint, rgba(244, 248, 255, .4)); margin-left: 4px; }
+.ch-moves .ch-last { color: #fff; font-weight: 600; }
+
 /* Duo: a round table */
 .dc-table { position: relative; flex: none; height: clamp(220px, 44vh, 310px); margin: 2px 0; }
 .dc-ring {

@@ -22,7 +22,8 @@ const ROOM_CHUNK = 64 * 1024;
 // The video goes to each guest over several connections side by side: networks that slow each connection down
 // (common for UDP, and between countries) then give each one its own share.
 const ROOM_LANES = CFG.roomLanes || 4;
-const LANE_BLOCK = 256 * 1024;   // sent whole on one connection
+const LANE_BLOCK = 256 * 1024;
+const ROOM_SLOT = 2 ** 45;          // a piece of a coming episode: its position plus slot × this (a slot per queued episode)   // sent whole on one connection
 const LANE_CAP = 2 << 20;        // queued per connection, at most
 
 // ------------------------------------------------------------------ a small MQTT 3.1.1 client over WebSocket
@@ -293,7 +294,10 @@ class RoomSender {
     this.stopped = false;
     this.run();
   }
-  want(gaps) {
+  /** f: a coming episode's slot (0: the room's video now). */
+  want(gaps, f) {
+    f = f | 0;
+    if (f !== (this.f | 0)) { this.f = f; this.onWay = []; }
     this.gaps = Array.isArray(gaps) ? gaps.filter(g => Array.isArray(g) && g[1] > g[0]) : [];
     this.settle();
     this.gen++;
@@ -333,14 +337,18 @@ class RoomSender {
       const p = s && s.peers.get(this.mem.id);
       const v = s && s.video;
       this.settle();
-      const seg = v && v.path && p && p.paths().length ? this.next(s.ranges || []) : null;
+      // the room's video, or (once the guest has all of it) the coming episode it asked for
+      const q = this.f && s ? (s.queue || []).find(x => x.n === this.f && x.state === 'ready' && x.path) : null;
+      const path = this.f ? q && q.path : v && v.path;
+      const slot = this.f ? this.f * ROOM_SLOT : 0;
+      const seg = path && p && p.paths().length ? this.next(this.f ? (q.ranges || []) : (s.ranges || [])) : null;
       if (!seg) { await this.nap(400); continue; }
       const gen = this.gen;
       const off = seg[0];
       const len = Math.min(2 << 20, seg[1] - seg[0]);
       let buf;
       try {
-        const r = await fetch('/pc/room/read?path=' + enc(v.path) + '&off=' + off + '&len=' + len + '&k=' + enc(Host.key));
+        const r = await fetch('/pc/room/read?path=' + enc(path) + '&off=' + off + '&len=' + len + '&k=' + enc(Host.key));
         if (!r.ok) throw new Error('read ' + r.status);
         buf = await r.arrayBuffer();
       } catch (e) { await this.nap(1000); continue; }
@@ -359,7 +367,7 @@ class RoomSender {
           while (j < end) {
             const n = Math.min(ROOM_CHUNK, end - j);
             const msg = new Uint8Array(8 + n);
-            new DataView(msg.buffer).setFloat64(0, off + j);
+            new DataView(msg.buffer).setFloat64(0, slot + off + j);
             msg.set(new Uint8Array(buf, j, n), 8);
             ch.send(msg);
             this.queued.set(ch, (this.queued.get(ch) || 0) + msg.byteLength);
@@ -468,6 +476,12 @@ const Room = {
       seen: new Map(),
       mine: { open: false, ready: false, waiting: false, t: 0, len: 0, paused: true },
       mode: host ? 'host' : this.defaultMode(),
+      queue: [],            // host: the coming episodes, fetched ahead ({ n, title, label, ctx, src, path, name, size, state, ranges })
+      qn: 0,
+      preN: host ? Store.get('wave.roomPreload', 2) : 0,   // host: how many to have ready
+      pre: null,            // guest: the coming episode being filled ahead now
+      preDone: {},          // guest: coming episodes already whole here (name|size)
+      keepPanel: null,      // the panel beside the player, to open again beside the next episode
       rtt: 300,
       lastHost: Date.now(),
       n: 0
@@ -478,7 +492,7 @@ const Room = {
     if (!this.supported()) throw new Error('Watching together works in the RD Wave app on a PC or an Android phone.');
     this.leave();
     const s = this.s = this.fresh(this.newCode(), true);
-    setTimeout(() => Side.meColor(), 0);
+    setTimeout(() => { Side.meColor(); Games.here(); }, 0);
     this.keepAwake(true);
     this.changed();
     await s.sig.open(s.code, (m, via) => this.receive(m, via));
@@ -491,7 +505,7 @@ const Room = {
     if (code.length !== 6 || [...code].some(c => !ROOM_ALPHABET.includes(c))) throw new Error('A room code is 6 letters and numbers, like K7Q M2P.');
     this.leave();
     const s = this.s = this.fresh(code, false);
-    setTimeout(() => Side.meColor(), 0);
+    setTimeout(() => { Side.meColor(); Games.here(); }, 0);
     this.keepAwake(true);
     this.changed();
     await s.sig.open(code, (m, via) => this.receive(m, via));
@@ -518,6 +532,7 @@ const Room = {
     if (!s) return;
     this.s = null;
     this.keepAwake(false);
+    if (Host.kind === 'pc') Host.pc('room/hasnext', { on: 0 }).catch(() => null);
     Side.clear();
     if (Side.on) Host.pc('room/panel', { on: 0 }).catch(() => null);
     const bye = s.host ? { type: 'closed' } : { type: 'bye', to: s.hostId };
@@ -607,7 +622,7 @@ const Room = {
     m.to = s.hostId;
     this.stamp(m);
     const p = s.peers.get(s.hostId);
-    if (!p || !p.send(m) || m.type === 'ev' || (m.type === 'soc' && m.k !== 'game')) s.sig.send(m).catch(() => null);   // chat and drawings: both ways, the first wins
+    if (!p || !p.send(m) || m.type === 'ev' || m.type === 'next' || (m.type === 'soc' && m.k !== 'game')) s.sig.send(m).catch(() => null);   // chat and drawings: both ways, the first wins
   },
 
   // ---------------------------------------------------------------- chat, reactions and games (games.js)
@@ -718,7 +733,8 @@ const Room = {
         mem.mode = st.mode || mem.mode;
         break;
       }
-      case 'want': if (!mem.sender) mem.sender = new RoomSender(mem); mem.sender.want(m.gaps); break;
+      case 'want': if (!mem.sender) mem.sender = new RoomSender(mem); mem.sender.want(m.gaps, m.f); break;
+      case 'next': this.nextEp(s, mem.name); break;
       case 'ev': this.hostEvent(s, mem, m); break;
       case 'ping': this.sendTo(mem.id, { type: 'pong', at: m.at }); break;
       case 'name': mem.name = String(m.name || mem.name).slice(0, 24); break;
@@ -793,6 +809,7 @@ const Room = {
       case 'start': s.selfClosed = false; this.openMine(s); break;
       case 'cmd': this.onCmd(s, m); break;
       case 'soc': this.gotSoc(s, m); return;
+      case 'nextfail': if (this.nextId) Next.say(this.nextId, String(m.text || '').slice(0, 200), true); break;
       case 'pong': s.rtt = Math.max(20, Math.min(3000, performance.now() - m.at)); break;
     }
     this.changed();
@@ -810,6 +827,11 @@ const Room = {
         const d = await Host.pc('room/duration', { path: v.path }).catch(() => null);
         if (d && d.duration > 0) v.duration = d.duration;
       }
+    }
+    if (s.n % 2 === 0) for (const q of s.queue) {
+      if (q.state !== 'ready' || !q.path) continue;
+      const a = await Host.pc('room/avail', { path: q.path }).catch(() => null);
+      if (a) { q.ranges = a.ranges || []; q.have = a.have || 0; }
     }
     for (const mem of [...s.members.values()]) {
       mem.up = mem.sender ? mem.sender.rate() : 0;
@@ -840,7 +862,8 @@ const Room = {
       const p = s.peers.get(m.id);
       return { id: m.id, name: m.name, stats: Object.assign({}, m.stats), online: !m.offline, link: p && p.open ? 'direct' : 'relay' };
     });
-    return { members: [me, ...others], video: this.publicVideo(s), phase: s.phase, play: s.play, lastT: s.lastT };
+    const queue = (s.queue || []).map(q => ({ n: q.n, title: q.title, label: q.label || null, name: q.name, size: q.size, state: q.state }));
+    return { members: [me, ...others], video: this.publicVideo(s), phase: s.phase, play: s.play, lastT: s.lastT, queue };
   },
   publicVideo(s) {
     if (!s.video) return null;
@@ -887,12 +910,152 @@ const Room = {
     s.ranges = [];
     s.lastT = 0;
     s.members.forEach(m => { if (m.sender) m.sender.want([]); });
+    s.queue = [];
+    this.hasNext(s);
     this.toAll({ type: 'roster', roster: this.roster(s) });
     Downloads.poke();
     this.changed();
+    this.fillQueue(s);
   },
 
-  async start(s) {
+  // ---------------- what comes next: the host has the next few episodes ready, and everyone moves on together
+
+  /** Whether the room's player offers Next: when the room's video is an episode. */
+  hasNext(s) {
+    const v = s.video;
+    const on = !!v && ((v.ctx && v.ctx.type === 'series') || !!Next.ep(v.fileName || v.name) || !!Next.ep(v.title));
+    if (Host.kind === 'pc') Host.pc('room/hasnext', { on: on ? 1 : 0 }).catch(() => null);
+    return on;
+  },
+
+  qItem(s, it) {
+    s.qn = s.qn % 250 + 1;
+    return { n: s.qn, title: it.title, label: it.label || null, ctx: it.ctx || null, src: it.src, hash: (it.extra && it.extra.hash) || null, binge: (it.extra && it.extra.binge) || null,
+      fileName: it.src.name || '', name: it.src.name || '', size: it.src.size || 0, state: 'fetching', note: '', ranges: [], have: 0 };
+  },
+
+  /** Host: finds and fetches episodes until preN are lined up after the room's video. */
+  async fillQueue(s) {
+    if (!s.host || s.filling) return;
+    s.filling = true;
+    try {
+      while (this.s === s && s.video && s.queue.length < s.preN && this.hasNext(s)) {
+        const v = s.video;
+        const after = s.queue.length ? s.queue[s.queue.length - 1] : v;
+        if (after.state === 'failed') break;
+        const it = await Next.findAfter(after, () => this.s === s && s.video === v).catch(e => { this.rlog('next episode: ' + e.message); return null; });
+        if (this.s !== s || s.video !== v) continue;   // the video changed meanwhile: line up from the new one
+        if (!it || s.queue.length >= s.preN) break;
+        const q = this.qItem(s, it);
+        s.queue.push(q);
+        this.rlog('up next: ' + (q.label || q.title));
+        this.changed();
+        await this.fetchQ(s, q);
+      }
+    } finally { s.filling = false; }
+    this.changed();
+  },
+
+  /** Host: gets a coming episode onto this PC (a download, or Real-Debrid downloading it here). */
+  async fetchQ(s, q) {
+    try {
+      let r;
+      if (q.src.path) r = { path: q.src.path, name: q.src.name, size: q.src.size };
+      else {
+        for (let i = 0; ; i++) {
+          r = await this.fetchHere(q.src.url ? { url: q.src.url, name: q.src.name || '', title: q.title || '' } : { link: q.src.link, name: q.src.name || '', title: q.title || '' });
+          if (!r.pending) break;
+          if (this.s !== s || !s.queue.includes(q) || i > 60) throw new Error('Real-Debrid is taking a long time to get it.');
+          q.note = 'Real-Debrid is getting it…';
+          this.changed();
+          await sleep(10000);
+        }
+      }
+      if (this.s !== s || !s.queue.includes(q)) return;
+      Object.assign(q, { path: r.path, name: r.name, size: r.size, state: 'ready', note: '' });
+      if (q.ctx) q.label = await Eps.labelFor(q.ctx).catch(() => null) || q.label;
+      Downloads.poke();
+    } catch (e) {
+      q.state = 'failed';
+      q.note = e.message || 'Couldn\'t get it.';
+    }
+    this.changed();
+  },
+
+  setPreload(n) {
+    const s = this.s;
+    if (!s || !s.host) return;
+    s.preN = Math.max(0, Math.min(6, n | 0));
+    Store.set('wave.roomPreload', s.preN);
+    if (s.queue.length > s.preN) s.queue = s.queue.slice(0, s.preN);
+    this.changed();
+    this.fillQueue(s);
+  },
+
+  /** Next in someone's player: the host moves everyone on; a guest asks the host. */
+  askNext(id) {
+    const s = this.s;
+    if (!s) return;
+    this.nextId = id;
+    if (s.host) { this.nextEp(s, s.name); return; }
+    Next.say(id, 'Asking ' + (s.hostName || 'the host') + ' for the next episode…');
+    this.sendHost({ type: 'next' });
+  },
+
+  /** Host: everyone on to the next episode, now: the one lined up, else found there and then. */
+  async nextEp(s, who) {
+    if (!s.host || !s.video || s.advancing) return;
+    s.advancing = true;
+    try {
+      let q = s.queue.find(x => x.state === 'ready');
+      if (!q) {
+        if (s.phase !== 'lobby') this.command(s, 'note', 0, 'Getting the next episode…');
+        const busy = s.queue.find(x => x.state === 'fetching');
+        for (let i = 0; busy && busy.state === 'fetching' && i < 600 && this.s === s; i++) await sleep(500);
+        if (busy && busy.state === 'ready') q = busy;
+        if (!q) {
+          const it = await Next.findAfter(s.video, () => this.s === s);
+          if (this.s !== s) return;
+          if (!it) throw new Error('RD Wave can\'t find a next episode.');
+          q = this.qItem(s, it);
+          s.queue.unshift(q);
+          await this.fetchQ(s, q);
+          if (q.state !== 'ready') throw new Error(q.note || 'Couldn\'t get the next episode.');
+        }
+      }
+      s.queue = s.queue.slice(s.queue.indexOf(q) + 1);
+      await this.switchTo(s, q, who);
+    } catch (e) {
+      const t = e.message || 'Couldn\'t get the next episode.';
+      this.note(t);
+      if (this.nextId) Next.say(this.nextId, t, true);
+      this.toAll({ type: 'nextfail', text: t });
+    } finally { s.advancing = false; this.changed(); }
+  },
+
+  /** Host: the room's video becomes q; if the room was watching, everyone's player opens on it straight away. */
+  async switchTo(s, q, who) {
+    const on = s.phase !== 'lobby';
+    if (Side.on) s.keepPanel = { tab: Side.tab, wide: Side.wide };
+    if (on) await this.stopAll(s);
+    s.video = {
+      path: q.path, name: q.name, size: q.size, title: q.title, label: q.label || null,
+      ctx: q.ctx && q.ctx.imdb ? { imdb: q.ctx.imdb, type: q.ctx.type, season: q.ctx.season, episode: q.ctx.episode } : null,
+      hash: q.hash || null, binge: q.binge || null, q: null, fileName: q.fileName || q.name, duration: 0, at: Date.now()
+    };
+    s.avail = 0;
+    s.ranges = q.ranges || [];
+    s.lastT = 0;
+    s.members.forEach(m => { if (m.sender) m.sender.want([]); });
+    this.hasNext(s);
+    this.toAll({ type: 'roster', roster: this.roster(s) });
+    this.note(who + ' moved everyone on to ' + (q.label ? q.label : q.title) + '.');
+    this.changed();
+    this.fillQueue(s);
+    if (on) await this.start(s, true);
+  },
+
+  async start(s, quick) {
     if (!s.video || s.phase !== 'lobby') return;
     const from = s.lastT > 30 ? s.lastT : 0;
     s.phase = 'starting';
@@ -908,9 +1071,14 @@ const Room = {
       await sleep(300);
     }
     if (this.s !== s || s.phase !== 'starting') return;
-    for (const n of [3, 2, 1]) {
+    for (const n of quick ? [] : [3, 2, 1]) {
       await this.command(s, 'note', 0, from ? 'Carrying on in ' + n + '…' : 'Starting in ' + n + '…');
       await sleep(1000);
+      if (this.s !== s || s.phase !== 'starting') return;
+    }
+    if (quick) {   // the next episode: no countdown
+      await this.command(s, 'note', 0, s.video.label || 'Next episode');
+      await sleep(600);
       if (this.s !== s || s.phase !== 'starting') return;
     }
     if (from) await this.command(s, 'seek', from);
@@ -1033,8 +1201,11 @@ const Room = {
 
   /** Guest: the host picked something; get it the chosen way. */
   newVideo(s) {
+    if (s.mine.open && Side.on) s.keepPanel = { tab: Side.tab, wide: Side.wide };
     s.recv = null;
+    s.pre = null;
     s.own = null;
+    this.hasNext(s);
     this.dropTorrent(s);
     s.selfClosed = false;
     if (s.mine.open) this.closeMine(s);
@@ -1122,9 +1293,15 @@ const Room = {
   /** Guest: a piece of the host's copy arrived. */
   onData(buf, lane) {
     const s = this.s;
-    const r = s && s.recv;
-    if (!r || !(buf instanceof ArrayBuffer) || buf.byteLength <= 8) return;
-    const off = new DataView(buf).getFloat64(0);
+    if (!s || !(buf instanceof ArrayBuffer) || buf.byteLength <= 8) return;
+    let off = new DataView(buf).getFloat64(0);
+    let r = s.recv;
+    if (off >= ROOM_SLOT) {   // a coming episode's
+      const n = Math.floor(off / ROOM_SLOT);
+      off -= n * ROOM_SLOT;
+      r = s.pre && s.pre.n === n ? s.pre : null;
+    }
+    if (!r) return;
     const body = new Uint8Array(buf, 8);
     const n = body.length;
     r.bytes += n;
@@ -1147,12 +1324,12 @@ const Room = {
   async pump(r) {
     if (r.writing) return;
     r.writing = true;
-    while (r.queue.length && this.s && this.s.recv === r) {
+    while (r.queue.length && this.s && (this.s.recv === r || this.s.pre === r)) {
       const b = r.queue[0];
       try {
         if (Host.kind === 'android') await this.writeAndroid(b);
         else {
-          const res = await fetch('/pc/room/write?off=' + b.off + '&k=' + enc(Host.key), { method: 'POST', body: new Blob(b.parts) });
+          const res = await fetch('/pc/room/write?off=' + b.off + (r.pre ? '&pre=' + enc(r.key) : '') + '&k=' + enc(Host.key), { method: 'POST', body: new Blob(b.parts) });
           if (!res.ok) console.warn('room write', res.status);
         }
       } catch (e) { console.warn('room write', e); }
@@ -1201,6 +1378,9 @@ const Room = {
       const x = await Torrent.call('focus', { hash: s.bt.hash, file: s.bt.file, pos: at, have: JSON.stringify(have) }).catch(() => null);
       if (x && s.bt) { s.bt.peers = x.peers || 0; s.bt.speed = r.have >= r.size ? 0 : x.speed || 0; }
     }
+    // all of it is here: the host's spare upload fills the coming episodes ahead (PC guests getting it from the host)
+    if (r.have >= r.size && Host.kind === 'pc' && s.mode === 'relay' && !s.bt) { await this.preTick(s); return; }
+    if (s.pre) { s.pre = null; r.lastGaps = null; }
     // what's missing, most needed first: from where the player is to the end, then what's before it
     const gaps = Spans.missing(ranges, r.pos, r.size).concat(Spans.missing(ranges, 0, r.pos)).slice(0, 24);
     const key = JSON.stringify(gaps);
@@ -1209,6 +1389,50 @@ const Room = {
       r.lastGaps = key;
       r.lastWantAt = now;
       this.sendHost({ type: 'want', gaps });
+    }
+  },
+
+  /** Guest: fills the first coming episode that isn't whole here yet, from the host. */
+  async preTick(s) {
+    const list = ((s.roster && s.roster.queue) || []).filter(q => q.state === 'ready' && q.size > 0 && q.name);
+    const keep = list.map(q => q.name + '|' + q.size).join('\n');
+    let p = s.pre;
+    if (p && !list.some(q => q.n === p.n)) p = s.pre = null;
+    if (!p) {
+      for (const q of list) {
+        const id = q.name + '|' + q.size;
+        if (s.preDone[id]) continue;
+        const st = await Host.pc('room/pre', { name: q.name, size: q.size, keep }).catch(() => null);
+        if (!st || this.s !== s) return;
+        if (st.have >= st.size) { s.preDone[id] = true; continue; }
+        p = s.pre = { pre: true, n: q.n, key: st.key, id, name: q.name, size: q.size, ranges: (st.ranges || []).map(x => [x[0], x[1]]), have: st.have,
+          bytes: 0, counted: 0, rate: 0, batches: new Map(), queue: [], writing: false, flushT: 0, lastGaps: null, lastWantAt: 0 };
+        this.rlog('filling ahead: ' + (q.label || q.title || q.name));
+        break;
+      }
+      if (!p) {   // everything coming is here already: nothing more wanted
+        if (s.preAsked) { s.preAsked = false; this.sendHost({ type: 'want', gaps: [] }); }
+        return;
+      }
+    } else {
+      const st = await Host.pc('room/pre', { name: p.name, size: p.size, keep }).catch(() => null);
+      if (!st || this.s !== s || s.pre !== p) return;
+      p.ranges = (st.ranges || []).map(x => [x[0], x[1]]);
+      p.have = st.have;
+      if (st.have >= st.size) { s.preDone[p.id] = true; s.pre = null; this.rlog('filled ahead: ' + p.name); return; }
+    }
+    const d = p.bytes - p.counted;
+    p.counted = p.bytes;
+    p.rate = p.rate ? p.rate * 0.55 + d * 0.45 : d;
+    let ranges = p.ranges;
+    for (const b of [...p.queue, ...p.batches.values()]) if (b) ranges = Spans.add(ranges, b.off, b.end);
+    const gaps = Spans.missing(ranges, 0, p.size).slice(0, 24);
+    const key = JSON.stringify(gaps), now = Date.now();
+    if (key !== p.lastGaps || now - p.lastWantAt > 3000) {
+      p.lastGaps = key;
+      p.lastWantAt = now;
+      s.preAsked = true;
+      this.sendHost({ type: 'want', gaps, f: p.n });
     }
   },
 
@@ -1338,6 +1562,7 @@ const Room = {
   onCmd(s, m) {
     if (m.cmd !== 'note') this.rlog((s.hostName || 'host') + ': ' + m.cmd + (m.cmd === 'close' ? '' : ' at ' + clock(m.t)) + (m.note ? ' (' + m.note + ')' : '') + ' (' + m.via + ')' + (s.mine.open ? '' : ', your player isn\'t open'));
     if (m.cmd === 'close') {
+      if (s.mine.open && Side.on) s.keepPanel = { tab: Side.tab, wide: Side.wide };   // the next episode opens it again
       s.phase = 'lobby';
       if (s.mine.open) this.closeMine(s);
       return;
@@ -1383,6 +1608,11 @@ const Room = {
       if (s.host) await Host.pc('room/playlocal', { path: s.video.path });
       else if (s.mode === 'own') await Host.pc('room/playlocal', { path: s.own.path });
       else await Host.pc('room/play', { title: s.video.title || '', label: s.video.label || '' });
+      if (s.keepPanel) {   // the panel was open beside the last episode (a game, the chat): open it again
+        const kp = s.keepPanel;
+        s.keepPanel = null;
+        setTimeout(() => { if (this.s === s && s.mine.open) Host.pc('room/panel', { on: 1, tab: kp.tab, wide: kp.wide ? 1 : 0 }).catch(() => null); }, 1500);
+      }
     } catch (e) { s.mine.open = false; fail(e); } finally {
       s.opening = false;
       this.changed();
@@ -1604,8 +1834,10 @@ const Room = {
       return page;
     }
 
-    // what's on
+    // what's on, and what comes next
     page.append(this.nowCard(s));
+    this.upEl = s.video ? h('div.panel.upnext') : null;
+    if (this.upEl) page.append(this.upEl);
 
     // start / stop, right under what's on
     const bar = h('div.startbar');
@@ -1693,7 +1925,44 @@ const Room = {
     return { el, ring, down, up, amount, state, role, bar };
   },
 
+  /** The coming episodes: the host picks how many to have ready; everyone sees how far along they are. */
+  drawUpNext(s, r) {
+    const el = this.upEl;
+    if (!el || !el.isConnected) return;
+    const v = s.video;
+    const ep = !!v && ((v.ctx && v.ctx.type === 'series') || !!Next.ep(v.fileName || v.name) || !!Next.ep(v.title));
+    el.hidden = !ep;
+    if (!ep) return;
+    const list = s.host ? s.queue : ((r && r.queue) || []);
+    const pct = (a, b) => b > 0 ? Math.min(100, Math.floor(a / b * 100)) : 0;
+    const rows = list.map(q => {
+      let st;
+      if (q.state === 'fetching') st = q.note || 'Getting it…';
+      else if (q.state === 'failed') st = q.note || 'Couldn\'t get it';
+      else if (s.host) st = q.size && q.have >= q.size ? 'Ready' : 'Downloading here ' + pct(q.have || 0, q.size) + '%';
+      else if (s.preDone[q.name + '|' + q.size]) st = 'Here, ready to play';
+      else if (s.pre && s.pre.n === q.n) st = 'Coming to you ' + pct(Spans.total(s.pre.ranges), q.size) + '%';
+      else st = Host.kind === 'pc' && s.mode === 'relay' ? 'Comes to you once this one has' : 'Comes when it starts';
+      return h('div.uprow' + (q.state === 'failed' ? '.bad' : ''), null, h('b', null, q.label || q.title || q.name), h('span', null, st));
+    });
+    const sig = JSON.stringify([rows.map(x => x.textContent), s.host && s.preN, s.phase]);
+    if (sig === this.upSig) return;
+    this.upSig = sig;
+    el.innerHTML = '';
+    const head = h('div.uphead', null, h('b', null, 'Up next'));
+    if (s.host) {
+      const chips = h('div.modes', null, h('span.uplabel', null, 'Have ready'),
+        [0, 1, 2, 3, 4, 6].map(n => h('button.chip' + (s.preN === n ? '.on' : ''), { type: 'button', title: n ? 'The next ' + n + ' episode' + (n > 1 ? 's' : '') + ', downloaded here and sent to everyone ahead of time' : 'Nothing ahead', onclick: () => this.setPreload(n) }, String(n))));
+      head.append(chips);
+      if (s.phase !== 'lobby') head.append(h('button.btn.f', { type: 'button', 'data-key': 'nextep', disabled: !!s.advancing, onclick: () => this.nextEp(s, s.name), html: icon('next') + '<span>Next episode</span>' }));
+    }
+    el.append(head);
+    if (rows.length) rows.forEach(x => el.append(x));
+    else el.append(h('div.t3', null, s.host ? (s.preN ? (s.filling ? 'Looking for the next episode…' : 'Nothing found after this one.') : 'Pick how many episodes to have ready, so the next one starts straight away.') : (s.hostName || 'The host') + ' hasn\'t lined anything up.'));
+  },
+
   update(s, r) {
+    this.drawUpNext(s, r);
     if (!r) return;
     const v = s.video;
     let worst = null;

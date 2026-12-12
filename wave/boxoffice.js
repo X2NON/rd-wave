@@ -247,7 +247,7 @@ class PolySim {
     this.auction = { sp: i, bid: 0, by: null, ends: Date.now() + 10000 };
     this.say('Auction for ' + BO[i].n + '! Everyone can bid.');
     clearInterval(this.auTick);
-    this.auTick = setInterval(() => { if (this.auction && Date.now() >= this.auction.ends) { this.closeAuction(); Games.publish(); } }, 250);
+    this.auTick = setInterval(() => { if (this.auction && Date.now() >= this.auction.ends) { this.closeAuction(); Games.publish('poly'); } }, 250);
   }
   closeAuction() {
     clearInterval(this.auTick);

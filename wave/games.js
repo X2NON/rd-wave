@@ -18,7 +18,7 @@ const Side = {
 
   build() {
     if (this.el) return this.el;
-    const tabBtn = (id, label) => h('button.side-tab', { type: 'button', 'data-tab': id, onclick: () => this.setTab(id) }, label);
+    const tabBtn = (id, label) => h('button.side-tab', { type: 'button', 'data-tab': id, onclick: () => this.setTab(id) }, label, h('span.side-who'));
     this.logEl = h('div.side-log');
     this.input = h('input.side-input', { type: 'text', maxlength: '120', placeholder: 'Say something to the room…', autocomplete: 'off' });
     const form = h('form.side-say', { onsubmit: e => { e.preventDefault(); this.say(); } }, this.input, h('button.side-send', { type: 'submit' }, 'Send'));
@@ -53,6 +53,7 @@ const Side = {
     if (this.on && this.tab === 'chat' && m.focus) setTimeout(() => this.input.focus(), 60);
     if (!this.on) Games.paused();
     else Games.draw();
+    Games.here();
   },
 
   setTab(t, quiet) {
@@ -63,6 +64,22 @@ const Side = {
     if (this.tab === 'games') Games.draw();
     else { this.logEl.scrollTop = this.logEl.scrollHeight; if (!quiet) this.input.focus(); }
     if (!quiet) Sound.play('cursor', 0.7);
+    Games.here();
+  },
+
+  /** Little dots on each tab for the people on it (the host keeps everyone's whereabouts). */
+  who() {
+    if (!this.el) return;
+    this.el.querySelectorAll('.side-tab').forEach(b => {
+      const box = b.querySelector('.side-who');
+      if (!box) return;
+      const ids = Object.keys(Games.where).filter(id => Games.where[id].tab === b.dataset.tab);
+      box.innerHTML = '';
+      for (const id of ids.slice(0, 6)) box.append(h('span.g-dot', { style: { background: personColor(id) } }));
+      if (ids.length > 6) box.append(h('span.side-more', null, '+' + (ids.length - 6)));
+      const games = b.dataset.tab === 'games' ? ids.map(id => Games.nameOf(id) + (Games.where[id].game ? ' (' + GAME_KINDS[Games.where[id].game].name + ')' : '')) : ids.map(id => Games.nameOf(id));
+      b.title = ids.length ? (b.dataset.tab === 'games' ? 'In Games: ' : 'In Chat: ') + games.join(', ') : '';
+    });
   },
 
   say() {
@@ -122,7 +139,7 @@ const Mirror = {
   send(fn, arg) { if (this.on()) { try { Host.android.toPanel(JSON.stringify({ fn, arg: arg === undefined ? null : arg })); } catch (e) { /* the player closed */ } } },
   snapshot() {
     const s = Room.s;
-    return { me: s ? { id: s.id, name: s.name, host: !!s.host, quizWhy: typeof QuizNotes !== 'undefined' ? QuizNotes.why() : '' } : null, log: Side.log, cur: Games.cur, hand: Games.hand, drawn: Games.drawn };
+    return { me: s ? { id: s.id, name: s.name, host: !!s.host, quizWhy: typeof QuizNotes !== 'undefined' ? QuizNotes.why() : '' } : null, log: Side.log, games: Games.games, at: Games.at, where: Games.where, hand: Games.hand, drawn: Games.drawn };
   }
 };
 if (Host.kind !== 'panel') {
@@ -177,6 +194,7 @@ const ICONS = {
  "snake": "<path d=\"M4 17.5c0-2.5 2-3.5 4-3.5h7a3 3 0 0 0 0-6H9.5a3 3 0 0 1 0-6H17\"/><circle cx=\"18.5\" cy=\"2\" r=\"1.2\"/><path d=\"M4 17.5C4 20 6 21 8 21h9\"/>",
  "four": "<rect x=\"2.5\" y=\"4\" width=\"19\" height=\"15\" rx=\"2\"/><circle cx=\"7\" cy=\"9\" r=\"1.8\"/><circle cx=\"12\" cy=\"9\" r=\"1.8\"/><circle cx=\"17\" cy=\"9\" r=\"1.8\"/><circle cx=\"7\" cy=\"14\" r=\"1.8\"/><circle cx=\"12\" cy=\"14\" r=\"1.8\"/><circle cx=\"17\" cy=\"14\" r=\"1.8\"/><path d=\"M5 19v2\"/><path d=\"M19 19v2\"/>",
  "cards": "<rect x=\"3\" y=\"5\" width=\"11\" height=\"15\" rx=\"2\" transform=\"rotate(-10 8.5 12.5)\"/><rect x=\"10\" y=\"4\" width=\"11\" height=\"15\" rx=\"2\" transform=\"rotate(8 15.5 11.5)\"/><path d=\"M15.5 9.5v4\"/><path d=\"M13.5 11.5h4\"/>",
+ "chess": "<path d=\"M9 4h6v3l-1.5 2v5l2.5 3H8l2.5-3V9L9 7z\"/><path d=\"M6 20h12\"/><path d=\"M7 17h10v3H7z\"/><path d=\"M10 4V2.5h4V4\"/>",
  "trade": "<path d=\"M4 8h14l-3-3\"/><path d=\"M20 16H6l3 3\"/>"
 };
 function gIcon(name, cls) {
@@ -186,13 +204,21 @@ function gIcon(name, cls) {
 }
 
 // ================================================================== games: shared plumbing
+// Several games can run at once. Each person opens the one they want (or none); leaving takes only you out,
+// and a game ends when nobody is left in it. The host keeps who is where and tells everyone.
 
 const Games = {
-  sim: null,        // host: the game it runs
-  cur: null,        // what this device shows: { game, st }
+  sims: {},         // host: the games it runs, by kind
+  games: {},        // every device: each running game's latest state, by kind
+  at: null,         // the game this person has open (null: the list of games)
+  where: {},        // who is where: id -> { tab: 'chat' | 'games' | 'video', game, n: name }
   hand: null,       // cards: this device's own hand
   drawn: null,
   pubTimer: 0,
+
+  get cur() { return this.at && this.games[this.at] ? { game: this.at, st: this.games[this.at] } : null; },
+  /** The room's connections favour a game that ticks (Snake). */
+  get sim() { const L = Object.values(this.sims); return L.find(g => g.ticks) || L[0] || null; },
 
   meId() { return Room.s ? Room.s.id : ''; },
   people() {
@@ -205,117 +231,236 @@ const Games = {
     if (!s) return '?';
     if (id === s.id) return s.name;
     const m = s.members && s.members.get(id);
-    return m ? m.name : 'Someone';
+    if (m) return m.name;
+    return this.where[id] && this.where[id].n || 'Someone';
   },
+  /** Who has game id open, as names. */
+  inGame(id) { return Object.keys(this.where).filter(p => this.where[p].game === id); },
 
   /** A move or a request from this device: the host handles its own, a guest sends it to the host. */
   tell(op, d) {
+    d = Object.assign({}, d || {});
+    if (op === 'start') this.open(d.game);
+    else if (op === 'leave') { d.game = d.game || this.at; this.open(null); return; }   // open(null) tells the room
+    else if (op === 'where') { this.lastTab = d.tab; d = { tab: d.tab, game: this.at || '' }; const k = d.tab + '|' + d.game; if (k === this.hereKey) return; this.hereKey = k; }
+    else if (op === 'in' && !d.game) d.game = this.at;
     const s = Room.s;
     if (!s) return;
-    if (s.host) this.hostOp(s.id, { op, d: d || {} });
-    else Room.sendHost({ type: 'soc', k: 'game', op, d: d || {} });
+    if (s.host) this.hostOp(s.id, { op, d });
+    else Room.sendHost({ type: 'soc', k: 'game', op, d });
+  },
+  /** Opens a game on this device (or goes back to the list), and tells the room. */
+  open(g) {
+    if (g && !GAME_KINDS[g]) g = null;
+    if (this.at === g) return;
+    const was = this.at;
+    this.at = g;
+    Mirror.send('client', { op: 'at', game: g });
+    // no answer from the host (a game you can't start, a lost message): back to the list
+    clearTimeout(this.openTimer);
+    if (g && !this.games[g]) this.openTimer = setTimeout(() => { if (this.at === g && !this.games[g]) this.open(null); }, 6000);
+    this.draw();
+    this.here();
+    if (was && !g && Room.s) {   // left: out of your seat (the game goes on for everyone else)
+      if (Room.s.host) this.hostOp(Room.s.id, { op: 'leave', d: { game: was } });
+      else Room.sendHost({ type: 'soc', k: 'game', op: 'leave', d: { game: was } });
+    }
+  },
+  /** Where you are: the panel's tab (or the film) and the game you have open. */
+  here() {
+    if (!Room.s) return;
+    if (Host.kind === 'panel') { Games.tell('where', { tab: Side.on ? Side.tab : 'video' }); return; }
+    const tab = Host.kind === 'android' ? (this.lastTab || 'video') : (Side.on ? Side.tab : 'video');
+    this.tell('where', { tab });
   },
 
   // ---------------- host side
   hostOp(by, m) {
     const s = Room.s;
     if (!s || !s.host) return;
+    const d = m.d || {};
+    if (m.op === 'where') {
+      const was = this.where[by] || {};
+      const w = { tab: /^(chat|games|video)$/.test(d.tab) ? d.tab : 'video', game: GAME_KINDS[d.game] && this.sims[d.game] ? d.game : '', n: this.nameOf(by) };
+      this.where[by] = w;
+      if (was.game && was.game !== w.game) this.quit(was.game, by);
+      this.pubWhere();
+      this.timer();
+      return;
+    }
     if (m.op === 'start') {
-      const G = GAME_KINDS[m.d.game];
+      const id = d.game, G = GAME_KINDS[id];
       if (!G) return;
-      if (G.hostOnly && by !== s.id) return;   // a pop quiz is the host's to start
-      if (this.sim) this.sim.stop();
-      this.sim = new G.Sim(this.people(), by);
-      Room.note(this.nameOf(by) + ' started ' + G.name + '.');
-      this.publish();
-      clearInterval(this.pubTimer);
-      this.pubTimer = setInterval(() => { if (this.sim && !this.sim.ticks) this.publish(); }, 2500);   // late joiners and lost messages
+      if (!this.sims[id]) {
+        if (G.hostOnly && by !== s.id) return;   // a pop quiz is the host's to start
+        this.sims[id] = new G.Sim(this.people(), by);
+        Room.note(this.nameOf(by) + ' started ' + G.name + '.');
+      }
+      this.where[by] = { tab: (this.where[by] || {}).tab || 'games', game: id, n: this.nameOf(by) };
+      this.publish(id);
+      this.pubWhere();
+      this.timer();
       return;
     }
-    if (m.op === 'stop') {
-      if (!this.sim) return;
-      this.sim.stop();
-      Room.note(this.nameOf(by) + ' closed ' + GAME_KINDS[this.sim.id].name + '.');
-      this.sim = null;
-      clearInterval(this.pubTimer);
-      Room.socAll({ k: 'game', op: 'end' });
-      this.client({ op: 'end' });
+    if (m.op === 'leave' || m.op === 'stop') {   // 'stop': "Close game" in an older RD Wave
+      const id = d.game || (this.where[by] || {}).game || '';
+      if (!this.sims[id]) return;
+      if (this.where[by] && this.where[by].game === id) this.where[by].game = '';
+      this.quit(id, by);
+      this.pubWhere();
       return;
     }
-    if (this.sim && m.op === 'in') {
-      if (this.sim.input(by, m.d.op, m.d)) this.publish();
+    if (m.op === 'in') {
+      const ids = Object.keys(this.sims);
+      const id = this.sims[d.game] ? d.game : (this.where[by] || {}).game || (ids.length === 1 ? ids[0] : '');
+      const g = this.sims[id];
+      if (g && g.input(by, d.op, d)) this.publish(id);
     }
   },
-  publish() {
-    const g = this.sim;
+  /** by left game id: out of their seat. The game goes on, and ends only when nobody has it open any more. */
+  quit(id, by) {
+    const g = this.sims[id];
+    if (!g) return;
+    if (id !== 'quiz' && g.leave(by)) this.publish(id);   // a pop quiz is everyone's: leaving it just closes it for you
+    if (!this.inGame(id).length) this.end(id);
+  },
+  end(id) {
+    const g = this.sims[id];
+    if (!g) return;
+    g.stop();
+    delete this.sims[id];
+    Room.socAll({ k: 'game', op: 'end', game: id });
+    this.client({ op: 'end', game: id });
+  },
+  publish(id) {
+    if (id === undefined) { for (const k of Object.keys(this.sims)) if (!this.sims[k].ticks) this.publish(k); return; }
+    const g = this.sims[id];
     if (!g || !Room.s) return;
-    const msg = { k: 'game', op: 'state', game: g.id, st: g.pub() };
+    const msg = { k: 'game', op: 'state', game: id, st: g.pub() };
     Room.socAll(msg, !!g.ticks);
-    this.client({ op: 'state', game: g.id, st: msg.st });
+    this.client({ op: 'state', game: id, st: msg.st });
     if (g.hands) {
-      for (const id of Object.keys(g.hands)) {
-        const hm = { k: 'game', op: 'hand', hand: g.hands[id], drawn: g.drawnFor(id) };
-        if (id === Room.s.id) this.client(hm);
-        else Room.socTo(id, hm);
+      for (const p of Object.keys(g.hands)) {
+        const hm = { k: 'game', op: 'hand', game: id, hand: g.hands[p], drawn: g.drawnFor(p) };
+        if (p === Room.s.id) this.client(hm);
+        else Room.socTo(p, hm);
       }
     }
   },
-  left(id) { if (this.sim && this.sim.leave(id)) this.publish(); },
+  pubWhere() {
+    for (const id of Object.keys(this.where)) this.where[id].n = this.nameOf(id);
+    const msg = { k: 'game', op: 'where', w: this.where };
+    Room.socAll(msg);
+    this.client({ op: 'where', w: this.where });
+  },
+  /** Every few seconds: the games again (late joiners, lost messages) and who is where. */
+  timer() {
+    if (this.pubTimer) return;
+    this.pubTimer = setInterval(() => { if (!Room.s || !Room.s.host) return; this.publish(); this.pubWhere(); }, 2500);
+  },
+  left(id) {
+    delete this.where[id];
+    for (const k of Object.keys(this.sims)) {
+      if (this.sims[k].leave(id)) this.publish(k);
+      if (this.sims[k] && !this.inGame(k).length) this.end(k);
+    }
+    this.pubWhere();
+  },
   reset() {
     Mirror.send('reset');
-    if (this.sim) this.sim.stop();
-    this.sim = null; this.cur = null; this.hand = null;
-    clearInterval(this.pubTimer);
-    if (Side.el) this.draw();
+    for (const k of Object.keys(this.sims)) this.sims[k].stop();
+    this.sims = {}; this.games = {}; this.at = null; this.where = {}; this.whereJ = ''; this.hereKey = '';
+    this.hand = null; this.drawn = null;
+    clearInterval(this.pubTimer); this.pubTimer = 0;
+    if (Side.el) { this.draw(); Side.who(); }
   },
 
   // ---------------- every device: what to show
   client(m) {
     Mirror.send('client', m);
-    if (m.op === 'end') { this.cur = null; this.hand = null; this.view = null; this.draw(); return; }
-    if (m.op === 'hand') { this.hand = m.hand || []; this.drawn = m.drawn || null; if (this.view && this.view.hand) this.view.hand(); return; }
+    if (m.op === 'at') { if (Host.kind === 'panel') { this.at = m.game || null; this.draw(); } return; }
+    if (m.op === 'where') {
+      const j = JSON.stringify(m.w || {});
+      if (j === this.whereJ) return;
+      this.whereJ = j;
+      this.where = m.w || {};
+      Side.who();
+      if (!this.at) this.draw(); else this.drawHere();
+      return;
+    }
+    if (m.op === 'end') {
+      if (m.game) delete this.games[m.game]; else this.games = {};
+      if (m.game === 'cards' || !m.game) { this.hand = null; this.drawn = null; }
+      if (!m.game || this.at === m.game) { this.at = null; this.draw(); this.here(); }
+      else if (!this.at) this.draw();
+      return;
+    }
+    if (m.op === 'hand') { this.hand = m.hand || []; this.drawn = m.drawn || null; if (this.view && this.view.hand && this.at === (m.game || 'cards')) this.view.hand(); return; }
     if (m.op === 'state') {
-      const was = this.cur && this.cur.game;
+      const fresh = !this.games[m.game];
+      this.games[m.game] = m.st;
       // a pop quiz opens on everyone's screen, beside the film
-      if (m.game === 'quiz' && was !== 'quiz' && Host.kind !== 'panel' && typeof Room !== 'undefined' && Room.s) Host.pc('room/panel', { on: 1, tab: 'games' }).catch(() => null);
-      this.cur = { game: m.game, st: m.st };
-      if (was !== m.game || !this.view) this.draw();
-      else this.view.update(m.st);
+      if (m.game === 'quiz' && fresh && Host.kind !== 'panel' && Room.s) {
+        Host.pc('room/panel', { on: 1, tab: 'games' }).catch(() => null);
+        this.open('quiz');
+        return;
+      }
+      if (this.at === m.game) { if (!this.view || this.viewKind !== m.game) this.draw(); else this.view.update(m.st); }
+      else if (fresh && !this.at) this.draw();
     }
   },
 
+  names(ids) {
+    const me = this.meId();
+    return ids.map(id => id === me ? 'you' : this.nameOf(id)).join(', ');
+  },
   draw() {
     const box = Side.gamesEl;
     if (!box) return;
     if (this.view && this.view.stop) this.view.stop();
-    this.view = null;
+    this.view = null; this.viewKind = null; this.hereEl = null;
     box.innerHTML = '';
     if (!Room.s) { box.append(h('div.side-empty', null, 'Games are for rooms: join or start one first.')); return; }
-    if (!this.cur) {
-      box.append(h('div.g-intro', null, 'Play with everyone in the room while the film plays.'));
+    const st = this.cur && this.cur.st;
+    if (this.at && !st) { box.append(h('div.side-empty', null, 'Starting ' + GAME_KINDS[this.at].name + '…')); return; }   // the host's answer is on its way
+    if (!st) {
+      box.append(h('div.g-intro', null, 'Play with the room while the film plays. Nobody has to join; leave whenever you like.'));
       for (const id of Object.keys(GAME_KINDS)) {
-        const G = GAME_KINDS[id];
+        const G = GAME_KINDS[id], running = !!this.games[id], who = this.inGame(id);
         let why = '';
-        if (G.hostOnly) why = Host.kind === 'panel' ? (Room.s.host ? Room.s.quizWhy || '' : 'The host starts pop quizzes.') : QuizNotes.why();
+        if (G.hostOnly && !running) why = Host.kind === 'panel' ? (Room.s.host ? Room.s.quizWhy || '' : 'The host starts pop quizzes.') : QuizNotes.why();
         const start = why
           ? (/Gemini key/.test(why) && typeof App !== 'undefined'
             ? h('button.btn.g-start', { type: 'button', onclick: () => { Host.pc('room/panel', { on: 0 }).catch(() => null); App.setCat('settings'); } }, 'Settings')
             : h('button.btn.g-start', { type: 'button', disabled: true }, 'Start'))
-          : h('button.btn.primary.g-start', { type: 'button', onclick: () => { this.tell('start', { game: id }); Sound.play('confirm'); } }, 'Start');
-        box.append(h('div.g-card' + (why ? '.g-off' : ''), null,
+          : h('button.btn.primary.g-start', { type: 'button', onclick: () => { this.tell('start', { game: id }); Sound.play('confirm'); } }, running ? 'Join' : 'Start');
+        box.append(h('div.g-card' + (why ? '.g-off' : '') + (running ? '.g-live' : ''), null,
           h('div.g-icon', null, gIcon(G.icon)),
-          h('div.g-text', null, h('b', null, G.name), h('span', null, why || G.blurb)),
+          h('div.g-text', null, h('b', null, G.name),
+            running ? h('span.g-who', null, who.length ? 'Playing now: ' + this.names(who) : 'Running') : null,
+            h('span', null, why || G.blurb)),
           start));
       }
       return;
     }
-    const G = GAME_KINDS[this.cur.game];
+    const G = GAME_KINDS[this.at];
     const area = h('div.g-area');
-    box.append(h('div.g-bar', null, h('b.g-name', null, gIcon(G.icon, '.g-bico'), G.name), h('div.grow'),
-      h('button.btn.g-stop', { type: 'button', onclick: () => this.tell('stop') }, 'Close game')), area);
+    this.hereEl = h('span.g-here');
+    box.append(h('div.g-bar', null, h('b.g-name', null, gIcon(G.icon, '.g-bico'), G.name), this.hereEl, h('div.grow'),
+      h('button.btn.g-stop', { type: 'button', title: 'Back to the games. It goes on for everyone else.', onclick: () => this.tell('leave') }, 'Leave')), area);
+    this.drawHere();
     this.view = new G.View(area);
-    this.view.update(this.cur.st);
+    this.viewKind = this.at;
+    this.view.update(st);
     if (this.view.hand) this.view.hand();
+  },
+  /** The people in the game you have open, beside its name. */
+  drawHere() {
+    if (!this.hereEl || !this.at) return;
+    const ids = this.inGame(this.at);
+    this.hereEl.innerHTML = '';
+    for (const id of ids) this.hereEl.append(h('span.g-dot', { title: this.nameOf(id), style: { background: personColor(id) } }));
+    this.hereEl.title = ids.length ? 'Here: ' + this.names(ids) : '';
   },
   paused() { /* the panel closed: views keep their state; the snake canvas stops drawing on its own */ },
   key(e) { if (this.view && this.view.key && !(e.target && /^(INPUT|TEXTAREA)$/.test(e.target.tagName))) this.view.key(e); }
@@ -385,7 +530,7 @@ const SNAKE_W = 160, SNAKE_H = 100, SNAKE_TICK = 110;
 const SNAKE_COLORS = ['#5fe0c1', '#ffb347', '#8fb8ff', '#ff7aa8', '#c4f06b', '#d39bff', '#ffe36b', '#6bdcff'];
 
 class SnakeSim {
-  constructor(people) {
+  constructor(people, by) {
     this.id = 'snake';
     this.ticks = true;
     this.snakes = new Map();
@@ -395,7 +540,7 @@ class SnakeSim {
     this.delta = null;
     this.events = [];
     this.n = 0;
-    people.forEach(p => this.add(p.id));
+    this.add(by);   // the rest join if they want
     this.fill();
     this.fa = []; this.fr = [];
     this.timer = setInterval(() => this.tick(), SNAKE_TICK);
@@ -493,7 +638,7 @@ class SnakeSim {
     if (this.fa.length || this.fr.length) { this.delta = { n: this.n, f0: this.fv, a: this.fa, r: this.fr }; this.fv++; }
     else this.delta = null;
     this.fa = []; this.fr = [];
-    Games.publish();
+    Games.publish('snake');
   }
   pub() {
     const now = Date.now();
@@ -1173,7 +1318,7 @@ const LC_FACE = { S: '⊘', R: '⇄', D: '+2', W: '✱', F: '+4' };
 class CardSim {
   constructor(people, by) {
     this.id = 'cards';
-    this.players = [by].concat(people.map(p => p.id).filter(id => id !== by)).slice(0, 8);
+    this.players = [by];   // the rest join if they want
     this.hands = {};
     this.scores = {};
     this.called = {};
@@ -1620,9 +1765,10 @@ function lcOrder(a, b) {
 }
 
 const GAME_KINDS = {
-  snake: { name: 'Snake', icon: 'snake', blurb: 'Everyone at once on a big map. Eat, grow, and don’t crash into anyone.', Sim: SnakeSim, View: SnakeView },
+  snake: { name: 'Snake', icon: 'snake', blurb: 'Jump in any time on a big map. Eat, grow, and don’t crash into anyone.', Sim: SnakeSim, View: SnakeView },
   four: { name: 'Four in a Row', icon: 'four', blurb: 'Two players drop discs; line up four to win. The rest of the room watches.', Sim: FourSim, View: FourView },
-  cards: { name: DUO, icon: 'cards', blurb: 'Sit round the table, match the colour or number, hit people with +2s and skips, be first to empty your hand. 2–8 players.', Sim: CardSim, View: CardView }
+  chess: { name: 'Chess', icon: 'chess', blurb: 'Two players, the rest of the room watches. Click a piece to see where it can go.', Sim: ChessSim, View: ChessView },
+  cards: { name: DUO, icon: 'cards', blurb: 'Join the table, match the colour or number, hit people with +2s and skips, be first to empty your hand. 2–8 players.', Sim: CardSim, View: CardView }
 };
 
 // The player's reaction buttons show these pictures; the PC player can't draw colour emoji itself.

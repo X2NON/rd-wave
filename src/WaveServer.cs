@@ -409,7 +409,7 @@ namespace RdPlayer
                 got += n;
             }
             if (got < len) return Reply.Error(400, "The piece was cut short.");
-            try { engine.RoomWrite(Long(q, "off"), body, got); }
+            try { engine.RoomWrite(Long(q, "off"), body, got, Get(q, "pre")); }
             catch (Exception ex) { return Reply.Error(400, Engine.Friendly(ex)); }
             return Reply.Ok(Done(null));
         }
@@ -506,6 +506,8 @@ namespace RdPlayer
                 case "room/duration": return e.OnUi<object>(() => e.RoomDuration(Get(q, "path")));
                 case "room/open": return e.OnUi<object>(() => e.RoomOpen(Get(q, "name"), Long(q, "size")));
                 case "room/state": return e.OnUi<object>(() => e.RoomState());
+                case "room/pre": return e.OnUi<object>(() => e.RoomPre(Get(q, "name"), Long(q, "size"), Get(q, "keep")));
+                case "room/hasnext": return e.OnUi<object>(() => { e.RoomHasNext(Get(q, "on") == "1"); return Done(null); });
                 case "room/play": return e.OnUi<object>(() => { e.RoomPlay(Get(q, "title"), Get(q, "label")); return Done(null); });
                 case "room/playlocal": return e.OnUi<object>(() => { e.RoomPlayLocal(Get(q, "path")); return Done(null); });
                 case "room/leave": return e.OnUi<object>(() => { e.RoomLeave(); return Done(null); });

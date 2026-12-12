@@ -156,11 +156,13 @@ namespace RdPlayer
         string nextNote;
         bool nextSpin;
         DispatcherTimer nextTimer;
+        /// <summary>The room's video is an episode: its player offers Next, which moves the whole room on.</summary>
+        public static bool RoomNext;
         bool HasNext
         {
             get
             {
-                if (req.Room) return false;    // in a room the host picks what comes next
+                if (req.Room) return RoomNext;    // in a room: when the room's video is an episode (anyone can move everyone on)
                 if (req.Episode) return true;
                 foreach (string s in new[] { req.FileName, req.Title, req.Subtitle })
                     if (!string.IsNullOrEmpty(s) && EpisodeName.IsMatch(s)) return true;

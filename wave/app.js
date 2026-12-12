@@ -882,6 +882,8 @@ const Next = {
   /** The player's request: {id, file, title, link}. */
   async go(m) {
     const id = m.id || 0;
+    // in a room, Next moves everyone on together
+    if (typeof Room !== 'undefined' && Room.s && Room.s.video && Room.s.phase !== 'lobby') { Room.askNext(id); return; }
     const run = ++this.busy;
     const say = (t, failed) => { if (run === this.busy) this.say(id, t, failed); };
     try {
@@ -945,6 +947,45 @@ const Next = {
     }
   },
 
+  /** For a room: the episode after v ({name, fileName, title, ctx, hash, binge}), as Room.pick takes it:
+      { src, title, ctx, extra, label }, or null when there's none. A download on this PC first, then the same pack
+      in Real-Debrid, then the sources. alive() false: stop looking. */
+  async findAfter(v, alive) {
+    const name = v.fileName || v.name || v.title || '';
+    const base = v.ctx && v.ctx.type === 'series' ? v.ctx : null;
+    const fromPage = base && base.season != null && base.episode != null ? { season: +base.season, from: +base.episode, to: +base.episode } : null;
+    const fromName = this.ep(name) || this.ep(v.title);
+    const cur = fromPage && fromName && fromName.season === fromPage.season && fromName.from === fromPage.from ? fromName : fromPage || fromName;
+    if (!cur) return null;
+    const key = this.show(name) || this.show(v.title);
+    const imdb = (base && base.imdb) || this.imdbFor(key, v.hash);
+    let wants = [{ season: cur.season, episode: cur.to + 1 }, { season: cur.season + 1, episode: 1 }];
+    if (imdb) {
+      await Promise.race([Eps.load(imdb), sleep(4000)]);
+      const nx = Eps.after(imdb, cur.season, cur.to);
+      if (nx === null) return null;
+      if (nx) wants = [{ season: nx.season, episode: nx.episode }];
+    }
+    const ctxFor = w => base ? Object.assign({}, base, { season: w.season, episode: w.episode }) : imdb ? { imdb, type: 'series', season: w.season, episode: w.episode } : null;
+    const show = (imdb && Eps.shows.get(imdb) && Eps.shows.get(imdb).name) || v.title || '';
+    if (Host.kind === 'pc') {
+      const list = await Host.pc('downloads').catch(() => null);
+      for (const w of wants) {
+        const x = list && (list.items || []).find(i => i.media && i.path && i.state !== 'error' && this.is(i.name, w) && (!key || this.same(this.show(i.name), key)));
+        if (x) return { src: { path: x.path, name: x.name, size: x.bytes }, title: show || x.title || x.name, ctx: ctxFor(w) || Plays.find(x.link, x.name), extra: {}, label: 'S' + w.season + ' E' + w.episode };
+      }
+    }
+    if (!alive()) return null;
+    const rd = RD.hasAuth();
+    let found = rd && v.hash ? await this.inAccount(wants, null, String(v.hash).toLowerCase(), base) : null;
+    if (!found && rd && !imdb && key) found = await this.inAccount(wants, key, null, base);
+    if (!found && imdb && alive()) found = await this.fromSources(imdb, wants, name, v.binge, () => {}, alive);
+    if (!found || !alive()) return null;
+    const title = show || found.title;
+    if (found.url) return { src: { url: found.url, name: found.fileName || '' }, title, ctx: found.ctx, extra: { hash: found.hash || null, binge: found.binge || null }, label: found.label };
+    return { src: { link: found.file.link, name: found.file.name }, title, ctx: found.ctx, extra: { hash: found.hash || null, binge: v.binge || null }, label: found.label };
+  },
+
   /** A finished download on this phone of one of the wanted episodes, of the same show. */
   inDownloads(wants, key) {
     let items = [];
@@ -978,7 +1019,7 @@ const Next = {
         if (!f) continue;
         const known = Skips.forHash(info.hash) || base;
         const ctx = known && known.type === 'series' ? Object.assign({}, known, { season: w.season, episode: w.episode }) : null;
-        return { file: f, title: titleOf(info, f), ctx, label: 'S' + w.season + ' E' + w.episode };
+        return { file: f, title: titleOf(info, f), ctx, label: 'S' + w.season + ' E' + w.episode, hash: info.hash };
       }
     }
     return null;
@@ -1001,13 +1042,14 @@ const Next = {
       Torrentio, the same quality. A link (Torrentio with Real-Debrid) is streamed as it is; a plain torrent is
       sent to Real-Debrid first. */
   async fromSources(imdb, wants, curName, binge, say, run) {
+    const gone = () => typeof run === 'function' ? !run() : run !== this.busy;
     const like = describe({ title: curName });
     const torrentio = a => /torrentio/i.test([a.manifest && a.manifest.id, a.manifest && a.manifest.name, a.base].join(' '));
     const cachedLink = x => /\[[A-Za-z]{2,3}\+\]/.test(String(x.name || ''));
     for (const w of wants) {
       const found = [];
       await Addons.streams('series', imdb + ':' + w.season + ':' + w.episode, (a, streams) => streams.forEach(x => { if (x) found.push({ a, x }); }));
-      if (run !== this.busy) return null;
+      if (gone()) return null;
       const usable = found.filter(({ x }) => { const k = describe(x).kind; return k === 'torrent' || k === 'url'; });
       if (!usable.length) continue;
       await Activity.known();
@@ -1023,10 +1065,10 @@ const Next = {
       const d = describe(pick);
       const ctx = { imdb, type: 'series', season: w.season, episode: w.episode };
       const label = 'S' + w.season + ' E' + w.episode;
-      if (d.kind === 'url') return { url: pick.url, fileName: (pick.behaviorHints && pick.behaviorHints.filename) || '', binge: (pick.behaviorHints && pick.behaviorHints.bingeGroup) || null, title: '', ctx, label };
+      if (d.kind === 'url') return { hash: d.hash || null, url: pick.url, fileName: (pick.behaviorHints && pick.behaviorHints.filename) || '', binge: (pick.behaviorHints && pick.behaviorHints.bingeGroup) || null, title: '', ctx, label };
       if (!RD.hasAuth()) {
         // no Real-Debrid: the torrent itself, as Stremio does
-        const r = await Torrent.open(pick, ctx, t => say(label + ' · ' + t), () => run === this.busy);
+        const r = await Torrent.open(pick, ctx, t => say(label + ' · ' + t), () => !gone());
         if (!r) return null;
         return { url: r.url, fileName: r.name, binge: (pick.behaviorHints && pick.behaviorHints.bingeGroup) || null, title: '', ctx, label };
       }
@@ -1038,7 +1080,7 @@ const Next = {
       }
       const t0 = Date.now();
       while (!DONE.includes(x.status)) {
-        if (run !== this.busy) return null;
+        if (gone()) return null;
         if (x.status === 'failed' || FAILED.includes(x.status)) throw new Error('Real-Debrid couldn\'t get the next episode.');
         if (Date.now() - t0 > 45 * 60e3) throw new Error('Real-Debrid is still fetching the next episode. It\'ll be in your list when it\'s done.');
         say('Real-Debrid is fetching S' + w.season + ' E' + w.episode + (x.progress ? ' · ' + x.progress + '%' : ''));
@@ -1049,7 +1091,7 @@ const Next = {
       if (!x.info || !x.info.links || !x.info.links.length) x.info = await RD.call('GET', '/torrents/info/' + x.id);
       const files = torrentFiles(x.info).filter(f => isVideo(f.name));
       const f = files.find(y => this.is(y.name, w)) || (files.length === 1 ? files[0] : null);
-      if (f) return { file: f, title: titleOf(x.info, f), ctx, label };
+      if (f) return { file: f, title: titleOf(x.info, f), ctx, label, hash: x.info.hash };
     }
     return null;
   }
@@ -2054,6 +2096,7 @@ function stremioShelf(type, title, pick, info) {
 // ------------------------------------------------------------------ icons (line art, drawn here)
 
 const ICON = {
+  next: '<path d="M6 6l8 6-8 6z" fill="currentColor"/><path d="M17 6v12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
   search: '<circle cx="15" cy="15" r="8.5"/><path d="M21.5 21.5 28 28"/>',
   film: '<rect x="5" y="7" width="24" height="20" rx="3"/><path d="M5 13h24M5 21h24M11 7v20M23 7v20"/>',
   tv: '<rect x="4" y="8" width="26" height="17" rx="3"/><path d="M12 30h10M17 25v5M13 3l4 5 4-5"/>',
