@@ -785,7 +785,9 @@ namespace RdPlayer
                 case Key.A: ShowMenu(false); break;
                 case Key.S: case Key.V: ShowMenu(true); break;
                 case Key.M: ToggleMute(); break;
-                case Key.Z: CycleScale(); break;
+                case Key.Z:
+                    if ((Keyboard.Modifiers & ModifierKeys.Control) != 0) { if (!penOn) return; UndoMine(); break; }   // Ctrl+Z while drawing: undo your last line
+                    CycleScale(); break;
                 case Key.Home: SeekTo(0); break;
                 case Key.N: case Key.MediaNextTrack: RequestNext(); break;
                 case Key.C: CycleCrop(); break;   // as in VLC

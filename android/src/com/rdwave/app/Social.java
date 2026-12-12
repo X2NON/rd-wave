@@ -188,7 +188,7 @@ final class Social {
     static volatile boolean iAmHost;
     LinearLayout penTools;
     final ArrayList<View> swatches = new ArrayList<>();
-    IconView eraserBtn, clearBtn;
+    IconView eraserBtn, clearBtn, undoBtn;
     int penColor;
     boolean erasing;
 
@@ -246,6 +246,9 @@ final class Social {
         LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams((int) dp(20), 1);
         sl.setMargins(0, (int) dp(5), 0, (int) dp(5));
         penTools.addView(sep, sl);
+        undoBtn = new IconView(a, 2);
+        undoBtn.setOnClickListener(v -> draw.undoMine());
+        penTools.addView(undoBtn, new LinearLayout.LayoutParams(s, s));
         eraserBtn = new IconView(a, 0);
         eraserBtn.setOnClickListener(v -> setEraser(!erasing));
         penTools.addView(eraserBtn, new LinearLayout.LayoutParams(s, s));
@@ -279,7 +282,7 @@ final class Social {
         a.osd("Erased everything", 1500);
     }
 
-    /** A line-drawn eraser (0) or bin (1), not an emoji. */
+    /** A line-drawn eraser (0), bin (1) or undo arrow (2), not an emoji. */
     final class IconView extends View {
         final int kind;
         boolean on;
@@ -300,6 +303,11 @@ final class Social {
                 path.moveTo(9 * k, 19 * k); path.lineTo(5 * k, 15 * k); path.lineTo(14 * k, 6 * k); path.lineTo(19 * k, 11 * k); path.lineTo(11 * k, 19 * k); path.close();
                 path.moveTo(9.5f * k, 10.5f * k); path.lineTo(14.5f * k, 15.5f * k);
                 path.moveTo(11 * k, 19 * k); path.lineTo(19 * k, 19 * k);
+            } else if (kind == 2) {
+                path.moveTo(9 * k, 14 * k); path.lineTo(4 * k, 9 * k); path.lineTo(9 * k, 4 * k);
+                path.moveTo(4 * k, 9 * k); path.lineTo(14.5f * k, 9 * k);
+                path.arcTo(new RectF(9 * k, 9 * k, 20 * k, 20 * k), -90, 180);
+                path.lineTo(11 * k, 20 * k);
             } else {
                 path.moveTo(6 * k, 7.5f * k); path.lineTo(18 * k, 7.5f * k);
                 path.moveTo(10 * k, 7.5f * k); path.lineTo(10 * k, 5.5f * k); path.lineTo(14 * k, 5.5f * k); path.lineTo(14 * k, 7.5f * k);
@@ -339,6 +347,24 @@ final class Social {
         }
         final ArrayList<Stroke> list = new ArrayList<>();
         final HashMap<String, Stroke> byKey = new HashMap<>();
+        /** Your own lines (id, line), oldest last, for undo; and others' lines they took back, so a late piece doesn't bring one back. */
+        final ArrayList<Object[]> myLines = new ArrayList<>();
+        final java.util.HashSet<String> undone = new java.util.HashSet<>();
+
+        /** Takes back your last line that's still there, on everyone's screen. */
+        void undoMine() {
+            endMine();
+            while (!myLines.isEmpty()) {
+                Object[] last = myLines.remove(myLines.size() - 1);
+                Stroke s = (Stroke) last[1];
+                if (!list.contains(s)) continue;   // already rubbed out
+                remove(s);
+                sendDraw(last[0] + "|0|1||undo");
+                invalidate();
+                return;
+            }
+            a.osd("No lines of yours to undo", 1500);
+        }
         final Paint tagBg = new Paint(Paint.ANTI_ALIAS_FLAG), tagText = new Paint(Paint.ANTI_ALIAS_FLAG), ringP = new Paint(Paint.ANTI_ALIAS_FLAG);
         final RectF tr = new RectF();
         Stroke mine;
@@ -415,6 +441,7 @@ final class Social {
                     mineMode = erasing ? "erase" : hex(penColor);
                     minePic = picture();
                     mine = erasing ? null : make(penColor | 0xFF000000, "me", null);
+                    if (mine != null) { myLines.add(new Object[] { mineId, mine }); if (myLines.size() > 200) myLines.remove(0); }
                     part = 0;
                     pts.setLength(0);
                     if (mine != null) mine.path.moveTo(x, y);
@@ -482,6 +509,8 @@ final class Social {
             }
             String key = by + "/" + f[0];
             Stroke s = byKey.get(key);
+            if ("undo".equals(mode)) { undone.add(key); if (s != null) remove(s); invalidate(); return; }   // they took that line back
+            if (undone.contains(key)) return;
             if (s == null) {
                 s = make(parse(mode, 0xFF8FD3FF), by, key);
                 s.name = name;

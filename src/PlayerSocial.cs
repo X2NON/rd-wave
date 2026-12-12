@@ -158,13 +158,14 @@ namespace RdPlayer
 
         const string PenIcon = "M4,20 L5,15.5 L15.5,5 A2.1,2.1 0 0 1 19,8.5 L8.5,19 Z M13.5,7 L17,10.5 M4,20 L8.5,19";
         const string EraserIcon = "M8,20 H20 M4.6,14.4 L13,6 A2,2 0 0 1 15.8,6 L19,9.2 A2,2 0 0 1 19,12 L11,20 H8 L4.6,16.6 A1.5,1.5 0 0 1 4.6,14.4 Z M8.5,10.5 L14.5,16.5";
+        const string UndoIcon = "M9,14 L4,9 L9,4 M4,9 H14.5 A5.5,5.5 0 0 1 14.5,20 H11";
         const string TrashIcon = "M4,7 H20 M9,7 V4.5 H15 V7 M6.5,7 L7.5,20 H16.5 L17.5,7 M10,11 V16 M14,11 V16";
         static readonly string[] PenColors = { "#ffffff", "#ff5a5a", "#ffa94d", "#ffe14d", "#4fd18b", "#8fd3ff", "#9d8bff", "#ff8fd0", "#111522" };
         /// <summary>Your colour in the room, and whether you're the host (the page says, as it joins).</summary>
         public static string MyColor = "#8fd3ff";
         public static bool IAmHost;
         Canvas drawLayer;
-        Border penBtn, eraserBtn, clearBtn;
+        Border penBtn, eraserBtn, clearBtn, undoBtn;
         StackPanel penTools;
         readonly List<Border> swatches = new List<Border>();
         Ellipse eraserRing;
@@ -179,6 +180,9 @@ namespace RdPlayer
         readonly Dictionary<string, Stroke> strokes = new Dictionary<string, Stroke>();
         readonly List<Stroke> allStrokes = new List<Stroke>();
         Stroke mine;
+        /// <summary>Your own lines, oldest first, for Ctrl+Z; and others' lines they took back (a late piece mustn't bring one back).</summary>
+        readonly List<KeyValuePair<string, Stroke>> myLines = new List<KeyValuePair<string, Stroke>>();
+        readonly HashSet<string> undone = new HashSet<string>();
         string mineId, mineMode;
         int minePart;
         readonly List<string> minePts = new List<string>();
@@ -206,6 +210,8 @@ namespace RdPlayer
             col.Children.Add(new Border { Height = 1, Margin = new Thickness(4, 6, 4, 6), Background = line });
             eraserBtn = ToolButton(EraserIcon, "Eraser: rub out your lines" , delegate { SetEraser(!erasing); });
             col.Children.Add(eraserBtn);
+            undoBtn = ToolButton(UndoIcon, "Undo your last line, for everyone (Ctrl+Z)", UndoMine);
+            col.Children.Add(undoBtn);
             clearBtn = ToolButton(TrashIcon, "Erase everything, for everyone (host)", ClearAll);
             col.Children.Add(clearBtn);
             Panel.SetZIndex(penTools, 41);
@@ -263,7 +269,7 @@ namespace RdPlayer
             eraserBtn.ToolTip = IAmHost ? "Eraser: rub out anyone's lines (you're the host)" : "Eraser: rub out your lines";
             if (on && penColor == null) SetPenColor(Array.Exists(PenColors, c => string.Equals(c, MyColor, StringComparison.OrdinalIgnoreCase)) ? MyColor : PenColors[5]);
             if (!on) SetEraser(false);
-            if (on) Note("Pen on: draw on the picture, everyone sees it. Right-click or D to stop.");
+            if (on) Note("Pen on: draw on the picture, everyone sees it. Ctrl+Z undoes; right-click or D stops.");
         }
 
         void Note(string s) { try { RemoteNote(s); } catch { } }
@@ -347,6 +353,34 @@ namespace RdPlayer
             Note("Erased everything");
         }
 
+        void KeepMine()
+        {
+            if (mine == null || mine.Line == null) return;
+            myLines.Add(new KeyValuePair<string, Stroke>(mineId, mine));
+            if (myLines.Count > 200) myLines.RemoveAt(0);
+        }
+
+        /// <summary>Ctrl+Z: takes back your last line that's still there, on everyone's screen.</summary>
+        public void UndoMine()
+        {
+            if (drawLayer == null) return;
+            EndMine();
+            while (myLines.Count > 0)
+            {
+                KeyValuePair<string, Stroke> last = myLines[myLines.Count - 1];
+                myLines.RemoveAt(myLines.Count - 1);
+                if (!allStrokes.Contains(last.Value)) continue;   // already rubbed out
+                Remove(last.Value);
+                Dictionary<string, object> d = new Dictionary<string, object>();
+                d["type"] = "social-send";
+                d["kind"] = "draw";
+                d["what"] = last.Key + "|0|1||undo";
+                win.Post(d);
+                return;
+            }
+            Note("No lines of yours to undo");
+        }
+
         void DrawDown(object sender, MouseButtonEventArgs e)
         {
             e.Handled = true;   // not a pause
@@ -354,6 +388,7 @@ namespace RdPlayer
             mineId = Convert.ToString(rnd.Next(0x10000000, int.MaxValue), 16);
             mineMode = erasing ? "erase" : (penColor ?? MyColor);
             mine = erasing ? new Stroke { Pic = Picture(), Owner = "me" } : NewStroke(mineMode, "me", null);
+            KeepMine();
             minePart = 0;
             minePts.Clear();
             drawLayer.CaptureMouse();
@@ -440,6 +475,13 @@ namespace RdPlayer
             }
             string key = by + "/" + f[0];
             Stroke st;
+            if (mode == "undo")   // they took that line back
+            {
+                undone.Add(key);
+                if (strokes.TryGetValue(key, out st)) Remove(st);
+                return;
+            }
+            if (undone.Contains(key)) return;
             if (!strokes.TryGetValue(key, out st))
             {
                 st = NewStroke(mode, by, key);
@@ -492,7 +534,7 @@ namespace RdPlayer
         }
 
         /// <summary>For automated checks: the pen draws "x,y_x,y…" (0-1 across the window), as a mouse would;
-        /// "erase:x,y_…" rubs out, "color:#rrggbb" picks a colour, "clear" erases everything (host).</summary>
+        /// "erase:x,y_…" rubs out, "color:#rrggbb" picks a colour, "clear" erases everything (host), "undo" is Ctrl+Z.</summary>
         void TestDraw(string arg)
         {
             if (drawLayer == null) return;
@@ -500,6 +542,7 @@ namespace RdPlayer
             arg = arg ?? "";
             if (arg.StartsWith("color:")) { SetPenColor(arg.Substring(6)); return; }
             if (arg == "clear") { ClearAll(); return; }
+            if (arg == "undo") { UndoMine(); return; }
             bool er = arg.StartsWith("erase:");
             if (er) arg = arg.Substring(6);
             SetEraser(er);
@@ -515,6 +558,7 @@ namespace RdPlayer
                     mineId = Convert.ToString(rnd.Next(0x10000000, int.MaxValue), 16);
                     mineMode = er ? "erase" : (penColor ?? MyColor);
                     mine = er ? new Stroke { Pic = Picture(), Owner = "me" } : NewStroke(mineMode, "me", null);
+                    KeepMine();
                     minePart = 0; minePts.Clear(); AddMine(p, true);
                 }
                 else AddMine(p, false);
