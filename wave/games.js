@@ -139,7 +139,7 @@ const Mirror = {
   send(fn, arg) { if (this.on()) { try { Host.android.toPanel(JSON.stringify({ fn, arg: arg === undefined ? null : arg })); } catch (e) { /* the player closed */ } } },
   snapshot() {
     const s = Room.s;
-    return { me: s ? { id: s.id, name: s.name, host: !!s.host, quizWhy: typeof QuizNotes !== 'undefined' ? QuizNotes.why() : '' } : null, log: Side.log, games: Games.games, at: Games.at, where: Games.where, hand: Games.hand, drawn: Games.drawn };
+    return { me: s ? { id: s.id, name: s.name, host: !!s.host, quizWhy: typeof QuizNotes !== 'undefined' ? QuizNotes.why() : '' } : null, log: Side.log, games: Games.games, at: Games.at, where: Games.where, hand: Games.hand, drawn: Games.drawn, hands: Games.hands || {} };
   }
 };
 if (Host.kind !== 'panel') {
@@ -213,6 +213,7 @@ const Games = {
   at: null,         // the game this person has open (null: the list of games)
   where: {},        // who is where: id -> { tab: 'chat' | 'games' | 'video', game, n: name }
   hand: null,       // cards: this device's own hand
+  hands: {},        // every game's private part for this device (Duo's hand, Mahjong's tiles), by kind
   drawn: null,
   pubTimer: 0,
 
@@ -374,7 +375,7 @@ const Games = {
   reset() {
     Mirror.send('reset');
     for (const k of Object.keys(this.sims)) this.sims[k].stop();
-    this.sims = {}; this.games = {}; this.at = null; this.where = {}; this.whereJ = ''; this.hereKey = ''; this.vers = {};
+    this.sims = {}; this.games = {}; this.at = null; this.where = {}; this.whereJ = ''; this.hereKey = ''; this.vers = {}; this.hands = {};
     this.hand = null; this.drawn = null;
     clearInterval(this.pubTimer); this.pubTimer = 0;
     if (Side.el) { this.draw(); Side.who(); }
@@ -402,11 +403,19 @@ const Games = {
     if (m.op === 'end') {
       if (m.game) delete this.games[m.game]; else this.games = {};
       if (m.game === 'cards' || !m.game) { this.hand = null; this.drawn = null; }
+      if (this.hands) { if (m.game) delete this.hands[m.game]; else this.hands = {}; }
       if (!m.game || this.at === m.game) { this.at = null; this.draw(); this.here(); }
       else if (!this.at) this.draw();
       return;
     }
-    if (m.op === 'hand') { this.hand = m.hand || []; this.drawn = m.drawn || null; if (this.view && this.view.hand && this.at === (m.game || 'cards')) this.view.hand(); return; }
+    if (m.op === 'hand') {   // each game its own (someone can sit at Duo and at Mahjong)
+      const g = m.game || 'cards';
+      this.hands = this.hands || {};
+      this.hands[g] = m.hand;
+      if (g === 'cards') { this.hand = m.hand || []; this.drawn = m.drawn || null; }
+      if (this.view && this.view.hand && this.at === g) this.view.hand();
+      return;
+    }
     if (m.op === 'state') {
       const fresh = !this.games[m.game];
       this.games[m.game] = m.st;

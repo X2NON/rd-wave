@@ -39,10 +39,10 @@ window.Panel = {
       window.synced = true;
       Room.s = a.me;
       Side.log = a.log || [];
-      Games.games = a.games || {}; Games.at = a.at || null; Games.where = a.where || {}; Games.hand = a.hand; Games.drawn = a.drawn;
+      Games.games = a.games || {}; Games.at = a.at || null; Games.where = a.where || {}; Games.hand = a.hand; Games.drawn = a.drawn; Games.hands = a.hands || {};
       if (Side.el) { Side.drawLog(); Games.draw(); Side.who(); }
     } else if (o.fn === 'add') Side.add(a);
     else if (o.fn === 'client') Games.client(a);
-    else if (o.fn === 'reset') { Side.log = []; Games.games = {}; Games.at = null; Games.where = {}; Games.hand = null; if (Side.el) { Side.drawLog(); Games.draw(); Side.who(); } }
+    else if (o.fn === 'reset') { Side.log = []; Games.games = {}; Games.at = null; Games.where = {}; Games.hand = null; Games.hands = {}; if (Side.el) { Side.drawLog(); Games.draw(); Side.who(); } }
   }
 };

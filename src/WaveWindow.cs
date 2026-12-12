@@ -78,7 +78,20 @@ namespace RdPlayer
             RestorePlace();
 
             string test = Paths.TestMode ? Environment.GetEnvironmentVariable("RDPLAYER_TEST_WINDOW") : null;
-            if (test == "offscreen")
+            if (test != null && test.StartsWith("offscreen:"))
+            {
+                // automated checks at a set size (offscreen:1500x1000), off the screen so nobody's desktop is covered
+                string[] wh = test.Substring(10).Split('x');
+                WindowStartupLocation = WindowStartupLocation.Manual;
+                WindowState = WindowState.Normal;
+                Width = double.Parse(wh[0], System.Globalization.CultureInfo.InvariantCulture);
+                Height = double.Parse(wh[1], System.Globalization.CultureInfo.InvariantCulture);
+                Left = -20000;
+                Top = 0;
+                ShowInTaskbar = false;
+                ShowActivated = false;
+            }
+            else if (test == "offscreen")
             {
                 WindowStartupLocation = WindowStartupLocation.Manual;
                 Left = -20000;

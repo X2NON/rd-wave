@@ -1175,8 +1175,8 @@ namespace RdPlayer
             playBtn.BorderThickness = new Thickness(1.2);
             left.Children.Add(playBtn);
             left.Children.Add(Gap(6));
-            left.Children.Add(TextIconButton("M12,5 A7,7 0 1 0 19,12 M12,2 L9,5 L12,8", "10", delegate { SeekBy(-10); }, "Back 10 seconds (Left)"));
-            left.Children.Add(TextIconButton("M12,5 A7,7 0 1 1 5,12 M12,2 L15,5 L12,8", "30", delegate { SeekBy(30); }, "Forward 30 seconds"));
+            left.Children.Add(SeekIconButton(true, "10", delegate { SeekBy(-10); }, "Back 10 seconds (Left)"));
+            left.Children.Add(SeekIconButton(false, "30", delegate { SeekBy(30); }, "Forward 30 seconds"));
             left.Children.Add(Gap(10));
             // Next episode sits just before the sound controls
             if (HasNext) left.Children.Add(IconButton(GNext, 44, 19, false, delegate { RequestNext(); }, "Next episode (N)"));
@@ -1394,12 +1394,18 @@ namespace RdPlayer
             return Wrap(g, p, size, onClick, tip);
         }
 
-        Border TextIconButton(string geometry, string label, Action onClick, string tip)
+        /// <summary>Back / forward by some seconds: a ring with an opening at the top, an arrowhead where it starts, the seconds inside.
+        /// Drawn on a fixed 28-point grid (not stretched), so the ring sits centred round the number.</summary>
+        Border SeekIconButton(bool back, string label, Action onClick, string tip)
         {
             Grid g = new Grid { Width = 28, Height = 28 };
-            Path p = new Path { Data = Geometry.Parse(geometry), Stroke = text, StrokeThickness = 1.6, Stretch = Stretch.Uniform, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round };
-            g.Children.Add(p);
-            g.Children.Add(new TextBlock { Text = label, FontSize = 9.5, FontWeight = FontWeights.SemiBold, Foreground = text, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 3, 0, 0) });
+            // centre (14,15), radius 9: from the top, round the far side, to 60 degrees short of the top
+            Geometry ring = Geometry.Parse("M14,6 A9,9 0 1 1 6.21,10.5");
+            Geometry head = Geometry.Parse("M10.2,6 L15,2.6 L15,9.4 Z");
+            Transform flip = back ? Transform.Identity : (Transform)new ScaleTransform(-1, 1, 14, 0);
+            g.Children.Add(new Path { Data = ring, Stroke = text, StrokeThickness = 1.7, StrokeStartLineCap = PenLineCap.Flat, StrokeEndLineCap = PenLineCap.Round, RenderTransform = flip });
+            g.Children.Add(new Path { Data = head, Fill = text, RenderTransform = flip });
+            g.Children.Add(new TextBlock { Text = label, FontSize = 9, FontWeight = FontWeights.SemiBold, Foreground = text, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 2, 0, 0) });
             return Wrap(g, g, 44, onClick, tip);
         }
 
