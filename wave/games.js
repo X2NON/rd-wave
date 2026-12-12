@@ -329,19 +329,24 @@ const Games = {
     if (!g) return;
     g.stop();
     delete this.sims[id];
-    Room.socAll({ k: 'game', op: 'end', game: id });
-    this.client({ op: 'end', game: id });
+    this.verN = Math.max((this.verN || 0) + 1, Date.now());
+    Room.socAll({ k: 'game', op: 'end', game: id, ver: this.verN });
+    this.client({ op: 'end', game: id, ver: this.verN });
   },
-  publish(id) {
-    if (id === undefined) { for (const k of Object.keys(this.sims)) if (!this.sims[k].ticks) this.publish(k); return; }
+  /** again: the regular repeat (nothing new). */
+  publish(id, again) {
+    if (id === undefined) { for (const k of Object.keys(this.sims)) if (!this.sims[k].ticks) this.publish(k, again); return; }
     const g = this.sims[id];
     if (!g || !Room.s) return;
-    const msg = { k: 'game', op: 'state', game: id, st: g.pub() };
+    // numbered: the same update comes both ways (direct and the relay), so an older one arriving late is ignored
+    this.verN = Math.max((this.verN || 0) + 1, Date.now());
+    const msg = { k: 'game', op: 'state', game: id, st: g.pub(), ver: this.verN };
+    if (again) msg.relay = (this.againN = (this.againN || 0) + 1) % 4 === 0;   // the every-few-seconds repeat: through the relay now and then
     Room.socAll(msg, !!g.ticks);
     this.client({ op: 'state', game: id, st: msg.st });
     if (g.hands) {
       for (const p of Object.keys(g.hands)) {
-        const hm = { k: 'game', op: 'hand', game: id, hand: g.hands[p], drawn: g.drawnFor(p) };
+        const hm = { k: 'game', op: 'hand', game: id, hand: g.hands[p], drawn: g.drawnFor(p), ver: this.verN };
         if (p === Room.s.id) this.client(hm);
         else Room.socTo(p, hm);
       }
@@ -356,7 +361,7 @@ const Games = {
   /** Every few seconds: the games again (late joiners, lost messages) and who is where. */
   timer() {
     if (this.pubTimer) return;
-    this.pubTimer = setInterval(() => { if (!Room.s || !Room.s.host) return; this.publish(); this.pubWhere(); }, 2500);
+    this.pubTimer = setInterval(() => { if (!Room.s || !Room.s.host) return; this.publish(undefined, true); this.pubWhere(); }, 2500);
   },
   left(id) {
     delete this.where[id];
@@ -369,7 +374,7 @@ const Games = {
   reset() {
     Mirror.send('reset');
     for (const k of Object.keys(this.sims)) this.sims[k].stop();
-    this.sims = {}; this.games = {}; this.at = null; this.where = {}; this.whereJ = ''; this.hereKey = '';
+    this.sims = {}; this.games = {}; this.at = null; this.where = {}; this.whereJ = ''; this.hereKey = ''; this.vers = {};
     this.hand = null; this.drawn = null;
     clearInterval(this.pubTimer); this.pubTimer = 0;
     if (Side.el) { this.draw(); Side.who(); }
@@ -387,6 +392,12 @@ const Games = {
       Side.who();
       if (!this.at) this.draw(); else this.drawHere();
       return;
+    }
+    if (m.ver && (m.op === 'state' || m.op === 'hand' || m.op === 'end')) {
+      const key = m.op === 'hand' ? 'hand:' + (m.game || 'cards') : m.game || '';
+      this.vers = this.vers || {};
+      if (this.vers[key] && m.ver < this.vers[key]) return;   // an older copy that came the slow way
+      this.vers[key] = m.ver;
     }
     if (m.op === 'end') {
       if (m.game) delete this.games[m.game]; else this.games = {};

@@ -93,6 +93,8 @@ const BO_GOSS = [
   ['Second prize in a short film contest: collect 10.', 'cash', 10]
 ];
 
+const BO_WAIT = 75e3;   // how long one player can hold the game up before the others can move it on
+
 class PolySim {
   constructor(people, by) {
     this.id = 'poly';
@@ -110,6 +112,7 @@ class PolySim {
     this.auction = null;
     this.card = null;
     this.timers = [];
+    this.moved = Date.now();   // when the game last went on (someone away holds it up: the others can move it on)
   }
   stop() { for (const t of this.timers) clearTimeout(t); clearInterval(this.auTick); }
   join(id) {
@@ -253,6 +256,7 @@ class PolySim {
     clearInterval(this.auTick);
     const a = this.auction;
     this.auction = null;
+    this.moved = Date.now();
     if (a.by) {
       const p = this.P(a.by);
       p.cash -= a.bid;
@@ -285,6 +289,40 @@ class PolySim {
   tradable(id, i) { const sp = BO[i]; return this.own[i].o === id && !(sp.k === 'prop' && BO.some((s, j) => s.g === sp.g && s.k === 'prop' && this.own[j].h)); }
 
   input(by, op, d) {
+    const ok = this.input1(by, op, d);
+    if (ok && op !== 'offer' && op !== 'cancel' && op !== 'accept') this.moved = Date.now();
+    return ok;
+  }
+  /** Someone has held the game up for a while (away, or their RD Wave lost touch): the others move it on for them. */
+  stuck() {
+    if (this.phase === 'lobby' || this.phase === 'over' || this.phase === 'auction') return null;
+    const d = this.debtors();
+    const p = d.length ? d[0] : this.cur();
+    return p && Date.now() - this.moved > BO_WAIT ? p : null;
+  }
+  skip(by) {
+    const p = this.stuck(), me = this.P(by);
+    if (!p || !me || me.out || p === me) return false;
+    if (p.cash < 0) {   // raise what they owe for them: sell set pieces, then mortgage; if that isn't enough, out
+      this.say(this.name(by) + ' sold up for ' + this.name(p.id) + ', who seems to be away.');
+      for (let guard = 0; p.cash < 0 && guard < 200; guard++) {
+        const i = BO.findIndex((s, j) => this.canSell(p.id, j));
+        if (i >= 0) { this.own[i].h--; p.cash += BO_GROUPS[BO[i].g].house / 2; continue; }
+        const k = BO.findIndex((s, j) => this.canMortgage(p.id, j));
+        if (k >= 0) { this.own[k].m = 1; p.cash += BO[k].p / 2; continue; }
+        break;
+      }
+      if (p.cash < 0) this.bankrupt(p);
+      else delete this.owes[p.id];
+      return true;
+    }
+    this.say(this.name(by) + ' moved the game on: ' + this.name(p.id) + ' seems to be away.');
+    if (this.phase === 'buy') { this.again = false; this.startAuction(p.pos); return true; }
+    this.phase = 'act';
+    this.nextTurn();
+    return true;
+  }
+  input1(by, op, d) {
     const p = this.P(by);
     if (op === 'join') return this.phase === 'lobby' && this.join(by);
     if (op === 'deal') {
@@ -295,6 +333,7 @@ class PolySim {
       this.ev('turn', { by: this.cur().id });
       return true;
     }
+    if (op === 'skip') return this.skip(by);
     if (op === 'finish') { if (this.phase === 'lobby' || this.phase === 'over' || by !== this.starter) return false; this.finish(true); return true; }
     if (!p || p.out || this.phase === 'over' || this.phase === 'lobby') return false;
     d = d || {};
@@ -427,6 +466,7 @@ class PolySim {
     const now = Date.now();
     return {
       phase: this.phase, turn: this.phase === 'lobby' || this.phase === 'over' ? null : this.cur().id, dice: this.dice || [1, 1], again: !!this.again,
+      waiting: this.stuck() ? this.stuck().id : null,
       players: this.players.map(p => ({ id: p.id, n: this.name(p.id), c: p.c, cash: p.cash, pos: p.pos, jail: p.jail, out: p.out, gc: p.gc })),
       own: this.own.map(o => [o.o, o.h, o.m]), log: this.log, evs: this.evs, card: this.card, trade: this.trade, starter: this.starter, winner: this.winner || null,
       auction: this.auction ? { sp: this.auction.sp, bid: this.auction.bid, by: this.auction.by, left: Math.max(0, this.auction.ends - now) } : null
@@ -465,7 +505,12 @@ function boPips(n) { const m = { 1: [4], 2: [0, 8], 3: [0, 4, 8], 4: [0, 2, 6, 8
 class PolyView {
   constructor(area) {
     this.area = area;
-    if (Side.on && !Side.wide && Host.kind !== 'web') Host.pc('room/panel', { on: 1, tab: 'games', wide: 1 }).catch(() => null);   // the board needs room
+    // the board needs room: the wide panel (beside the player when it's open; on a PC with no film on, this page's own panel,
+    // since asking for the player's panel then closed this one)
+    if (Side.on && !Side.wide && Host.kind !== 'web') {
+      if (Host.kind !== 'pc' || (Room.s && Room.s.mine.open)) Host.pc('room/panel', { on: 1, tab: 'games', wide: 1 }).catch(() => null);
+      else setTimeout(() => { if (Side.on && !Side.wide) Side.show({ on: 1, tab: 'games', wide: 1 }); }, 0);
+    }
     this.board = h('div.bo-board');
     this.cells = BO.map((sp, i) => {
       const [r, c] = boCell(i), g = BO_GROUPS[sp.g], tint = g ? g.c : sp.k === 'prem' ? '#ffd166' : sp.k === 'goss' ? '#8fd3ff' : sp.k === 'tax' ? '#ff8f8f' : sp.k === 'cin' ? '#e9d8ff' : sp.k === 'util' ? '#9dffb0' : '#ffd98a';
@@ -494,6 +539,10 @@ class PolyView {
     const first = !this.st;
     const evs = (st.evs || []).filter(e => e.q > this.seen);
     if (evs.length) this.seen = evs[evs.length - 1].q;
+    // the same table again (it's sent every few seconds): leave the screen be, or a "Sure? Tap again" button forgets the first tap
+    const sig = JSON.stringify(Object.assign({}, st, { auction: st.auction && Object.assign({}, st.auction, { left: 0 }) }));
+    if (!first && !evs.length && sig === this.sig) { this.st = st; return; }
+    this.sig = sig;
     this.st = st;
     if (first) { for (const p of st.players) { this.shownPos[p.id] = p.pos; this.shownCash[p.id] = p.cash; } this.render(); return; }
     this.q.push(...evs);
@@ -712,20 +761,25 @@ class PolyView {
         acts.append(h('button.btn.primary', { type: 'button', onclick: () => Games.tell('in', { op: 'roll' }) }, 'Roll for doubles'),
           h('button.btn', { type: 'button', disabled: turnP.cash < 50, onclick: () => Games.tell('in', { op: 'jailpay' }) }, 'Pay 50'),
           turnP.gc ? h('button.btn', { type: 'button', onclick: () => Games.tell('in', { op: 'jailcard' }) }, 'Use your pass') : null);
+      } else if (st.phase === 'buy') {   // before "roll again": doubles onto a free place still needs buying or auctioning first
+        const sp = BO[turnP.pos];
+        c.append(h('div.bo-msg', null, 'Buy ' + sp.n + ' for $' + sp.p + '?' + (st.again ? ' Then roll again (doubles).' : '')));
+        acts.append(h('button.btn.primary', { type: 'button', disabled: turnP.cash < sp.p, onclick: () => Games.tell('in', { op: 'buy' }) }, 'Buy $' + sp.p),
+          h('button.btn', { type: 'button', onclick: () => Games.tell('in', { op: 'pass' }) }, 'Auction it'));
       } else if (st.phase === 'roll' || st.again) {
         c.append(h('div.bo-msg', null, st.again ? 'Doubles: roll again!' : 'Your turn!'));
         acts.append(h('button.btn.primary.bo-roll', { type: 'button', onclick: () => Games.tell('in', { op: 'roll' }) }, gIcon('dice'), 'Roll'));
-      } else if (st.phase === 'buy') {
-        const sp = BO[turnP.pos];
-        c.append(h('div.bo-msg', null, 'Buy ' + sp.n + ' for $' + sp.p + '?'));
-        acts.append(h('button.btn.primary', { type: 'button', disabled: turnP.cash < sp.p, onclick: () => Games.tell('in', { op: 'buy' }) }, 'Buy $' + sp.p),
-          h('button.btn', { type: 'button', onclick: () => Games.tell('in', { op: 'pass' }) }, 'Auction it'));
       } else {
         c.append(h('div.bo-msg', null, 'Build, trade or mortgage now if you like.'));
         acts.append(h('button.btn.primary', { type: 'button', onclick: () => Games.tell('in', { op: 'end' }) }, 'End turn'));
       }
     } else if (turnP) {
       c.append(h('div.bo-msg', null, (st.phase === 'buy' ? turnP.n + ' is deciding whether to buy…' : turnP.n + '’s turn')));
+    }
+    const away = st.waiting && st.players.find(p => p.id === st.waiting);
+    if (away && away.id !== me && meP && !meP.out) {
+      c.append(h('div.bo-small', null, away.n + (away.cash < 0 ? ' hasn’t sorted out what they owe' : ' hasn’t moved') + ' for a while. Away, or lost touch?'));
+      acts.append(boTwice('', away.cash < 0 ? 'Sell up for ' + away.n : 'Move on for ' + away.n, () => Games.tell('in', { op: 'skip' })));
     }
     c.append(acts);
     c.append(h('div.bo-log', null, st.log.slice(-3).map(l => h('div', null, l))));

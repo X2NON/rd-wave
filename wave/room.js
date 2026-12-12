@@ -596,7 +596,7 @@ const Room = {
     m.to = id;
     this.stamp(m);
     const p = s.peers.get(id);
-    if (!p || !p.send(m)) s.sig.send(m).catch(() => null);
+    if (!p || !p.send(m) || m.type === 'soc') s.sig.send(m).catch(() => null);   // a game hand: both ways too, the first copy wins
   },
   /** Host: to every guest (but one), each the quickest way. */
   toAll(m, except) {
@@ -612,7 +612,8 @@ const Room = {
     if (m.type === 'cmd' || m.type === 'start' || m.type === 'closed' || (m.type === 'roster' && s.n % 3 === 0)) slow = true;
     // chat, reactions and drawings also go the relay way: on the direct connection they queue behind the video
     // (megabytes of it on a home upload), which held them up for half a minute or more. Each guest keeps the first copy.
-    if (m.type === 'soc' && m.k !== 'game') slow = true;
+    // turn-based games the same: a move held up behind the video looked like a game that wouldn't go on
+    if (m.type === 'soc' && (m.k !== 'game' || m.relay !== false)) slow = true;
     if (slow) s.sig.send(Object.assign({}, m, except ? { not: except } : {})).catch(() => null);
   },
   /** Guest: to the host. */
@@ -622,7 +623,7 @@ const Room = {
     m.to = s.hostId;
     this.stamp(m);
     const p = s.peers.get(s.hostId);
-    if (!p || !p.send(m) || m.type === 'ev' || m.type === 'next' || (m.type === 'soc' && m.k !== 'game')) s.sig.send(m).catch(() => null);   // chat and drawings: both ways, the first wins
+    if (!p || !p.send(m) || m.type === 'ev' || m.type === 'next' || m.type === 'soc') s.sig.send(m).catch(() => null);   // chat and drawings: both ways, the first wins
   },
 
   // ---------------------------------------------------------------- chat, reactions and games (games.js)
