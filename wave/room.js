@@ -702,7 +702,10 @@ const Room = {
       if (m.k === 'game') { Games.hostOp(mem.id, m); return; }
       if (m.k !== 'chat' && m.k !== 'react' && m.k !== 'draw') return;
       if (m.k === 'draw' && String(m.d).endsWith('|clear')) return;   // only the host erases everything
-      this.toAll(Object.assign({}, m), mem.id);
+      // passed on to the other guests: without the guest's "to the host" address, or every other guest drops it as not theirs
+      const fwd = Object.assign({}, m);
+      delete fwd.to; delete fwd.not; delete fwd.via;
+      this.toAll(fwd, mem.id);
       this.gotSoc(s, m);
       return;
     }
