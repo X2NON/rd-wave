@@ -48,8 +48,11 @@ final class Social {
     static volatile boolean danmaku = true;
     /** Your colour in the room (the page says, as it joins). */
     static volatile String myColor = "#8fd3ff";
-    static final String[] KEYS = { "party", "up", "down", "lol" };
-    static final int[] GLYPHS = { 0x1F389, 0x1F44D, 0x1F44E, 0x1F602 };
+    static final String[] KEYS = { "party", "up", "down", "lol", "love", "wow", "fire", "clap", "cry", "scared", "dead", "mind" };
+    static final String[] GLYPHS = { "\uD83C\uDF89", "\uD83D\uDC4D", "\uD83D\uDC4E", "\uD83D\uDE02", "\u2764\uFE0F", "\uD83D\uDE2E", "\uD83D\uDD25", "\uD83D\uDC4F", "\uD83D\uDE2D", "\uD83D\uDE31", "\uD83D\uDC80", "\uD83E\uDD2F" };
+    static final String[] RAIL_KEYS = { "party", "up", "lol", "love" };   // on the rail; the rest behind the + button
+    LinearLayout more;
+    TextView moreBtn;
 
     final PlayerActivity a;
     final FrameLayout root;
@@ -80,10 +83,26 @@ final class Social {
         root.addView(fx, 2, new FrameLayout.LayoutParams(-1, -1));
         rail = new LinearLayout(a);
         rail.setOrientation(LinearLayout.VERTICAL);
-        for (int i = 0; i < KEYS.length; i++) {
-            final String k = KEYS[i];
-            rail.addView(railButton(emoji(GLYPHS[i]), v -> sendReact(k)));
+        for (String rk : RAIL_KEYS) {
+            final String k = rk;
+            rail.addView(railButton(GLYPHS[java.util.Arrays.asList(KEYS).indexOf(k)], v -> sendReact(k)));
         }
+        // the other reactions: two columns beside the rail, behind a + that turns into an x
+        moreBtn = (TextView) railButton("+", v -> showMore(more.getVisibility() != View.VISIBLE));
+        moreBtn.setTextColor(0xFFF4F8FF);
+        rail.addView(moreBtn);
+        more = new LinearLayout(a);
+        more.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout row = null;
+        for (String rk : KEYS) {
+            if (java.util.Arrays.asList(RAIL_KEYS).contains(rk)) continue;
+            final String k = rk;
+            if (row == null || row.getChildCount() == 2) { row = new LinearLayout(a); row.setOrientation(LinearLayout.HORIZONTAL); more.addView(row); }
+            View mb = railButton(GLYPHS[java.util.Arrays.asList(KEYS).indexOf(k)], v -> sendReact(k));
+            ((LinearLayout.LayoutParams) mb.getLayoutParams()).setMargins((int) dp(3), (int) dp(3), (int) dp(3), (int) dp(3));
+            row.addView(mb);
+        }
+        more.setVisibility(View.GONE);
         View sep = new View(a);
         sep.setBackgroundColor(0x33FFFFFF);
         LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams((int) dp(24), 1);
@@ -101,6 +120,9 @@ final class Social {
         root.addView(draw, new FrameLayout.LayoutParams(-1, -1));   // over the controls' touch area, but it only takes touches while the pen is on
         root.addView(rail, rl);
         rail.setVisibility(View.GONE);
+        FrameLayout.LayoutParams ml = new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.CENTER_VERTICAL);
+        ml.rightMargin = (int) dp(14 + 44 + 10);
+        root.addView(more, ml);
         root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> { if (b - t != ob - ot) fit(); });
     }
 
@@ -109,7 +131,7 @@ final class Social {
         float d = a.getResources().getDisplayMetrics().density;
         float hdp = root.getHeight() / d;
         if (hdp <= 0) return;
-        int size = (int) dp(Math.max(30, Math.min(44, (hdp - 215) / 6.6f)));
+        int size = (int) dp(Math.max(30, Math.min(44, (hdp - 215) / 7.6f)));
         for (int i = 0; i < rail.getChildCount(); i++) {
             View c = rail.getChildAt(i);
             if (!(c instanceof TextView)) continue;
@@ -122,6 +144,20 @@ final class Social {
         FrameLayout.LayoutParams rl = (FrameLayout.LayoutParams) rail.getLayoutParams();
         rl.bottomMargin = (int) dp(34);   // the controls at the bottom are taller than the title at the top
         rail.setLayoutParams(rl);
+        for (int i = 0; i < more.getChildCount(); i++) {
+            ViewGroup row = (ViewGroup) more.getChildAt(i);
+            for (int j = 0; j < row.getChildCount(); j++) {
+                TextView c = (TextView) row.getChildAt(j);
+                LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) c.getLayoutParams();
+                lp.width = lp.height = size;
+                c.setLayoutParams(lp);
+                c.setTextSize(TypedValueSp(size * .45f));
+            }
+        }
+        FrameLayout.LayoutParams ml = (FrameLayout.LayoutParams) more.getLayoutParams();
+        ml.bottomMargin = (int) dp(34);
+        ml.rightMargin = (int) dp(14) + size + (int) dp(10);
+        more.setLayoutParams(ml);
     }
 
     float TypedValueSp(float px) { return px / a.getResources().getDisplayMetrics().scaledDensity; }
@@ -150,12 +186,29 @@ final class Social {
         return b;
     }
 
+    /** The other reactions, popping in one after another; the + turns into an x. */
+    void showMore(boolean on) {
+        if (more == null || (more.getVisibility() == View.VISIBLE) == on) return;
+        more.setVisibility(on ? View.VISIBLE : View.GONE);
+        moreBtn.animate().rotation(on ? 45 : 0).setDuration(200).start();
+        if (!on) return;
+        int n = 0;
+        for (int i = 0; i < more.getChildCount(); i++) {
+            ViewGroup row = (ViewGroup) more.getChildAt(i);
+            for (int j = 0; j < row.getChildCount(); j++) {
+                View c = row.getChildAt(j);
+                c.setScaleX(0); c.setScaleY(0);
+                c.animate().scaleX(1).scaleY(1).setStartDelay(30L * n++).setDuration(260).setInterpolator(new android.view.animation.OvershootInterpolator(2f)).start();
+            }
+        }
+    }
+
     /** The player switched video: the buttons only in a room. */
     void room(boolean on) {
         room = on;
         rail.setVisibility(on ? View.VISIBLE : View.GONE);
         rail.setAlpha(a.shown ? 1 : 0);
-        if (!on) { panel(false, null, null); dm.removeAllViews(); fx.clear(); pen(false); draw.clear(); }
+        if (!on) { panel(false, null, null); dm.removeAllViews(); fx.clear(); pen(false); draw.clear(); showMore(false); }
     }
 
     void controls(boolean show) {
@@ -163,6 +216,7 @@ final class Social {
         rail.animate().cancel();
         if (show) rail.setVisibility(View.VISIBLE);
         if (!show && penOn) return;   // the pen button stays, to stop drawing
+        if (!show) showMore(false);
         rail.animate().alpha(show ? 1 : 0).setDuration(show ? 220 : 450).withEndAction(() -> { if (!a.shown && room) rail.setVisibility(View.INVISIBLE); }).start();
     }
 
@@ -629,117 +683,446 @@ final class Social {
         return Math.max(15, Math.min(24, h / d / 18));
     }
 
-    // ------------------------------------------------------------------ reactions
+    // ------------------------------------------------------------------ reactions: each its own little show (as on the PC)
 
     void react(String what, String name, String color) {
-        int i = java.util.Arrays.asList(KEYS).indexOf(what);
-        if (i < 0) return;
-        fx.burst(i, name, parse(color, 0xFF8FD3FF));
+        if (java.util.Arrays.asList(KEYS).indexOf(what) < 0) return;
+        fx.play(what, name, parse(color, 0xFF8FD3FF));
+    }
+
+    interface Step { void go(Bit b, float dt); }
+
+    static final class Bit {
+        int type;   // 0 paper, 1 glyph, 2 dot, 3 ring, 4 ray, 5 dark edges, 6 name tag
+        String glyph, label;
+        int color;
+        float x, y, vx, vy, rot, vr, age, life, size, w, h, phase, x0, y0, mark, sx = 1, sy = 1, alpha;
+        Bit lead;
+        Step step;
     }
 
     final class FxView extends View {
-        final ArrayList<float[]> bits = new ArrayList<>();   // x, y, vx, vy, rot, vr, age, life, w, h, color, kind, phase, x0, glyph, size
-        final ArrayList<String> labels = new ArrayList<>();
+        final ArrayList<Bit> bits = new ArrayList<>();
+        final ArrayList<Bit> born = new ArrayList<>();   // added while drawing: joins on the next frame
         final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         final Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
         final RectF r = new RectF();
         long last;
+        float k = 1;
         final int[] paper = { 0xFFFF6F61, 0xFFFFC845, 0xFF2ED3B7, 0xFF8FD3FF, 0xFF9D8BFF, 0xFFFF8FD0, 0xFFB6F06B, 0xFFFFFFFF };
+        final int[] flame = { 0xFFFFD84A, 0xFFFF9A2E, 0xFFFF5E3A };
+        static final int TEAR = 0xFF7CC8FF, GOLD = 0xFFFFD24A;
 
         FxView(Context c) { super(c); tp.setTextAlign(Paint.Align.CENTER); }
 
-        void clear() { bits.clear(); labels.clear(); invalidate(); }
+        void clear() { bits.clear(); born.clear(); invalidate(); }
 
-        void burst(int kind, String name, int color) {
+        float rnd() { return rnd.nextFloat(); }
+        float popE(float t) { t = Math.max(0, Math.min(1, t)); float u = t - 1; return 1 + 2.70158f * u * u * u + 1.70158f * u * u; }
+        float elastic(float t) { if (t <= 0) return 0; if (t >= 1) return 1; return (float) (Math.pow(2, -10 * t) * Math.sin((t * 10 - .75) * (2 * Math.PI / 3)) + 1); }
+        float fade(Bit b, float fin, float fout) { return Math.max(0, Math.min(1, Math.min(b.age / fin, (b.life - b.age) / fout))); }
+
+        Bit add(int type, float x, float y, float size, float life, float delay, Step step) {
+            Bit b = new Bit();
+            b.type = type; b.x = b.x0 = x; b.y = b.y0 = y; b.size = b.w = b.h = size; b.life = life; b.age = -delay; b.phase = rnd() * 6; b.step = step;
+            born.add(b);
+            return b;
+        }
+        Bit pic(String key, float size, float x, float y, float life, float delay, Step step) {
+            Bit b = add(1, x, y, size, life, delay, step);
+            b.glyph = GLYPHS[java.util.Arrays.asList(KEYS).indexOf(key)];
+            return b;
+        }
+        Bit dot(int color, float w, float h, float x, float y, float life, float delay, Step step) { Bit b = add(2, x, y, w, life, delay, step); b.h = h; b.color = color; return b; }
+        Bit ring(int color, float size, float thick, float x, float y, float life, float delay, Step step) { Bit b = add(3, x, y, size, life, delay, step); b.h = thick; b.color = color; return b; }
+        Bit ray(int color, float len, float thick, float x, float y, float angle, float life, float delay, Step step) {
+            Bit b = add(4, x, y, len, life, delay, step); b.h = thick; b.color = color; b.phase = angle; b.rot = (float) Math.toDegrees(angle); return b;
+        }
+        void tag(String name, int color, Bit lead, float x, float y, float life, float delay) {
+            if (name == null || name.isEmpty()) return;
+            Bit b = add(6, x, y, 0, lead != null ? lead.life - lead.age + .5f : life, lead != null ? -Math.min(0, lead.age) : delay, null);
+            b.label = name; b.color = color; b.lead = lead;
+            b.step = (d, dt) -> {
+                Bit l = d.lead;
+                if (l != null && l.age < l.life) { d.x = l.x; d.y = l.y + l.size * .5f * Math.max(.6f, Math.abs(l.sy)) + 14 * k; d.alpha = l.alpha; }
+                else if (l != null) d.alpha = Math.max(0, (d.life - d.age) / .5f);
+                else { d.y = d.y0 - d.age * 14 * k; d.alpha = fade(d, .15f, .6f); }
+            };
+        }
+
+        void play(String what, String name, int color) {
             float w = getWidth(), h = getHeight();
             if (w < 50 || h < 50) return;
-            float k = Math.max(.6f, h / dp(400));
-            if (kind == 0) {
-                for (int side = 0; side < 2; side++)
-                    for (int i = 0; i < 80; i++) {
-                        double th = Math.toRadians(8 + rnd.nextDouble() * 34);
-                        float sp = (float) ((520 + rnd.nextDouble() * 360) * k * dp(1)), dir = side == 0 ? 1 : -1;
-                        float pw = (float) ((3 + rnd.nextDouble() * 3) * dp(1) * k), ph = (float) ((5 + rnd.nextDouble() * 4) * dp(1) * k);
-                        add(new float[] { side == 0 ? -5 : w + 5, h + 5, (float) (dir * Math.sin(th) * sp), (float) (-Math.cos(th) * sp), rnd.nextInt(360), (float) ((rnd.nextDouble() - .5) * 900),
-                                0, (float) (3.6 + rnd.nextDouble() * 1.4), pw, rnd.nextInt(4) == 0 ? pw : ph, paper[rnd.nextInt(paper.length)], 0, (float) (rnd.nextDouble() * 6), 0, 0, 0 }, null);
-                    }
-                for (int i = 0; i < 3; i++) rise(0, w * (.3f + .2f * i), h, k, i * .12f, i == 1 ? name : null, color);
-            } else {
-                for (int i = 0; i < 7; i++) rise(kind, w - (float) ((60 + rnd.nextDouble() * 70) * dp(1) * Math.min(1.4, k)) - (panelOn ? 0 : dp(50)), h, k, i * .09f, i == 0 ? name : null, color);
+            k = Math.max(.6f, h / 800f);
+            float rx = w - 190 * Math.min(1.4f, k) - (panelOn ? 0 : dp(30));
+            switch (what) {
+                case "party": party(w, h, name, color); break;
+                case "up": up(h, rx, name, color); break;
+                case "down": down(h, rx, name, color); break;
+                case "lol": lol(w, h, name, color); break;
+                case "love": love(h, rx, name, color); break;
+                case "wow": wow(h, rx, name, color); break;
+                case "fire": fire(w, h, name, color); break;
+                case "clap": clap(h, rx, name, color); break;
+                case "cry": cry(h, rx, name, color); break;
+                case "scared": scared(w, h, rx, name, color); break;
+                case "dead": dead(h, rx, name, color); break;
+                case "mind": mind(h, rx, name, color); break;
             }
             last = 0;
             postInvalidateOnAnimation();
         }
 
-        void rise(int kind, float x, float h, float k, float delay, String name, int color) {
-            float size = (float) ((26 + rnd.nextDouble() * 14) * dp(1) * k);
-            add(new float[] { x, h - dp(16) * k, 0, (float) (-(150 + rnd.nextDouble() * 70) * dp(1) * k), 0, kind == 3 ? 1 : kind == 2 ? -1 : 0,
-                    -delay, (float) (2.9 + rnd.nextDouble() * .7), 0, 0, color, 1, (float) (rnd.nextDouble() * 6), x, kind, size }, name);
+        final Step floatUp = (d, dt) -> {
+            d.y += d.vy * dt; d.vy *= Math.pow(.72, dt);
+            d.x = (float) (d.x0 + Math.sin(d.age * 2.6 + d.phase) * 22 * k);
+            d.sx = d.sy = d.age < .28f ? popE(d.age / .28f) : (float) (1 + .06 * Math.sin(d.age * 7));
+            d.rot = (float) (Math.sin(d.age * 4 + d.phase) * 8);
+            d.alpha = fade(d, .12f, .7f);
+        };
+
+        void party(float w, float h, String name, int color) {
+            for (int side = 0; side < 2; side++)
+                for (int i = 0; i < 80; i++) {
+                    double th = Math.toRadians(8 + rnd() * 34);
+                    float sp = (950 + rnd() * 650) * k, dir = side == 0 ? 1 : -1, pw = (6 + rnd() * 6) * k;
+                    Bit b = add(0, side == 0 ? -10 : w + 10, h + 10, pw, 3.6f + rnd() * 1.4f, 0, null);
+                    b.h = rnd.nextInt(4) == 0 ? pw : (10 + rnd() * 8) * k;
+                    b.vx = (float) (dir * Math.sin(th) * sp); b.vy = (float) (-Math.cos(th) * sp);
+                    b.rot = rnd.nextInt(360); b.vr = (rnd() - .5f) * 900; b.color = paper[rnd.nextInt(paper.length)];
+                }
+            for (int i = 0; i < 3; i++) {
+                Bit b = pic("party", (54 + rnd() * 20) * k, w * (.3f + .2f * i), h - 30 * k, 3.1f + rnd() * .5f, i * .12f, floatUp);
+                b.vy = -(280 + rnd() * 110) * k;
+                if (i == 1) tag(name, color, b, 0, 0, 0, 0);
+            }
         }
 
-        void add(float[] b, String label) { bits.add(b); labels.add(label); }
+        void up(float h, float rx, String name, int color) {
+            float cx = rx - 40 * k, cy = h * .52f, size = 150 * k;
+            Bit m = pic("up", size, cx, cy, 2.7f, 0, (d, dt) -> {
+                float t = d.age;
+                if (t < .22f) { float u = t / .22f; d.sx = d.sy = 2.6f - 1.6f * u * u; d.alpha = u; }
+                else if (t < .5f) { float u = (t - .22f) / .28f, sq = (float) (Math.sin(u * Math.PI) * (1 - u)); d.sx = 1 + .28f * sq; d.sy = 1 - .22f * sq; d.alpha = 1; }
+                else { d.sx = d.sy = 1; d.rot = (float) (-14 * Math.sin((t - .5) * 9) * Math.exp(-(t - .5) * 3)); }
+                if (t > 1.9f) { d.y = d.y0 - (t - 1.9f) * (t - 1.9f) * 300 * k; d.alpha = Math.max(0, (d.life - t) / .8f); }
+            });
+            tag(name, color, m, 0, 0, 0, 0);
+            ring(GOLD, size * .9f, 5 * k, cx, cy, .7f, .2f, (d, dt) -> { float u = d.age / d.life; d.sx = d.sy = .6f + 1.6f * u; d.alpha = 1 - u; });
+            for (int i = 0; i < 12; i++)
+                ray(0xFFFFE07A, 26 * k, 4 * k, cx, cy, (float) (i * Math.PI / 6 + .26), .55f, .2f, (d, dt) -> {
+                    float u = d.age / d.life, rr = (70 + 100 * u) * k;
+                    d.x = (float) (d.x0 + Math.cos(d.phase) * rr); d.y = (float) (d.y0 + Math.sin(d.phase) * rr); d.sx = 1 - .6f * u; d.alpha = 1 - u;
+                });
+            for (int i = 0; i < 4; i++) {
+                double a2 = -2.6 + i * .95 + rnd() * .3; float rr = (130 + rnd() * 40) * k;
+                pic("up", 46 * k, (float) (cx + Math.cos(a2) * rr), (float) (cy + Math.sin(a2) * rr), 1.8f, .35f + i * .1f, (d, dt) -> {
+                    d.sx = d.sy = popE(d.age / .3f); d.y -= 40 * k * dt; d.rot = (float) (Math.sin(d.age * 6 + d.phase) * 10); d.alpha = fade(d, .05f, .5f);
+                });
+            }
+        }
+
+        void down(float h, float rx, String name, int color) {
+            final float floor = h * .86f;
+            for (int i = 0; i < 5; i++) {
+                Bit b = pic("down", (54 + rnd() * 22) * k, rx + 60 * k - rnd() * 280 * k, -70 * k, 3.4f, i * .16f, (d, dt) -> {
+                    if (d.age < 2.5f) {
+                        d.vy += 2300 * k * dt; d.y += d.vy * dt; d.x += d.vx * dt;
+                        float bottom = floor - d.size / 2;
+                        if (d.y > bottom && d.vy > 0) { d.y = bottom; d.vy = Math.abs(d.vy) < 160 * k ? 0 : -d.vy * .42f; d.vx *= .6f; d.mark = d.age; }
+                        float since = d.age - d.mark, sq = d.mark > 0 && since < .25f ? (float) (Math.sin(since / .25 * Math.PI) * (1 - since / .25) * .35) : 0;
+                        d.sx = 1 + sq; d.sy = 1 - sq;
+                        d.rot += d.vr * dt; d.vr *= Math.pow(.3, dt);
+                    } else { d.y += 110 * k * dt; d.sx = d.sy = 1; }
+                    d.alpha = Math.min(Math.min(1, d.age / .05f), (d.life - d.age) / .8f);
+                });
+                b.vx = (rnd() - .5f) * 80 * k; b.vr = (rnd() - .5f) * 220;
+                if (i == 0) tag(name, color, b, 0, 0, 0, 0);
+            }
+        }
+
+        void lol(float w, float h, String name, int color) {
+            for (int i = 0; i < 6; i++) {
+                float size = (50 + rnd() * 24) * k;
+                Bit b = pic("lol", size, w + size, h * .8f - rnd() * h * .25f, 3.6f, i * .14f, (d, dt) -> {
+                    d.x -= d.vx * dt; d.vx *= Math.pow(.5, dt);
+                    d.rot = (float) Math.toDegrees(-(d.x0 - d.x) / (d.size / 2));
+                    d.y = (float) (d.y0 - Math.abs(Math.sin(d.age * 7 + d.phase)) * 22 * k);
+                    d.alpha = Math.min(Math.min(1, d.age / .05f), (d.life - d.age) / .6f);
+                    d.mark -= dt;
+                    if (d.mark <= 0 && d.life - d.age > .8f) {
+                        d.mark = .06f;
+                        float s = rnd.nextBoolean() ? -1 : 1;
+                        tear(d.x + s * d.size * .38f, d.y - d.size * .05f, s * (150 + rnd() * 160) * k, -(220 + rnd() * 200) * k, .9f);
+                    }
+                });
+                b.vx = (420 + rnd() * 220) * k;
+                if (i == 0) tag(name, color, b, 0, 0, 0, 0);
+            }
+        }
+
+        void tear(float x, float y, float vx, float vy, float life) {
+            Bit t = dot(TEAR, 7 * k, 11 * k, x, y, life, 0, (d, dt) -> {
+                d.vy += 1400 * k * dt; d.x += d.vx * dt; d.y += d.vy * dt;
+                d.rot = (float) Math.toDegrees(Math.atan2(d.vy, d.vx)) - 90;
+                d.alpha = Math.min(1, (d.life - d.age) / .3f) * .9f;
+            });
+            t.vx = vx; t.vy = vy;
+        }
+
+        void love(float h, float rx, String name, int color) {
+            for (int i = 0; i < 9; i++) {
+                Bit b = pic("love", (40 + rnd() * 26) * k, rx + 20 * k - rnd() * 160 * k, h - 20 * k, 2.3f + rnd() * .8f, i * .13f, (d, dt) -> {
+                    d.y += d.vy * dt; d.vy *= Math.pow(.8, dt);
+                    d.x = (float) (d.x0 + Math.sin(d.age * 3 + d.phase) * 34 * k);
+                    float beat = (d.age * 1.6f) % 1;
+                    float pulse = beat < .12f ? (float) Math.sin(beat / .12 * Math.PI) * .22f : beat > .2f && beat < .32f ? (float) Math.sin((beat - .2) / .12 * Math.PI) * .14f : 0;
+                    float s = (d.age < .25f ? popE(d.age / .25f) : 1) + pulse, left = d.life - d.age;
+                    d.alpha = Math.min(1, d.age / .1f);
+                    if (left < .25f) {
+                        if (d.mark == 0) {
+                            d.mark = 1;
+                            for (int j = 0; j < 6; j++) {
+                                double a2 = j * Math.PI / 3 + rnd() * .5; float v = (180 + rnd() * 120) * k;
+                                Bit m = pic("love", 16 * k, d.x, d.y, .7f, 0, (e, et) -> {
+                                    e.x += e.vx * et; e.y += e.vy * et; e.vx *= Math.pow(.08, et); e.vy *= Math.pow(.08, et); e.sx = e.sy = popE(e.age / .15f); e.alpha = fade(e, .05f, .4f);
+                                });
+                                m.vx = (float) (Math.cos(a2) * v); m.vy = (float) (Math.sin(a2) * v);
+                            }
+                        }
+                        s *= 1 + (.25f - left) * 2.4f; d.alpha = left / .25f;
+                    }
+                    d.sx = d.sy = s; d.rot = (float) (Math.sin(d.age * 2 + d.phase) * 10);
+                });
+                b.vy = -(300 + rnd() * 120) * k;
+                if (i == 0) tag(name, color, b, 0, 0, 0, 0);
+            }
+        }
+
+        void wow(float h, float rx, String name, int color) {
+            float cx = rx - 60 * k, cy = h * .48f, size = 170 * k;
+            Bit m = pic("wow", size, cx, cy, 2.5f, 0, (d, dt) -> {
+                float t = d.age, s = t < .5f ? elastic(t / .5f) : 1;
+                float jaw = t > .5f && t < 1.9f ? (float) (.07 * Math.sin((t - .5) * 16) * Math.exp(-(t - .5) * 2.2)) : 0;
+                if (t > 1.9f) s = 1 - (t - 1.9f) / .6f * .7f;
+                d.sx = s * (1 - jaw); d.sy = s * (1 + jaw * 2);
+                d.alpha = t > 1.9f ? Math.max(0, (d.life - t) / .6f) : Math.min(1, t / .08f);
+            });
+            tag(name, color, m, 0, 0, 0, 0);
+            for (int i = 0; i < 3; i++)
+                ring(0xFFFFFFFF, size * .8f, 4 * k, cx, cy, 1f, .15f + i * .2f, (d, dt) -> { float u = d.age / d.life; d.sx = d.sy = .7f + 2.2f * u; d.alpha = (1 - u) * .85f; });
+            for (int i = 0; i < 8; i++) {
+                double a2 = i * Math.PI / 4 + .4; float rr = size * (.75f + rnd() * .2f);
+                dot(GOLD, 9 * k, 9 * k, (float) (cx + Math.cos(a2) * rr), (float) (cy + Math.sin(a2) * rr), .8f, .35f + rnd() * .3f, (d, dt) -> {
+                    float u = d.age / d.life; d.sx = d.sy = (float) Math.sin(u * Math.PI) * 1.4f; d.alpha = 1;
+                });
+            }
+        }
+
+        void fire(float w, float h, String name, int color) {
+            int n = (int) Math.max(6, Math.min(14, w / (90 * k)));
+            for (int i = 0; i < n; i++) {
+                float size = (64 + rnd() * 32) * k, x = (i + .5f) * w / n + (rnd() - .5f) * 30 * k;
+                pic("fire", size, x, h + size * .25f, 3f + rnd() * .5f, rnd() * .25f, (d, dt) -> {
+                    float t = d.age, upv = t < .4f ? popE(t / .4f) : 1, dn = d.life - t < .7f ? (d.life - t) / .7f : 1;
+                    d.y = d.y0 - d.size * .6f * upv * dn;
+                    d.sx = (float) (1 + .08 * Math.sin(t * 23 + d.phase)); d.sy = (float) (1 + .13 * Math.sin(t * 17 + d.phase * 2));
+                    d.rot = (float) (Math.sin(t * 11 + d.phase) * 5);
+                    d.alpha = Math.min(1, t / .15f) * Math.min(1, dn * 1.4f);
+                    d.mark -= dt;
+                    if (d.mark <= 0 && dn == 1) { d.mark = .08f + rnd() * .12f; ember(d.x + (rnd() - .5f) * d.size * .5f, d.y - d.size * .3f); }
+                });
+            }
+            tag(name, color, null, w / 2, h - 150 * k, 2.8f, .2f);
+        }
+
+        void ember(float x, float y) {
+            float s = (4 + rnd() * 4) * k;
+            dot(flame[rnd.nextInt(flame.length)], s, s, x, y, 1.1f + rnd() * .7f, 0, (d, dt) -> {
+                d.y -= (120 + d.phase * 25) * k * dt; d.x = (float) (d.x0 + Math.sin(d.age * 6 + d.phase) * 14 * k); d.alpha = Math.min(1, (d.life - d.age) / .5f);
+            });
+        }
+
+        void clap(float h, float rx, String name, int color) {
+            for (int i = 0; i < 7; i++) {
+                Bit b = pic("clap", (48 + rnd() * 20) * k, rx + 40 * k - rnd() * 250 * k, h * .35f + rnd() * h * .4f, 2.6f + rnd() * .5f, i * .1f, (d, dt) -> {
+                    float t = d.age, beat = ((t + d.phase) * 3.2f) % 1, hit = beat < .18f ? (float) Math.sin(beat / .18 * Math.PI) : 0, s = t < .25f ? popE(t / .25f) : 1;
+                    d.sx = s * (1 - .2f * hit); d.sy = s * (1 + .1f * hit);
+                    d.y -= 18 * k * dt;
+                    d.alpha = fade(d, .08f, .5f);
+                    if (beat < d.mark && t > .25f && d.life - t > .4f) sparks(d.x, d.y - d.size * .45f);
+                    d.mark = beat;
+                });
+                b.mark = 1;
+                if (i == 0) tag(name, color, b, 0, 0, 0, 0);
+            }
+        }
+
+        void sparks(float x, float y) {
+            for (int j = -1; j <= 1; j++)
+                ray(0xFFFFFFFF, 12 * k, 3 * k, x, y, (float) (-Math.PI / 2 + j * .7), .28f, 0, (d, dt) -> {
+                    float u = d.age / d.life, rr = (8 + 26 * u) * k;
+                    d.x = (float) (d.x0 + Math.cos(d.phase) * rr); d.y = (float) (d.y0 + Math.sin(d.phase) * rr); d.alpha = 1 - u;
+                });
+        }
+
+        void cry(float h, float rx, String name, int color) {
+            float size = 120 * k;
+            Bit m = pic("cry", size, rx - 50 * k, h * .3f, 3.4f, 0, (d, dt) -> {
+                d.sx = d.sy = d.age < .3f ? popE(d.age / .3f) : (float) (1 + .04 * Math.sin(d.age * 18));
+                d.y = (float) (d.y0 + Math.sin(d.age * 2.2) * 8 * k); d.rot = (float) (Math.sin(d.age * 9) * 3);
+                d.alpha = fade(d, .1f, .6f);
+                d.mark -= dt;
+                if (d.mark <= 0 && d.age > .3f && d.life - d.age > .7f) {
+                    d.mark = .035f;
+                    for (int s = -1; s <= 1; s += 2) tear(d.x + s * d.size * .27f, d.y + d.size * .02f, s * (60 + rnd() * 110) * k, -(60 + rnd() * 120) * k, 1.3f);
+                }
+            });
+            tag(name, color, m, 0, 0, 0, 0);
+            for (int i = 0; i < 2; i++)
+                pic("cry", 54 * k, rx - 50 * k + (i == 0 ? -170 : 120) * k, h * .55f, 3f, .4f + i * .2f, (d, dt) -> {
+                    d.y = d.y0 + d.age * 40 * k; d.x = (float) (d.x0 + Math.sin(d.age * 2 + d.phase) * 10 * k); d.sx = d.sy = popE(d.age / .3f); d.rot = (float) (Math.sin(d.age * 8) * 6);
+                    d.alpha = fade(d, .1f, .7f);
+                });
+        }
+
+        void scared(float w, float h, float rx, String name, int color) {
+            add(5, w / 2, h / 2, w, 2.8f, 0, (d, dt) -> d.alpha = Math.min(Math.min(1, d.age / .35f), (d.life - d.age) / .8f) * .85f).h = h;
+            Bit lead = null;
+            for (int i = 0; i < 3; i++) {
+                Bit b = pic("scared", (64 + i * 22) * k, rx - (i * 120 + rnd() * 30) * k, h * (.35f + .18f * i), 2.6f, .15f + i * .15f, (d, dt) -> {
+                    float t = d.age, j = 9 * k * (t < 1.8f ? 1 : .3f);
+                    float s = t < .3f ? .6f * popE(t / .3f) : .6f + .45f * Math.min(1, (t - .3f) / 1.5f);
+                    if (t > 1.8f) { s *= 1 - (t - 1.8f) / .8f * .6f; d.y0 += 500 * k * dt * (t - 1.8f); }
+                    d.x = d.x0 + (rnd() - .5f) * j; d.y = d.y0 + (rnd() - .5f) * j;
+                    d.sx = d.sy = s;
+                    d.alpha = fade(d, .1f, .5f);
+                });
+                if (i == 1) lead = b;
+            }
+            tag(name, color, lead, 0, 0, 0, 0);
+        }
+
+        void dead(float h, float rx, String name, int color) {
+            for (int i = 0; i < 6; i++) {
+                float size = (46 + rnd() * 24) * k;
+                Bit b = pic("dead", size, rx + 40 * k - rnd() * 240 * k, h + size, 2.6f, i * .12f, (d, dt) -> {
+                    d.vy += 1500 * k * dt; d.y += d.vy * dt; d.x += d.vx * dt;
+                    d.sx = (float) Math.cos(d.age * d.vr); d.rot = (float) (Math.sin(d.age * 3 + d.phase) * 20);
+                    d.alpha = Math.min(Math.min(1, d.age / .05f), (d.life - d.age) / .4f);
+                });
+                b.vy = -(1050 + rnd() * 350) * k; b.vx = (rnd() - .5f) * 220 * k; b.vr = 9 + rnd() * 6;
+                if (i == 0) tag(name, color, null, rx - 60 * k, h * .5f, 2.2f, .3f);
+            }
+        }
+
+        void mind(float h, float rx, String name, int color) {
+            float cx = rx - 60 * k, cy = h * .45f, size = 130 * k;
+            pic("mind", size, cx, cy, 1.15f, 0, (d, dt) -> {
+                float t = d.age, s = t < .25f ? popE(t / .25f) : 1 + (t - .25f) * .35f, shake = t > .25f ? (t - .25f) * 16 * k : 0;
+                d.x = d.x0 + (rnd() - .5f) * shake; d.y = d.y0 + (rnd() - .5f) * shake;
+                d.alpha = Math.min(1, t / .08f);
+                if (t > 1f) { s *= 1 + (t - 1f) * 5; d.alpha = Math.max(0, (d.life - t) / .15f); }
+                d.sx = d.sy = s;
+                if (t >= .97f && d.mark == 0) { d.mark = 1; boom(d.x0, d.y0 - d.size * .15f); }
+            });
+            tag(name, color, null, cx, cy + size * .75f, 2.3f, 0);
+        }
+
+        void boom(float x, float y) {
+            ring(GOLD, 80 * k, 6 * k, x, y, .6f, 0, (d, dt) -> { float u = d.age / d.life; d.sx = d.sy = .5f + 3.2f * u; d.alpha = 1 - u; });
+            for (int i = 0; i < 8; i++) {
+                double a2 = rnd() * Math.PI * 2; float v = (60 + rnd() * 90) * k, s = (40 + rnd() * 30) * k;
+                Bit b = dot(0x966A7080, s, s, x, y, 1.2f, 0, (d, dt) -> { d.x += d.vx * dt; d.y += d.vy * dt - 20 * k * dt; d.sx = d.sy = 1 + d.age * 1.2f; d.alpha = (1 - d.age / d.life) * .7f; });
+                b.vx = (float) (Math.cos(a2) * v); b.vy = (float) (Math.sin(a2) * v);
+            }
+            for (int i = 0; i < 64; i++) {
+                double a2 = rnd() * Math.PI * 2; float v = (300 + rnd() * 650) * k, s = (5 + rnd() * 7) * k;
+                int c = rnd.nextBoolean() ? flame[rnd.nextInt(flame.length)] : paper[rnd.nextInt(paper.length)];
+                Bit b = dot(c, s, s, x, y, 1.1f + rnd() * .7f, 0, (d, dt) -> {
+                    d.vx *= Math.pow(.12, dt); d.vy *= Math.pow(.12, dt); d.vy += 380 * k * dt;
+                    d.x += d.vx * dt; d.y += d.vy * dt; d.alpha = Math.min(1, (d.life - d.age) / .5f);
+                });
+                b.vx = (float) (Math.cos(a2) * v); b.vy = (float) (Math.sin(a2) * v);
+            }
+        }
 
         @Override
         protected void onDraw(Canvas c) {
             long now = SystemClock.uptimeMillis();
             float dt = last == 0 ? 1 / 60f : Math.min(.05f, (now - last) / 1000f);
             last = now;
-            float h = getHeight(), k = Math.max(.6f, h / dp(400));
+            float h = getHeight();
+            k = Math.max(.6f, h / 800f);
+            bits.addAll(born);
+            born.clear();
             for (int i = bits.size() - 1; i >= 0; i--) {
-                float[] b = bits.get(i);
-                b[6] += dt;
-                if (b[6] < 0) continue;
-                if (b[6] >= b[7]) { bits.remove(i); labels.remove(i); continue; }
-                float left = b[7] - b[6];
-                if (b[11] == 0) {
-                    b[3] += 900 * dp(1) * k * dt;
-                    b[2] *= Math.pow(.35, dt);
-                    b[3] = Math.min(b[3], (float) ((90 + 25 * Math.sin(b[12])) * dp(1) * k));
-                    b[0] += (b[2] + Math.sin(b[6] * 5 + b[12]) * 22 * dp(1) * k) * dt;
-                    b[1] += b[3] * dt;
-                    b[4] += b[5] * dt;
-                    p.setColor((int) b[10]);
-                    p.setAlpha((int) (255 * Math.min(1, left / .6f)));
-                    c.save();
-                    c.translate(b[0], b[1]);
-                    c.rotate(b[4]);
-                    c.scale(1, (float) Math.cos(b[6] * 9 + b[12]));
-                    r.set(-b[8] / 2, -b[9] / 2, b[8] / 2, b[9] / 2);
-                    if (b[8] == b[9]) c.drawOval(r, p);
-                    else c.drawRoundRect(r, dp(1), dp(1), p);
-                    c.restore();
-                } else {
-                    b[1] += b[3] * dt;
-                    b[3] *= Math.pow(.72, dt);
-                    b[0] = (float) (b[13] + Math.sin(b[6] * 2.6 + b[12]) * 12 * dp(1) * k);
-                    float pop = b[6] < .28f ? (float) (.4 + .8 * Math.sin(b[6] / .28 * Math.PI / 2)) : (float) (1 + .06 * Math.sin(b[6] * 7));
-                    float rot = b[5] > 0 ? (float) (Math.sin(b[6] * 16) * 13) : b[5] < 0 ? (float) (Math.sin(b[6] * 5) * 10 - 8) : (float) (Math.sin(b[6] * 4 + b[12]) * 8);
-                    int alpha = (int) (255 * Math.min(1, Math.min(b[6] / .12f, left / .7f)));
-                    c.save();
-                    c.translate(b[0], b[1]);
-                    c.rotate(rot);
-                    c.scale(Math.min(1.2f, pop), Math.min(1.2f, pop));
-                    tp.setTextSize(b[15]);
-                    tp.setAlpha(alpha);
-                    tp.setColor(Color.WHITE);
-                    tp.setAlpha(alpha);
-                    c.drawText(emoji(GLYPHS[(int) b[14]]), 0, b[15] * .35f, tp);
-                    String label = labels.get(i);
-                    if (label != null) {
-                        tp.setTextSize(dp(11) * Math.min(1.3f, k));
-                        float lw = tp.measureText(label) + dp(12), ly = b[15] * .55f;
-                        p.setColor(0xE0060C1E);
-                        p.setAlpha((int) (alpha * .88f));
-                        r.set(-lw / 2, ly, lw / 2, ly + dp(17));
-                        c.drawRoundRect(r, dp(8), dp(8), p);
-                        tp.setColor((int) b[10]);
-                        tp.setAlpha(alpha);
-                        c.drawText(label, 0, ly + dp(12.5f), tp);
-                    }
-                    c.restore();
+                Bit b = bits.get(i);
+                b.age += dt;
+                if (b.age < 0) continue;
+                if (b.age >= b.life) { bits.remove(i); continue; }
+                if (b.step != null) b.step.go(b, dt);
+                else {
+                    // paper: thrown up, slowed by the air, then fluttering down
+                    float left = b.life - b.age;
+                    b.vy += 1500 * k * dt;
+                    b.vx *= Math.pow(.35, dt);
+                    b.vy = (float) Math.min(b.vy, (170 + 40 * Math.sin(b.phase)) * k);
+                    b.x += (b.vx + Math.sin(b.age * 5 + b.phase) * 40 * k) * dt;
+                    b.y += b.vy * dt;
+                    b.rot += b.vr * dt;
+                    b.sy = (float) Math.cos(b.age * 9 + b.phase);
+                    b.alpha = Math.min(1, left / .6f);
                 }
+                int alpha = (int) (255 * Math.max(0, Math.min(1, b.alpha)));
+                if (alpha == 0) continue;
+                c.save();
+                c.translate(b.x, b.y);
+                if (b.type != 6 && b.type != 5) { c.rotate(b.rot); c.scale(b.sx, b.sy); }
+                switch (b.type) {
+                    case 0:
+                        p.setColor(b.color); p.setAlpha(alpha); p.setStyle(Paint.Style.FILL);
+                        r.set(-b.w / 2, -b.h / 2, b.w / 2, b.h / 2);
+                        if (b.w == b.h) c.drawOval(r, p); else c.drawRoundRect(r, dp(1), dp(1), p);
+                        break;
+                    case 1:
+                        tp.setTextSize(b.size * .82f); tp.setColor(Color.WHITE); tp.setAlpha(alpha);
+                        c.drawText(b.glyph, 0, b.size * .3f, tp);
+                        break;
+                    case 2:
+                        p.setColor(b.color); p.setAlpha((int) (alpha * (Color.alpha(b.color) / 255f))); p.setStyle(Paint.Style.FILL);
+                        r.set(-b.w / 2, -b.h / 2, b.w / 2, b.h / 2);
+                        c.drawOval(r, p);
+                        break;
+                    case 3:
+                        p.setColor(b.color); p.setAlpha(alpha); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(b.h);
+                        c.drawCircle(0, 0, b.size / 2, p);
+                        p.setStyle(Paint.Style.FILL);
+                        break;
+                    case 4:
+                        p.setColor(b.color); p.setAlpha(alpha); p.setStyle(Paint.Style.FILL);
+                        r.set(-b.w / 2, -b.h / 2, b.w / 2, b.h / 2);
+                        c.drawRoundRect(r, b.h / 2, b.h / 2, p);
+                        break;
+                    case 5:
+                        p.setShader(new android.graphics.RadialGradient(0, 0, Math.max(b.w, b.h) * .62f, new int[] { 0x00000000, 0x00000000, 0xF0000000 }, new float[] { 0, .45f, 1 }, android.graphics.Shader.TileMode.CLAMP));
+                        p.setAlpha(alpha);
+                        c.drawRect(-b.w / 2, -b.h / 2, b.w / 2, b.h / 2, p);
+                        p.setShader(null);
+                        break;
+                    case 6:
+                        tp.setTextSize(dp(11) * Math.min(1.3f, k));
+                        float lw = tp.measureText(b.label) + dp(12);
+                        p.setColor(0xE0060C1E); p.setAlpha((int) (alpha * .88f)); p.setStyle(Paint.Style.FILL);
+                        r.set(-lw / 2, -dp(8.5f), lw / 2, dp(8.5f));
+                        c.drawRoundRect(r, dp(8), dp(8), p);
+                        tp.setColor(b.color); tp.setAlpha(alpha);
+                        c.drawText(b.label, 0, dp(4), tp);
+                        break;
+                }
+                c.restore();
             }
-            if (!bits.isEmpty()) postInvalidateOnAnimation();
+            if (!bits.isEmpty() || !born.isEmpty()) postInvalidateOnAnimation();
         }
     }
 

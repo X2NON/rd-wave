@@ -20,9 +20,10 @@ namespace RdPlayer
         /// <summary>The page draws the emoji (this player can't draw colour emoji itself) and sends them once.</summary>
         public static readonly Dictionary<string, BitmapSource> EmojiArt = new Dictionary<string, BitmapSource>();
         public static bool Danmaku = true;
-        static readonly string[] ReactKeys = { "party", "up", "down", "lol" };
-        static readonly string[] ReactTips = { "Confetti for everyone", "Thumbs up", "Thumbs down", "Crying laughing" };
-        static readonly string[] ReactText = { "\U0001F389", "\U0001F44D", "\U0001F44E", "\U0001F602" };
+        static readonly string[] ReactKeys = { "party", "up", "down", "lol", "love", "wow", "fire", "clap", "cry", "scared", "dead", "mind" };
+        static readonly string[] ReactTips = { "Confetti for everyone", "Thumbs up", "Thumbs down", "Crying laughing", "Love it", "Wow", "Fire", "Applause", "Sobbing", "Scared", "I'm dead", "Mind blown" };
+        static readonly string[] ReactText = { "\U0001F389", "\U0001F44D", "\U0001F44E", "\U0001F602", "\u2764\uFE0F", "\U0001F62E", "\U0001F525", "\U0001F44F", "\U0001F62D", "\U0001F631", "\U0001F480", "\U0001F92F" };
+        static readonly string[] RailKeys = { "party", "up", "lol", "love" };   // on the rail; the rest behind the + button
 
         public static void SetEmoji(Dictionary<string, object> items)
         {
@@ -44,6 +45,9 @@ namespace RdPlayer
 
         Canvas dmLayer, fxLayer;
         StackPanel reactRail;
+        System.Windows.Controls.Primitives.UniformGrid moreGrid;
+        Border moreBtn;
+        RotateTransform moreTurn;
         readonly List<double> laneFree = new List<double>();
         readonly List<Bit> bits = new List<Bit>();
         readonly Random rnd = new Random();
@@ -57,8 +61,10 @@ namespace RdPlayer
             public TranslateTransform T;
             public RotateTransform R;
             public ScaleTransform S;
-            public double X, Y, Vx, Vy, Rot, Vr, Age, Life, Size, Phase, X0;
-            public int Kind;   // 0 confetti paper, 1 rising emoji, 2 label
+            public double X, Y, Vx, Vy, Rot, Vr, Age, Life, Size, Phase, X0, Y0, Mark;
+            public double Sx = 1, Sy = 1;
+            public int Kind;   // 0 confetti paper (when there's no Step)
+            public Action<Bit, double> Step;   // moves it along by dt seconds (and sets its opacity)
         }
 
         FrameworkElement EmojiImage(string key, double size)
@@ -81,11 +87,27 @@ namespace RdPlayer
             root.Children.Add(fxLayer);
 
             reactRail = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 22, 40) };
-            for (int i = 0; i < ReactKeys.Length; i++)
+            foreach (string rk in RailKeys)
             {
-                string k = ReactKeys[i];
-                reactRail.Children.Add(RailButton(k, ReactTips[i], delegate { SendReact(k); }));
+                string k = rk;
+                reactRail.Children.Add(RailButton(k, ReactTips[Array.IndexOf(ReactKeys, k)], delegate { SendReact(k); }));
             }
+            // the other reactions: a grid beside the rail, behind a + that turns into an x
+            moreTurn = new RotateTransform(0);
+            System.Windows.Shapes.Path plus = new System.Windows.Shapes.Path { Data = Geometry.Parse("M12,4 V20 M4,12 H20"), Width = 18, Height = 18, Stretch = Stretch.Uniform, Stroke = text, StrokeThickness = 2.2, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, IsHitTestVisible = false, RenderTransform = moreTurn, RenderTransformOrigin = new Point(.5, .5) };
+            moreBtn = RailButton(plus, "More reactions", delegate { ShowMore(moreGrid.Visibility != Visibility.Visible); });
+            reactRail.Children.Add(moreBtn);
+            moreGrid = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 22 + 48 + 14, 40), Visibility = Visibility.Collapsed };
+            foreach (string rk in ReactKeys)
+            {
+                if (Array.IndexOf(RailKeys, rk) >= 0) continue;
+                string k = rk;
+                Border mb = RailButton(k, ReactTips[Array.IndexOf(ReactKeys, k)], delegate { SendReact(k); });
+                mb.Margin = new Thickness(4);
+                moreGrid.Children.Add(mb);
+            }
+            Panel.SetZIndex(moreGrid, 40);
+            root.Children.Add(moreGrid);
             reactRail.Children.Add(new Border { Height = 1, Margin = new Thickness(10, 8, 10, 8), Background = line });
             System.Windows.Shapes.Path pen = new System.Windows.Shapes.Path { Data = Geometry.Parse(PenIcon), Width = 22, Height = 22, Stretch = Stretch.Uniform, Stroke = text, StrokeThickness = 1.7, StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, IsHitTestVisible = false };
             penBtn = RailButton(pen, "Draw on the video for everyone (D)", delegate { Pen(!penOn); });
@@ -105,6 +127,26 @@ namespace RdPlayer
             drawLayer.MouseLeftButtonUp += (s, e) => { e.Handled = true; EndMine(); };
             drawLayer.LostMouseCapture += delegate { EndMine(); };
             drawLayer.MouseRightButtonUp += (s, e) => { e.Handled = true; Pen(false); };
+        }
+
+        void ShowMore(bool on)
+        {
+            if (moreGrid == null || (moreGrid.Visibility == Visibility.Visible) == on) return;
+            moreGrid.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+            Anim(moreTurn, RotateTransform.AngleProperty, on ? 45 : 0, 200, null);
+            if (on)
+            {
+                int n = 0;
+                foreach (UIElement c in moreGrid.Children)
+                {
+                    // each one pops in, a moment after the one before
+                    ScaleTransform sc = ((FrameworkElement)c).RenderTransform as ScaleTransform;
+                    if (sc == null) continue;
+                    DoubleAnimation a = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(260)) { BeginTime = TimeSpan.FromMilliseconds(30 * n++), EasingFunction = new BackEase { EasingMode = EasingMode.EaseOut } };
+                    sc.BeginAnimation(ScaleTransform.ScaleXProperty, a);
+                    sc.BeginAnimation(ScaleTransform.ScaleYProperty, a);
+                }
+            }
         }
 
         Border RailButton(string key, string tip, Action click) { return RailButton(EmojiImage(key, 26), tip, click); }
@@ -605,78 +647,464 @@ namespace RdPlayer
             t.BeginAnimation(TranslateTransform.XProperty, a);
         }
 
-        // ------------------------------------------------------------------ reactions
+        // ------------------------------------------------------------------ reactions: each its own little show
 
         static readonly Color[] Paper = {
             Color.FromRgb(0xff, 0x6f, 0x61), Color.FromRgb(0xff, 0xc8, 0x45), Color.FromRgb(0x2e, 0xd3, 0xb7), Color.FromRgb(0x8f, 0xd3, 0xff),
             Color.FromRgb(0x9d, 0x8b, 0xff), Color.FromRgb(0xff, 0x8f, 0xd0), Color.FromRgb(0xb6, 0xf0, 0x6b), Colors.White };
+        static readonly Color[] Flame = { Color.FromRgb(0xff, 0xd8, 0x4a), Color.FromRgb(0xff, 0x9a, 0x2e), Color.FromRgb(0xff, 0x5e, 0x3a) };
+        static readonly Color Tearful = Color.FromRgb(0x7c, 0xc8, 0xff);
+        static readonly Color Gold = Color.FromRgb(0xff, 0xd2, 0x4a);
+        double fk = 1;   // the size of things for this picture (1 at 800 px high)
+
+        static double Pop(double t) { t = Math.Max(0, Math.Min(1, t)); double u = t - 1; return 1 + 2.70158 * u * u * u + 1.70158 * u * u; }
+        static double Elastic(double t) { if (t <= 0) return 0; if (t >= 1) return 1; return Math.Pow(2, -10 * t) * Math.Sin((t * 10 - .75) * (2 * Math.PI / 3)) + 1; }
+        static double Fade(Bit b, double fin, double fout) { return Math.Max(0, Math.Min(1, Math.Min(b.Age / fin, (b.Life - b.Age) / fout))); }
+
+        Bit Pic(string key, double size, double x, double y, double life, double delay, Action<Bit, double> step)
+        {
+            return new Bit { El = EmojiImage(key, size), X = x, Y = y, X0 = x, Y0 = y, Size = size, Life = life, Age = -delay, Phase = rnd.NextDouble() * 6, Step = step };
+        }
+        Bit Dot(Color c, double wd, double ht, double x, double y, double life, double delay, Action<Bit, double> step)
+        {
+            Ellipse e = new Ellipse { Width = wd, Height = ht, Fill = new SolidColorBrush(c), IsHitTestVisible = false };
+            return new Bit { El = e, X = x, Y = y, X0 = x, Y0 = y, Size = wd, Life = life, Age = -delay, Phase = rnd.NextDouble() * 6, Step = step };
+        }
+        Bit RingBit(Color c, double size, double thick, double x, double y, double life, double delay, Action<Bit, double> step)
+        {
+            Ellipse e = new Ellipse { Width = size, Height = size, Stroke = new SolidColorBrush(c), StrokeThickness = thick, IsHitTestVisible = false };
+            return new Bit { El = e, X = x, Y = y, X0 = x, Y0 = y, Size = size, Life = life, Age = -delay, Step = step };
+        }
+        Bit RayBit(Color c, double len, double thick, double x, double y, double angle, double life, double delay, Action<Bit, double> step)
+        {
+            Rectangle r = new Rectangle { Width = len, Height = thick, RadiusX = thick / 2, RadiusY = thick / 2, Fill = new SolidColorBrush(c), IsHitTestVisible = false };
+            return new Bit { El = r, X = x, Y = y, X0 = x, Y0 = y, Size = len, Life = life, Age = -delay, Phase = angle, Rot = angle * 180 / Math.PI, Step = step };
+        }
+
+        /// <summary>Who sent it, in their colour: under the lead picture (upright, whatever the picture does), or at a spot.</summary>
+        void Tag(string name, string color, Bit lead, double x, double y, double life, double delay)
+        {
+            if (string.IsNullOrEmpty(name)) return;
+            Brush nb = accentBrush;
+            try { nb = new SolidColorBrush((Color)ColorConverter.ConvertFromString(color)); } catch { }
+            Border t = new Border
+            {
+                CornerRadius = new CornerRadius(8), Padding = new Thickness(7, 1, 7, 2), Background = panelStrong, IsHitTestVisible = false,
+                Child = new TextBlock { Text = name, FontSize = 12.5 * Math.Min(1.3, fk), FontWeight = FontWeights.SemiBold, Foreground = nb }
+            };
+            Bit b = new Bit { El = t, X = x, Y = y, X0 = x, Y0 = y, Size = 60, Life = lead != null ? lead.Life - lead.Age + .5 : life, Age = lead != null ? Math.Min(0, lead.Age) : -delay };
+            b.Step = (d, dt) =>
+            {
+                if (lead != null && lead.Age < lead.Life)
+                {
+                    d.X = lead.X;
+                    d.Y = lead.Y + lead.Size * .5 * Math.Max(.6, Math.Abs(lead.Sy)) + 14 * fk;
+                    d.El.Opacity = lead.El.Opacity;
+                }
+                else if (lead != null) d.El.Opacity = Math.Max(0, (d.Life - d.Age) / .5);
+                else { d.Y = d.Y0 - d.Age * 14 * fk; d.El.Opacity = Fade(d, .15, .6); }
+            };
+            Add(b);
+        }
 
         void React(string what, string name, string color)
         {
             double w = root.ActualWidth, h = root.ActualHeight;
             if (w < 50 || h < 50 || Array.IndexOf(ReactKeys, what) < 0) return;
-            double k = Math.Max(.6, h / 800);
-            if (what == "party")
+            double k = fk = Math.Max(.6, h / 800);
+            double rx = w - 190 * Math.Min(1.4, k);   // the right side of the picture, clear of the buttons
+            switch (what)
             {
-                // two cannons in the bottom corners, aimed up and in
-                for (int side = 0; side < 2; side++)
-                    for (int i = 0; i < 90; i++)
-                    {
-                        double th = (8 + rnd.NextDouble() * 34) * Math.PI / 180, sp = (950 + rnd.NextDouble() * 650) * k, dir = side == 0 ? 1 : -1;
-                        Color c = Paper[rnd.Next(Paper.Length)];
-                        double pw = (6 + rnd.NextDouble() * 6) * k, ph = (10 + rnd.NextDouble() * 8) * k;
-                        Shape p = rnd.Next(4) == 0 ? (Shape)new Ellipse { Width = pw, Height = pw } : new Rectangle { Width = pw, Height = ph, RadiusX = 1.5, RadiusY = 1.5 };
-                        p.Fill = new SolidColorBrush(c);
-                        Add(new Bit
-                        {
-                            El = p, Kind = 0, X = side == 0 ? -10 : w + 10, Y = h + 10, Vx = dir * Math.Sin(th) * sp, Vy = -Math.Cos(th) * sp,
-                            Rot = rnd.Next(360), Vr = (rnd.NextDouble() - .5) * 900, Life = 3.6 + rnd.NextDouble() * 1.4, Phase = rnd.NextDouble() * 6, Size = pw
-                        });
-                    }
-                for (int i = 0; i < 3; i++) Rise("party", w * (.3 + .2 * i), h, k, i * .12, i == 1 ? name : null, color);
-                return;
+                case "party": Party(w, h, k, name, color); break;
+                case "up": ThumbUp(h, k, rx, name, color); break;
+                case "down": ThumbDown(h, k, rx, name, color); break;
+                case "lol": Lol(w, h, k, name, color); break;
+                case "love": Love(h, k, rx, name, color); break;
+                case "wow": Wow(h, k, rx, name, color); break;
+                case "fire": Fire(w, h, k, name, color); break;
+                case "clap": Clap(h, k, rx, name, color); break;
+                case "cry": Cry(h, k, rx, name, color); break;
+                case "scared": Scared(w, h, k, rx, name, color); break;
+                case "dead": Dead(h, k, rx, name, color); break;
+                case "mind": Mind(h, k, rx, name, color); break;
             }
-            // a little crowd of them floating up from the bottom right, the first one says who
-            for (int i = 0; i < 7; i++) Rise(what, w - (110 + rnd.NextDouble() * 120) * Math.Min(1.4, k), h, k, i * .09, i == 0 ? name : null, color);
         }
 
-        void Rise(string what, double x, double h, double k, double delay, string name, string color)
+        /// <summary>Confetti: two cannons in the bottom corners, aimed up and in, and three poppers floating up.</summary>
+        void Party(double w, double h, double k, string name, string color)
         {
-            double size = (46 + rnd.NextDouble() * 26) * k;
-            FrameworkElement img = EmojiImage(what, size);
-            FrameworkElement el = img;
-            if (!string.IsNullOrEmpty(name))
-            {
-                StackPanel sp = new StackPanel();
-                sp.Children.Add(img);
-                Brush nb = accentBrush;
-                try { nb = new SolidColorBrush((Color)ColorConverter.ConvertFromString(color)); } catch { }
-                sp.Children.Add(new Border
+            for (int side = 0; side < 2; side++)
+                for (int i = 0; i < 90; i++)
                 {
-                    HorizontalAlignment = HorizontalAlignment.Center, CornerRadius = new CornerRadius(8), Padding = new Thickness(7, 1, 7, 2), Margin = new Thickness(0, 2, 0, 0),
-                    Background = panelStrong, Child = new TextBlock { Text = name, FontSize = 12.5 * Math.Min(1.3, k), FontWeight = FontWeights.SemiBold, Foreground = nb }
-                });
-                el = sp;
-            }
-            Add(new Bit
+                    double th = (8 + rnd.NextDouble() * 34) * Math.PI / 180, sp = (950 + rnd.NextDouble() * 650) * k, dir = side == 0 ? 1 : -1;
+                    Color c = Paper[rnd.Next(Paper.Length)];
+                    double pw = (6 + rnd.NextDouble() * 6) * k, ph = (10 + rnd.NextDouble() * 8) * k;
+                    Shape p = rnd.Next(4) == 0 ? (Shape)new Ellipse { Width = pw, Height = pw } : new Rectangle { Width = pw, Height = ph, RadiusX = 1.5, RadiusY = 1.5 };
+                    p.Fill = new SolidColorBrush(c);
+                    Add(new Bit
+                    {
+                        El = p, Kind = 0, X = side == 0 ? -10 : w + 10, Y = h + 10, Vx = dir * Math.Sin(th) * sp, Vy = -Math.Cos(th) * sp,
+                        Rot = rnd.Next(360), Vr = (rnd.NextDouble() - .5) * 900, Life = 3.6 + rnd.NextDouble() * 1.4, Phase = rnd.NextDouble() * 6, Size = pw
+                    });
+                }
+            for (int i = 0; i < 3; i++)
             {
-                El = el, Kind = 1, X = x, X0 = x, Y = h - 30 * k, Vy = -(260 + rnd.NextDouble() * 120) * k, Age = -delay, Life = 2.9 + rnd.NextDouble() * .7,
-                Phase = rnd.NextDouble() * 6, Size = size, Vr = what == "lol" ? 1 : what == "down" ? -1 : 0
+                Bit b = Pic("party", (54 + rnd.NextDouble() * 20) * k, w * (.3 + .2 * i), h - 30 * k, 3.1 + rnd.NextDouble() * .5, i * .12, FloatUp);
+                b.Vy = -(280 + rnd.NextDouble() * 110) * k;
+                Add(b);
+                if (i == 1) Tag(name, color, b, 0, 0, 0, 0);
+            }
+        }
+
+        void FloatUp(Bit d, double dt)
+        {
+            d.Y += d.Vy * dt;
+            d.Vy *= Math.Pow(.72, dt);
+            d.X = d.X0 + Math.Sin(d.Age * 2.6 + d.Phase) * 22 * fk;
+            d.Sx = d.Sy = d.Age < .28 ? Pop(d.Age / .28) : 1 + .06 * Math.Sin(d.Age * 7);
+            d.Rot = Math.Sin(d.Age * 4 + d.Phase) * 8;
+            d.El.Opacity = Fade(d, .12, .7);
+        }
+
+        /// <summary>Thumbs up: one big thumb stamps onto the picture with a gold ring and rays, nods, and little ones pop up round it.</summary>
+        void ThumbUp(double h, double k, double rx, string name, string color)
+        {
+            double cx = rx - 40 * k, cy = h * .52, size = 150 * k;
+            Bit m = Pic("up", size, cx, cy, 2.7, 0, (d, dt) =>
+            {
+                double t = d.Age;
+                if (t < .22) { double u = t / .22; d.Sx = d.Sy = 2.6 - 1.6 * u * u; d.El.Opacity = u; }
+                else if (t < .5) { double u = (t - .22) / .28, sq = Math.Sin(u * Math.PI) * (1 - u); d.Sx = 1 + .28 * sq; d.Sy = 1 - .22 * sq; d.El.Opacity = 1; }
+                else { d.Sx = d.Sy = 1; d.Rot = -14 * Math.Sin((t - .5) * 9) * Math.Exp(-(t - .5) * 3); }
+                if (t > 1.9) { d.Y = d.Y0 - (t - 1.9) * (t - 1.9) * 300 * fk; d.El.Opacity = Math.Max(0, (d.Life - t) / .8); }
             });
+            Add(m);
+            Tag(name, color, m, 0, 0, 0, 0);
+            Add(RingBit(Gold, size * .9, 5 * k, cx, cy, .7, .2, (d, dt) => { double u = d.Age / d.Life; d.Sx = d.Sy = .6 + 1.6 * u; d.El.Opacity = 1 - u; }));
+            for (int i = 0; i < 12; i++)
+                Add(RayBit(Color.FromRgb(0xff, 0xe0, 0x7a), 26 * k, 4 * k, cx, cy, i * Math.PI / 6 + .26, .55, .2, (d, dt) =>
+                {
+                    double u = d.Age / d.Life, r = (70 + 100 * u) * fk;
+                    d.X = d.X0 + Math.Cos(d.Phase) * r; d.Y = d.Y0 + Math.Sin(d.Phase) * r; d.Sx = 1 - .6 * u; d.El.Opacity = 1 - u;
+                }));
+            for (int i = 0; i < 4; i++)
+            {
+                double a = -2.6 + i * .95 + rnd.NextDouble() * .3, r = (130 + rnd.NextDouble() * 40) * k;
+                Add(Pic("up", 46 * k, cx + Math.Cos(a) * r, cy + Math.Sin(a) * r, 1.8, .35 + i * .1, (d, dt) =>
+                {
+                    d.Sx = d.Sy = Pop(d.Age / .3); d.Y -= 40 * fk * dt; d.Rot = Math.Sin(d.Age * 6 + d.Phase) * 10; d.El.Opacity = Fade(d, .05, .5);
+                }));
+            }
+        }
+
+        /// <summary>Thumbs down: they drop from the top, bounce with a squash where the picture ends, then sink away.</summary>
+        void ThumbDown(double h, double k, double rx, string name, string color)
+        {
+            double floor = h * .86;
+            for (int i = 0; i < 5; i++)
+            {
+                Bit b = Pic("down", (54 + rnd.NextDouble() * 22) * k, rx + 60 * k - rnd.NextDouble() * 280 * k, -70 * k, 3.4, i * .16, (d, dt) =>
+                {
+                    if (d.Age < 2.5)
+                    {
+                        d.Vy += 2300 * fk * dt; d.Y += d.Vy * dt; d.X += d.Vx * dt;
+                        double bottom = floor - d.Size / 2;
+                        if (d.Y > bottom && d.Vy > 0) { d.Y = bottom; d.Vy = Math.Abs(d.Vy) < 160 * fk ? 0 : -d.Vy * .42; d.Vx *= .6; d.Mark = d.Age; }
+                        double since = d.Age - d.Mark, sq = d.Mark > 0 && since < .25 ? Math.Sin(since / .25 * Math.PI) * (1 - since / .25) * .35 : 0;
+                        d.Sx = 1 + sq; d.Sy = 1 - sq;
+                        d.Rot += d.Vr * dt; d.Vr *= Math.Pow(.3, dt);
+                    }
+                    else { d.Y += 110 * fk * dt; d.Sx = d.Sy = 1; }
+                    d.El.Opacity = Math.Min(Math.Min(1, d.Age / .05), (d.Life - d.Age) / .8);
+                });
+                b.Vx = (rnd.NextDouble() - .5) * 80 * k; b.Vr = (rnd.NextDouble() - .5) * 220;
+                Add(b);
+                if (i == 0) Tag(name, color, b, 0, 0, 0, 0);
+            }
+        }
+
+        /// <summary>Crying laughing: faces roll in from the right, bouncing with laughter and spraying tears.</summary>
+        void Lol(double w, double h, double k, string name, string color)
+        {
+            for (int i = 0; i < 6; i++)
+            {
+                double size = (50 + rnd.NextDouble() * 24) * k;
+                Bit b = Pic("lol", size, w + size, h * .8 - rnd.NextDouble() * h * .25, 3.6, i * .14, (d, dt) =>
+                {
+                    d.X -= d.Vx * dt; d.Vx *= Math.Pow(.5, dt);
+                    d.Rot = -(d.X0 - d.X) / (d.Size / 2) * 180 / Math.PI;
+                    d.Y = d.Y0 - Math.Abs(Math.Sin(d.Age * 7 + d.Phase)) * 22 * fk;
+                    d.El.Opacity = Math.Min(Math.Min(1, d.Age / .05), (d.Life - d.Age) / .6);
+                    d.Mark -= dt;
+                    if (d.Mark <= 0 && d.Life - d.Age > .8)
+                    {
+                        d.Mark = .06;
+                        double s = rnd.Next(2) == 0 ? -1 : 1;
+                        Tear(d.X + s * d.Size * .38, d.Y - d.Size * .05, s * (150 + rnd.NextDouble() * 160) * fk, -(220 + rnd.NextDouble() * 200) * fk, .9);
+                    }
+                });
+                b.Vx = (420 + rnd.NextDouble() * 220) * k;
+                Add(b);
+                if (i == 0) Tag(name, color, b, 0, 0, 0, 0);
+            }
+        }
+
+        void Tear(double x, double y, double vx, double vy, double life)
+        {
+            Bit t = Dot(Tearful, 7 * fk, 11 * fk, x, y, life, 0, (d, dt) =>
+            {
+                d.Vy += 1400 * fk * dt; d.X += d.Vx * dt; d.Y += d.Vy * dt;
+                d.Rot = Math.Atan2(d.Vy, d.Vx) * 180 / Math.PI - 90;
+                d.El.Opacity = Math.Min(1, (d.Life - d.Age) / .3) * .9;
+            });
+            t.Vx = vx; t.Vy = vy;
+            Add(t);
+        }
+
+        /// <summary>Love: hearts rise in a sway, beating (lub-dub), and each bursts into tiny hearts at the top.</summary>
+        void Love(double h, double k, double rx, string name, string color)
+        {
+            for (int i = 0; i < 9; i++)
+            {
+                Bit b = Pic("love", (40 + rnd.NextDouble() * 26) * k, rx + 20 * k - rnd.NextDouble() * 160 * k, h - 20 * k, 2.3 + rnd.NextDouble() * .8, i * .13, (d, dt) =>
+                {
+                    d.Y += d.Vy * dt; d.Vy *= Math.Pow(.8, dt);
+                    d.X = d.X0 + Math.Sin(d.Age * 3 + d.Phase) * 34 * fk;
+                    double beat = (d.Age * 1.6) % 1;
+                    double pulse = beat < .12 ? Math.Sin(beat / .12 * Math.PI) * .22 : beat > .2 && beat < .32 ? Math.Sin((beat - .2) / .12 * Math.PI) * .14 : 0;
+                    double s = (d.Age < .25 ? Pop(d.Age / .25) : 1) + pulse, left = d.Life - d.Age;
+                    d.El.Opacity = Math.Min(1, d.Age / .1);
+                    if (left < .25)
+                    {
+                        if (d.Mark == 0)
+                        {
+                            d.Mark = 1;
+                            for (int j = 0; j < 6; j++)
+                            {
+                                double a = j * Math.PI / 3 + rnd.NextDouble() * .5, v = (180 + rnd.NextDouble() * 120) * fk;
+                                Bit m = Pic("love", 16 * fk, d.X, d.Y, .7, 0, (e, et) => { e.X += e.Vx * et; e.Y += e.Vy * et; e.Vx *= Math.Pow(.08, et); e.Vy *= Math.Pow(.08, et); e.Sx = e.Sy = Pop(e.Age / .15); e.El.Opacity = Fade(e, .05, .4); });
+                                m.Vx = Math.Cos(a) * v; m.Vy = Math.Sin(a) * v;
+                                Add(m);
+                            }
+                        }
+                        s *= 1 + (.25 - left) * 2.4; d.El.Opacity = left / .25;
+                    }
+                    d.Sx = d.Sy = s; d.Rot = Math.Sin(d.Age * 2 + d.Phase) * 10;
+                });
+                b.Vy = -(300 + rnd.NextDouble() * 120) * k;
+                Add(b);
+                if (i == 0) Tag(name, color, b, 0, 0, 0, 0);
+            }
+        }
+
+        /// <summary>Wow: one face zooms in with a wobble, rings ripple out from it, its jaw drops, then it shrinks away.</summary>
+        void Wow(double h, double k, double rx, string name, string color)
+        {
+            double cx = rx - 60 * k, cy = h * .48, size = 170 * k;
+            Bit m = Pic("wow", size, cx, cy, 2.5, 0, (d, dt) =>
+            {
+                double t = d.Age, s = t < .5 ? Elastic(t / .5) : 1;
+                double jaw = t > .5 && t < 1.9 ? .07 * Math.Sin((t - .5) * 16) * Math.Exp(-(t - .5) * 2.2) : 0;
+                if (t > 1.9) s = 1 - (t - 1.9) / .6 * .7;
+                d.Sx = s * (1 - jaw); d.Sy = s * (1 + jaw * 2);
+                d.El.Opacity = t > 1.9 ? Math.Max(0, (d.Life - t) / .6) : Math.Min(1, t / .08);
+            });
+            Add(m);
+            Tag(name, color, m, 0, 0, 0, 0);
+            for (int i = 0; i < 3; i++)
+                Add(RingBit(Colors.White, size * .8, 4 * k, cx, cy, 1.0, .15 + i * .2, (d, dt) => { double u = d.Age / d.Life; d.Sx = d.Sy = .7 + 2.2 * u; d.El.Opacity = (1 - u) * .85; }));
+            for (int i = 0; i < 8; i++)
+            {
+                double a = i * Math.PI / 4 + .4, r = size * (.75 + rnd.NextDouble() * .2);
+                Add(Dot(Gold, 9 * k, 9 * k, cx + Math.Cos(a) * r, cy + Math.Sin(a) * r, .8, .35 + rnd.NextDouble() * .3, (d, dt) =>
+                {
+                    double u = d.Age / d.Life; d.Sx = d.Sy = Math.Sin(u * Math.PI) * 1.4; d.Rot += 200 * dt; d.El.Opacity = 1;
+                }));
+            }
+        }
+
+        /// <summary>Fire: flames lick up along the bottom of the picture, flickering, throwing up embers.</summary>
+        void Fire(double w, double h, double k, string name, string color)
+        {
+            int n = (int)Math.Max(6, Math.Min(14, w / (90 * k)));
+            for (int i = 0; i < n; i++)
+            {
+                double size = (64 + rnd.NextDouble() * 32) * k, x = (i + .5) * w / n + (rnd.NextDouble() - .5) * 30 * k;
+                Add(Pic("fire", size, x, h + size * .25, 3.0 + rnd.NextDouble() * .5, rnd.NextDouble() * .25, (d, dt) =>
+                {
+                    double t = d.Age, up = t < .4 ? Pop(t / .4) : 1, down = d.Life - t < .7 ? (d.Life - t) / .7 : 1;
+                    d.Y = d.Y0 - d.Size * .6 * up * down;
+                    d.Sx = 1 + .08 * Math.Sin(t * 23 + d.Phase); d.Sy = 1 + .13 * Math.Sin(t * 17 + d.Phase * 2);
+                    d.Rot = Math.Sin(t * 11 + d.Phase) * 5;
+                    d.El.Opacity = Math.Min(1, t / .15) * Math.Min(1, down * 1.4);
+                    d.Mark -= dt;
+                    if (d.Mark <= 0 && down == 1) { d.Mark = .08 + rnd.NextDouble() * .12; Ember(d.X + (rnd.NextDouble() - .5) * d.Size * .5, d.Y - d.Size * .3); }
+                }));
+            }
+            Tag(name, color, null, w / 2, h - 150 * k, 2.8, .2);
+        }
+
+        void Ember(double x, double y)
+        {
+            double s = (4 + rnd.NextDouble() * 4) * fk;
+            Add(Dot(Flame[rnd.Next(Flame.Length)], s, s, x, y, 1.1 + rnd.NextDouble() * .7, 0, (d, dt) =>
+            {
+                d.Y -= (120 + d.Phase * 25) * fk * dt; d.X = d.X0 + Math.Sin(d.Age * 6 + d.Phase) * 14 * fk; d.El.Opacity = Math.Min(1, (d.Life - d.Age) / .5);
+            }));
+        }
+
+        /// <summary>Applause: hands pop up round the right side and clap to a beat, with little sparks on each clap.</summary>
+        void Clap(double h, double k, double rx, string name, string color)
+        {
+            for (int i = 0; i < 7; i++)
+            {
+                Bit b = Pic("clap", (48 + rnd.NextDouble() * 20) * k, rx + 40 * k - rnd.NextDouble() * 250 * k, h * .35 + rnd.NextDouble() * h * .4, 2.6 + rnd.NextDouble() * .5, i * .1, (d, dt) =>
+                {
+                    double t = d.Age, beat = ((t + d.Phase) * 3.2) % 1, hit = beat < .18 ? Math.Sin(beat / .18 * Math.PI) : 0, s = t < .25 ? Pop(t / .25) : 1;
+                    d.Sx = s * (1 - .2 * hit); d.Sy = s * (1 + .1 * hit);
+                    d.Y -= 18 * fk * dt;
+                    d.El.Opacity = Fade(d, .08, .5);
+                    if (beat < d.Mark && t > .25 && d.Life - t > .4) Sparks(d.X, d.Y - d.Size * .45);
+                    d.Mark = beat;
+                });
+                b.Mark = 1;
+                Add(b);
+                if (i == 0) Tag(name, color, b, 0, 0, 0, 0);
+            }
+        }
+
+        void Sparks(double x, double y)
+        {
+            for (int j = -1; j <= 1; j++)
+                Add(RayBit(Colors.White, 12 * fk, 3 * fk, x, y, -Math.PI / 2 + j * .7, .28, 0, (d, dt) =>
+                {
+                    double u = d.Age / d.Life, r = (8 + 26 * u) * fk;
+                    d.X = d.X0 + Math.Cos(d.Phase) * r; d.Y = d.Y0 + Math.Sin(d.Phase) * r; d.El.Opacity = 1 - u;
+                }));
+        }
+
+        /// <summary>Sobbing: a big face shakes with sobs while two fountains of tears pour from its eyes; two small ones sink.</summary>
+        void Cry(double h, double k, double rx, string name, string color)
+        {
+            double size = 120 * k;
+            Bit m = Pic("cry", size, rx - 50 * k, h * .3, 3.4, 0, (d, dt) =>
+            {
+                d.Sx = d.Sy = d.Age < .3 ? Pop(d.Age / .3) : 1 + .04 * Math.Sin(d.Age * 18);
+                d.Y = d.Y0 + Math.Sin(d.Age * 2.2) * 8 * fk; d.Rot = Math.Sin(d.Age * 9) * 3;
+                d.El.Opacity = Fade(d, .1, .6);
+                d.Mark -= dt;
+                if (d.Mark <= 0 && d.Age > .3 && d.Life - d.Age > .7)
+                {
+                    d.Mark = .035;
+                    for (int s = -1; s <= 1; s += 2) Tear(d.X + s * d.Size * .27, d.Y + d.Size * .02, s * (60 + rnd.NextDouble() * 110) * fk, -(60 + rnd.NextDouble() * 120) * fk, 1.3);
+                }
+            });
+            Add(m);
+            Tag(name, color, m, 0, 0, 0, 0);
+            for (int i = 0; i < 2; i++)
+                Add(Pic("cry", 54 * k, rx - 50 * k + (i == 0 ? -170 : 120) * k, h * .55, 3.0, .4 + i * .2, (d, dt) =>
+                {
+                    d.Y = d.Y0 + d.Age * 40 * fk; d.X = d.X0 + Math.Sin(d.Age * 2 + d.Phase) * 10 * fk; d.Sx = d.Sy = Pop(d.Age / .3); d.Rot = Math.Sin(d.Age * 8) * 6;
+                    d.El.Opacity = Fade(d, .1, .7);
+                }));
+        }
+
+        /// <summary>Scared: the edges of the picture go dark, faces tremble as they creep closer, then flee.</summary>
+        void Scared(double w, double h, double k, double rx, string name, string color)
+        {
+            RadialGradientBrush g = new RadialGradientBrush { RadiusX = .72, RadiusY = .72 };
+            g.GradientStops.Add(new GradientStop(Color.FromArgb(0, 0, 0, 0), .35));
+            g.GradientStops.Add(new GradientStop(Color.FromArgb(240, 0, 0, 0), 1));
+            Add(new Bit { El = new Rectangle { Width = w, Height = h, Fill = g, IsHitTestVisible = false }, X = w / 2, Y = h / 2, Size = w, Life = 2.8, Step = (d, dt) => d.El.Opacity = Math.Min(Math.Min(1, d.Age / .35), (d.Life - d.Age) / .8) * .85 });
+            Bit lead = null;
+            for (int i = 0; i < 3; i++)
+            {
+                Bit b = Pic("scared", (64 + i * 22) * k, rx - (i * 120 + rnd.NextDouble() * 30) * k, h * (.35 + .18 * i), 2.6, .15 + i * .15, (d, dt) =>
+                {
+                    double t = d.Age, j = 9 * fk * (t < 1.8 ? 1 : .3);
+                    double s = t < .3 ? .6 * Pop(t / .3) : .6 + .45 * Math.Min(1, (t - .3) / 1.5);
+                    if (t > 1.8) { s *= 1 - (t - 1.8) / .8 * .6; d.Y0 += 500 * fk * dt * (t - 1.8); }
+                    d.X = d.X0 + (rnd.NextDouble() - .5) * j; d.Y = d.Y0 + (rnd.NextDouble() - .5) * j;
+                    d.Sx = d.Sy = s;
+                    d.El.Opacity = Fade(d, .1, .5);
+                });
+                Add(b);
+                if (i == 1) lead = b;
+            }
+            Tag(name, color, lead, 0, 0, 0, 0);
+        }
+
+        /// <summary>Dead: skulls tossed up from the bottom, flipping like coins, falling back out of sight.</summary>
+        void Dead(double h, double k, double rx, string name, string color)
+        {
+            for (int i = 0; i < 6; i++)
+            {
+                double size = (46 + rnd.NextDouble() * 24) * k;
+                Bit b = Pic("dead", size, rx + 40 * k - rnd.NextDouble() * 240 * k, h + size, 2.6, i * .12, (d, dt) =>
+                {
+                    d.Vy += 1500 * fk * dt; d.Y += d.Vy * dt; d.X += d.Vx * dt;
+                    d.Sx = Math.Cos(d.Age * d.Vr); d.Rot = Math.Sin(d.Age * 3 + d.Phase) * 20;
+                    d.El.Opacity = Math.Min(Math.Min(1, d.Age / .05), (d.Life - d.Age) / .4);
+                });
+                b.Vy = -(1050 + rnd.NextDouble() * 350) * k; b.Vx = (rnd.NextDouble() - .5) * 220 * k; b.Vr = 9 + rnd.NextDouble() * 6;
+                Add(b);
+                if (i == 0) Tag(name, color, null, rx - 60 * k, h * .5, 2.2, .3);
+            }
+        }
+
+        /// <summary>Mind blown: a face swells up, shaking harder and harder, then bursts in a ring of colour and smoke.</summary>
+        void Mind(double h, double k, double rx, string name, string color)
+        {
+            double cx = rx - 60 * k, cy = h * .45, size = 130 * k;
+            Add(Pic("mind", size, cx, cy, 1.15, 0, (d, dt) =>
+            {
+                double t = d.Age, s = t < .25 ? Pop(t / .25) : 1 + (t - .25) * .35, shake = t > .25 ? (t - .25) * 16 * fk : 0;
+                d.X = d.X0 + (rnd.NextDouble() - .5) * shake; d.Y = d.Y0 + (rnd.NextDouble() - .5) * shake;
+                d.El.Opacity = Math.Min(1, t / .08);
+                if (t > 1.0) { s *= 1 + (t - 1.0) * 5; d.El.Opacity = Math.Max(0, (d.Life - t) / .15); }
+                d.Sx = d.Sy = s;
+                if (t >= .97 && d.Mark == 0) { d.Mark = 1; Boom(d.X0, d.Y0 - d.Size * .15); }
+            }));
+            Tag(name, color, null, cx, cy + size * .75, 2.3, 0);
+        }
+
+        void Boom(double x, double y)
+        {
+            double k = fk;
+            Add(RingBit(Gold, 80 * k, 6 * k, x, y, .6, 0, (d, dt) => { double u = d.Age / d.Life; d.Sx = d.Sy = .5 + 3.2 * u; d.El.Opacity = 1 - u; }));
+            for (int i = 0; i < 8; i++)
+            {
+                double a = rnd.NextDouble() * Math.PI * 2, v = (60 + rnd.NextDouble() * 90) * k, s = (40 + rnd.NextDouble() * 30) * k;
+                Bit p = Dot(Color.FromArgb(150, 0x6a, 0x70, 0x80), s, s, x, y, 1.2, 0, (d, dt) => { d.X += d.Vx * dt; d.Y += d.Vy * dt - 20 * fk * dt; d.Sx = d.Sy = 1 + d.Age * 1.2; d.El.Opacity = (1 - d.Age / d.Life) * .7; });
+                p.Vx = Math.Cos(a) * v; p.Vy = Math.Sin(a) * v;
+                Add(p);
+            }
+            for (int i = 0; i < 64; i++)
+            {
+                double a = rnd.NextDouble() * Math.PI * 2, v = (300 + rnd.NextDouble() * 650) * k, s = (5 + rnd.NextDouble() * 7) * k;
+                Color c = rnd.Next(2) == 0 ? Flame[rnd.Next(Flame.Length)] : Paper[rnd.Next(Paper.Length)];
+                Bit p = Dot(c, s, s, x, y, 1.1 + rnd.NextDouble() * .7, 0, (d, dt) =>
+                {
+                    d.Vx *= Math.Pow(.12, dt); d.Vy *= Math.Pow(.12, dt); d.Vy += 380 * fk * dt;
+                    d.X += d.Vx * dt; d.Y += d.Vy * dt; d.El.Opacity = Math.Min(1, (d.Life - d.Age) / .5);
+                });
+                p.Vx = Math.Cos(a) * v; p.Vy = Math.Sin(a) * v;
+                Add(p);
+            }
         }
 
         void Add(Bit b)
         {
             b.T = new TranslateTransform(b.X, b.Y);
             b.R = new RotateTransform(b.Rot);
-            b.S = new ScaleTransform(1, 1);
+            b.S = new ScaleTransform(b.Sx, b.Sy);
             TransformGroup g = new TransformGroup();
             g.Children.Add(b.S);
             g.Children.Add(b.R);
             g.Children.Add(b.T);
             b.El.RenderTransform = g;
             b.El.RenderTransformOrigin = new Point(.5, .5);
-            if (b.Age < 0) b.El.Opacity = 0;
+            b.El.Opacity = 0;
             fxLayer.Children.Add(b.El);
             bits.Add(b);
             if (!rendering) { rendering = true; lastFrame = TimeSpan.Zero; CompositionTarget.Rendering += OnFrame; }
@@ -688,40 +1116,36 @@ namespace RdPlayer
             if (now == lastFrame) return;
             double dt = lastFrame == TimeSpan.Zero ? 1 / 60.0 : Math.Min(.05, (now - lastFrame).TotalSeconds);
             lastFrame = now;
-            double h = root.ActualHeight, k = Math.Max(.6, h / 800);
+            double h = root.ActualHeight, k = fk = Math.Max(.6, h / 800);
             for (int i = bits.Count - 1; i >= 0; i--)
             {
+                if (i >= bits.Count) continue;
                 Bit b = bits[i];
                 b.Age += dt;
                 if (b.Age < 0) continue;
                 if (b.Age >= b.Life || closed) { fxLayer.Children.Remove(b.El); bits.RemoveAt(i); continue; }
-                double left = b.Life - b.Age;
-                if (b.Kind == 0)
+                if (b.Step != null) b.Step(b, dt);
+                else
                 {
                     // paper: thrown up, slowed by the air, then fluttering down
+                    double left = b.Life - b.Age;
                     b.Vy += 1500 * k * dt;
                     b.Vx *= Math.Pow(.35, dt);
                     b.Vy = Math.Min(b.Vy, (170 + 40 * Math.Sin(b.Phase)) * k);
                     b.X += (b.Vx + Math.Sin(b.Age * 5 + b.Phase) * 40 * k) * dt;
                     b.Y += b.Vy * dt;
                     b.Rot += b.Vr * dt;
-                    b.S.ScaleY = Math.Cos(b.Age * 9 + b.Phase);   // the flip of a piece of paper
+                    b.Sy = Math.Cos(b.Age * 9 + b.Phase);   // the flip of a piece of paper
                     b.El.Opacity = Math.Min(1, left / .6);
                 }
-                else
-                {
-                    // emoji: pop in, drift up with a sway, fade out
-                    b.Y += b.Vy * dt;
-                    b.Vy *= Math.Pow(.72, dt);
-                    b.X = b.X0 + Math.Sin(b.Age * 2.6 + b.Phase) * 22 * k;
-                    double pop = b.Age < .28 ? .4 + .75 * Math.Sin(b.Age / .28 * Math.PI / 2) * 1.08 : 1 + .06 * Math.Sin(b.Age * 7);
-                    b.S.ScaleX = b.S.ScaleY = Math.Min(1.2, pop);
-                    b.Rot = b.Vr > 0 ? Math.Sin(b.Age * 16) * 13 : b.Vr < 0 ? Math.Sin(b.Age * 5) * 10 - 8 : Math.Sin(b.Age * 4 + b.Phase) * 8;
-                    b.El.Opacity = Math.Min(1, Math.Min(b.Age / .12, left / .7));
-                }
-                b.T.X = b.X - b.El.ActualWidth / 2;
-                b.T.Y = b.Y - b.El.ActualHeight / 2;
+                double ew = b.El.ActualWidth, eh = b.El.ActualHeight;
+                if (!(ew > 0)) ew = double.IsNaN(b.El.Width) ? b.Size : b.El.Width;
+                if (!(eh > 0)) eh = double.IsNaN(b.El.Height) ? b.Size : b.El.Height;
+                b.T.X = b.X - ew / 2;
+                b.T.Y = b.Y - eh / 2;
                 b.R.Angle = b.Rot;
+                b.S.ScaleX = b.Sx;
+                b.S.ScaleY = b.Sy;
             }
             if (bits.Count == 0) { rendering = false; CompositionTarget.Rendering -= OnFrame; }
         }

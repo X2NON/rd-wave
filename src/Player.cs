@@ -1762,6 +1762,7 @@ namespace RdPlayer
             shown = show;
             int ms = show ? 260 : 600;
             if (reactRail != null) Anim(reactRail, UIElement.OpacityProperty, show ? 1 : 0, ms, show ? Out : InOut);
+            if (moreGrid != null) { Anim(moreGrid, UIElement.OpacityProperty, show ? 1 : 0, ms, show ? Out : InOut); if (!show) ShowMore(false); }
             foreach (UIElement el in new UIElement[] { topBar, bottomBar, scrimTop, scrimBottom }) Anim(el, UIElement.OpacityProperty, show ? 1 : 0, ms, show ? Out : InOut);
             Anim(topT, TranslateTransform.YProperty, show ? 0 : -12, ms, show ? Out : InOut);
             Anim(bottomT, TranslateTransform.YProperty, show ? 0 : 14, ms, show ? Out : InOut);

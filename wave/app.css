@@ -677,11 +677,31 @@ body.side::after { display: none; }
 .side-note { color: var(--faint, rgba(244, 248, 255, .4)); font-size: 12.5px; text-align: center; padding: 2px 0; }
 .side-empty { color: var(--faint, rgba(244, 248, 255, .45)); font-size: 13.5px; line-height: 1.5; padding: 18px 6px; text-align: center; }
 @keyframes side-in { from { opacity: 0; transform: translateY(6px); } }
-.side-reacts { display: flex; gap: 8px; padding: 8px 12px 0; }
+.side-reacts { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; padding: 8px 12px 0; }
 .side-react {
-  flex: 1; height: 44px; border: 1px solid rgba(255, 255, 255, .1); border-radius: 12px; background: rgba(255, 255, 255, .05);
-  font-size: 24px; cursor: pointer; transition: transform .15s, background .15s;
+  height: 38px; border: 1px solid rgba(255, 255, 255, .1); border-radius: 11px; background: rgba(255, 255, 255, .05);
+  font-size: 20px; cursor: pointer; transition: transform .15s, background .15s; padding: 0;
 }
+/* each reaction moves its own way: on hover, and once when it lands in the chat */
+.rg { display: inline-block; }
+.side-react:hover .rg, .side-big.rg { animation: var(--ra) .9s ease-in-out; }
+.side-react:hover .rg { animation-iteration-count: infinite; }
+.side-big.rg { animation-iteration-count: 2; }
+.r-party { --ra: r-party; } .r-up { --ra: r-up; } .r-down { --ra: r-down; } .r-lol { --ra: r-lol; }
+.r-love { --ra: r-love; } .r-wow { --ra: r-wow; } .r-fire { --ra: r-fire; } .r-clap { --ra: r-clap; }
+.r-cry { --ra: r-cry; } .r-scared { --ra: r-scared; } .r-dead { --ra: r-dead; } .r-mind { --ra: r-mind; }
+@keyframes r-party { 0%, 100% { transform: none; } 25% { transform: rotate(-18deg) scale(1.15); } 60% { transform: rotate(14deg) scale(1.2); } }
+@keyframes r-up { 0%, 100% { transform: none; } 35% { transform: translateY(-6px) rotate(-12deg); } 60% { transform: translateY(1px) scale(1.05, .92); } }
+@keyframes r-down { 0%, 100% { transform: none; } 40% { transform: translateY(5px) scale(1.08, .88); } 55% { transform: translateY(3px) rotate(-8deg); } 70% { transform: translateY(4px) rotate(8deg); } }
+@keyframes r-lol { 0%, 100% { transform: none; } 15%, 45%, 75% { transform: rotate(-16deg) translateY(-2px); } 30%, 60%, 90% { transform: rotate(16deg); } }
+@keyframes r-love { 0%, 45%, 100% { transform: none; } 12% { transform: scale(1.3); } 26% { transform: scale(1.05); } 34% { transform: scale(1.2); } }
+@keyframes r-wow { 0%, 100% { transform: none; } 30% { transform: scale(1.35); } 50% { transform: scale(1.2, 1.4); } 70% { transform: scale(1.25); } }
+@keyframes r-fire { 0%, 100% { transform: none; transform-origin: 50% 90%; } 20% { transform: scale(.95, 1.15) skewX(5deg); } 45% { transform: scale(1.05, .95) skewX(-6deg); } 70% { transform: scale(.97, 1.18) skewX(3deg); } }
+@keyframes r-clap { 0%, 100% { transform: none; } 12%, 37%, 62% { transform: scale(.78, 1.08); } 25%, 50%, 75% { transform: scale(1.08); } }
+@keyframes r-cry { 0%, 100% { transform: none; } 20%, 60% { transform: translate(-2px, 1px) rotate(-5deg); } 40%, 80% { transform: translate(2px, 2px) rotate(5deg); } }
+@keyframes r-scared { 0%, 100% { transform: none; } 10%, 30%, 50%, 70%, 90% { transform: translate(-2px, -1px) scale(1.1); } 20%, 40%, 60%, 80% { transform: translate(2px, 1px) scale(1.12); } }
+@keyframes r-dead { 0% { transform: none; } 50% { transform: rotateY(180deg) translateY(-4px); } 100% { transform: rotateY(360deg); } }
+@keyframes r-mind { 0%, 100% { transform: none; } 50% { transform: scale(1.25); } 58%, 74% { transform: scale(1.3) rotate(-8deg); } 66%, 82% { transform: scale(1.3) rotate(8deg); } 90% { transform: scale(1.45); opacity: .6; } }
 .side-react:hover { background: rgba(var(--glow), .16); transform: translateY(-2px) scale(1.06); }
 .side-react:active { transform: scale(.92); }
 .side-say { display: flex; gap: 8px; padding: 10px 12px 6px; }

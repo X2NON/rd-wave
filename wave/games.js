@@ -8,8 +8,11 @@ function personColor(id) {
   for (const ch of String(id || '')) x = (x * 31 + ch.charCodeAt(0)) >>> 0;
   return PERSON_COLORS[x % PERSON_COLORS.length];
 }
-const REACTIONS = [['party', '\u{1F389}', 'Confetti'], ['up', '\u{1F44D}', 'Thumbs up'], ['down', '\u{1F44E}', 'Thumbs down'], ['lol', '\u{1F602}', 'Crying laughing']];
-const REACT_GLYPH = { party: '\u{1F389}', up: '\u{1F44D}', down: '\u{1F44E}', lol: '\u{1F602}' };
+// each plays its own animation over the video (PlayerSocial.cs on PC, Social.java on Android)
+const REACTIONS = [['party', '\u{1F389}', 'Confetti'], ['up', '\u{1F44D}', 'Thumbs up'], ['down', '\u{1F44E}', 'Thumbs down'], ['lol', '\u{1F602}', 'Crying laughing'],
+  ['love', '\u2764\uFE0F', 'Love it'], ['wow', '\u{1F62E}', 'Wow'], ['fire', '\u{1F525}', 'Fire'], ['clap', '\u{1F44F}', 'Applause'],
+  ['cry', '\u{1F62D}', 'Sobbing'], ['scared', '\u{1F631}', 'Scared'], ['dead', '\u{1F480}', 'I\u2019m dead'], ['mind', '\u{1F92F}', 'Mind blown']];
+const REACT_GLYPH = Object.fromEntries(REACTIONS.map(([k, g]) => [k, g]));
 
 // ================================================================== the panel
 
@@ -22,7 +25,7 @@ const Side = {
     this.logEl = h('div.side-log');
     this.input = h('input.side-input', { type: 'text', maxlength: '120', placeholder: 'Say something to the room…', autocomplete: 'off' });
     const form = h('form.side-say', { onsubmit: e => { e.preventDefault(); this.say(); } }, this.input, h('button.side-send', { type: 'submit' }, 'Send'));
-    const reacts = h('div.side-reacts', null, REACTIONS.map(([k, g, t]) => h('button.side-react', { type: 'button', title: t, onclick: () => this.react(k) }, g)));
+    const reacts = h('div.side-reacts', null, REACTIONS.map(([k, g, t]) => h('button.side-react.r-' + k, { type: 'button', title: t, onclick: () => this.react(k) }, h('span.rg', null, g))));
     const fly = h('input', { type: 'checkbox', onchange: e => { this.flying = e.target.checked; Store.set('wave.danmaku', this.flying); if (Host.kind !== 'web') Host.pc('room/social', { kind: 'danmaku', on: this.flying ? 1 : 0 }).catch(() => null); } });
     fly.checked = this.flying;
     this.chatEl = h('div.side-chat', null, this.logEl, reacts, form, h('label.side-opt', null, fly, h('span', null, 'Show comments flying over the video')));
@@ -120,7 +123,7 @@ const Side = {
     for (const e of this.log) {
       if (e.note) { L.append(h('div.side-note', null, e.note)); continue; }
       L.append(h('div.side-line' + (e.mine ? '.mine' : ''), null,
-        h('b', { style: { color: e.color } }, e.who), ' ', e.react ? h('span.side-big', null, REACT_GLYPH[e.react]) : e.text));
+        h('b', { style: { color: e.color } }, e.who), ' ', e.react ? h('span.side-big.rg.r-' + e.react, null, REACT_GLYPH[e.react]) : e.text));
     }
     if (atEnd || this.log.length && this.log[this.log.length - 1].mine) L.scrollTop = L.scrollHeight;
   },
@@ -1794,7 +1797,7 @@ const GAME_KINDS = {
 (function sendEmojiArt() {
   if (Host.kind === 'android' && !Side.flying) Host.pc('room/social', { kind: 'danmaku', on: 0 }).catch(() => null);
   if (Host.kind !== 'pc') return;
-  const list = { party: '\u{1F389}', up: '\u{1F44D}', down: '\u{1F44E}', lol: '\u{1F602}', chat: '\u{1F4AC}', games: '\u{1F3AE}' };
+  const list = Object.assign({}, REACT_GLYPH, { chat: '\u{1F4AC}', games: '\u{1F3AE}' });
   const c = document.createElement('canvas');
   c.width = c.height = 128;
   const x = c.getContext('2d');
