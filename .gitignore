@@ -1,0 +1,13 @@
+# build output
+dist/
+android/build/
+setup/obj/
+# third-party binaries, fetched separately (see README)
+android/vendor/
+# never commit signing keys or local settings
+*.keystore
+*.jks
+.claude/
+node_modules/
+# the owner's own menu sounds and music: kept on the device, never published
+wave/sound/

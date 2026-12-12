@@ -1,0 +1,74 @@
+# RD Wave
+
+A film and series app for Windows and Android that plays what you find through your own
+[Real-Debrid](https://real-debrid.com) account. Browse the Cinemeta catalogue, pick a film or episode, and
+RD Wave asks your Stremio add-ons (such as Torrentio, which you add yourself) for sources, sends the one you
+pick to Real-Debrid, and plays it in its own player. RD Wave ships no sources of its own.
+
+## Download
+
+Get the newest version from [Releases](https://github.com/X2NON/rd-wave/releases/latest):
+
+- **Windows**: `RDWave-Setup.exe`. Installs for your Windows account (no admin) with everything it needs.
+- **Android**: `RDWave.apk`. Android asks you to allow installing apps from your browser or file manager the first time.
+
+After that, RD Wave updates itself: **Settings → About → Update** downloads the new version from this
+repository's releases, checks it against the SHA-256 the release lists, and installs it. It also tells you
+once when a new version is out.
+
+## What it does
+
+- **Player** (libVLC): subtitles and audio remembered by language, online subtitles from OpenSubtitles,
+  subtitle delay (G / H), subtitle style (colour, size, outline, shadow, box), crop and aspect ratio
+  remembered per film or show, Skip Intro, Next episode, and pitch-correct speed.
+- **Downloads** on the PC go over many connections (aria2) and play while they arrive. Streams play straight
+  from Real-Debrid.
+- **Stremio**: sign in to see your library and Continue Watching, with progress saved back.
+- **Watch together**: rooms with chat, drawing on the picture, games, and a pop quiz.
+- **Pop quiz**: the host's own Gemini key (free) or Claude API key writes questions about the part of the
+  film everyone has watched, from its subtitles and a few pictures. Keys stay on the device and go only to
+  Google or Anthropic.
+
+## Building
+
+Windows, with the C# compiler that ships with .NET Framework 4.8:
+
+```powershell
+.\build.ps1          # dist\RDWave.exe
+.\build-setup.ps1    # dist\RDWave-Setup.exe: the app, WebView2, aria2 and the 32-bit VLC from this PC
+```
+
+The PC player needs 32-bit VLC 3.0 in `C:\Program Files (x86)\VideoLAN\VLC` and aria2 (`winget install aria2.aria2`).
+
+Android (no Gradle: aapt2, javac, d8, apksigner from the Android SDK):
+
+```powershell
+.\build-android.ps1 -VersionCode 30 -VersionName 1.24
+```
+
+It needs libVLC for Android 3.7.8 (`org.videolan.android:libvlc-all:3.7.8` from Maven Central) unpacked under
+`android\vendor\libvlc-3.7.8` (the `.aar` itself, and its `jni` folder under `x\`). The APK is signed with a key
+kept outside the project (`%USERPROFILE%\.android\rdwave.keystore`, made on the first build). Updates only install
+over an APK signed with the same key, so keep a copy of it.
+
+`wave\vendor\anthropic-sdk.js` is the official Claude API SDK for JavaScript (`@anthropic-ai/sdk`, Apache-2.0,
+see `anthropic-sdk.LICENSE`), bundled with esbuild so the page needs no build step.
+
+## Releasing
+
+A release's notes carry a hidden line the apps read to update themselves:
+
+```
+<!-- wave-update {"pc":{"version":"3.15","asset":"RDWave-Setup.exe","sha256":"…","size":…},"android":{"version":"1.24","code":30,"asset":"RDWave.apk","sha256":"…","size":…}} -->
+```
+
+Attach `RDWave-Setup.exe` and `RDWave.apk` to the release under exactly those names.
+
+The menu sounds and music (`wave\sound`) are not part of this repository. A build made with them saves them on the
+device, and later versions keep playing them; release builds are made without them (`build.ps1 -NoSounds`,
+`build-android.ps1 -NoSounds`) and run silently on a fresh install.
+
+## Testing
+
+`test\mock-rd.js` is a stand-in Real-Debrid API (Node). Test builds (`build-android.ps1 -Test`, or the PC app
+with `RDPLAYER_DATA_DIR` set) talk to stand-in servers on 127.0.0.1 instead of the real services.

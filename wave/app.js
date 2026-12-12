@@ -1,0 +1,3377 @@
+'use strict';
+/* RD Wave: browse films and series, pick a source, send it to Real-Debrid, play it.
+   It is the whole app on Windows (its own window, served from 127.0.0.1) and on Android. */
+
+const CFG = Object.assign({
+  rdBase: 'https://api.real-debrid.com',
+  cinemeta: 'https://v3-cinemeta.strem.io',
+  stremioApi: 'https://api.strem.io/api/',
+  stremioLink: 'https://link.stremio.com/api/v2/',
+  subtitles: 'https://opensubtitles-v3.strem.io',
+  version: '1.0'
+}, window.WAVE_CONFIG || {});
+const RD_CLIENT_ID = 'X245A4XAIBGVM';   // Real-Debrid's client id for open-source apps
+
+// ------------------------------------------------------------------ small helpers
+
+const $ = (s, r) => (r || document).querySelector(s);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const enc = encodeURIComponent;
+
+/** h('button.btn.f', {onclick}, 'text', child) — tiny DOM builder. */
+function h(spec, props, ...kids) {
+  const m = spec.match(/^([a-z0-9]+)?((?:\.[\w-]+)*)$/i);
+  const el = document.createElement((m && m[1]) || 'div');
+  if (m && m[2]) el.className = m[2].slice(1).replace(/\./g, ' ');
+  if (props) for (const k in props) {
+    const v = props[k];
+    if (v == null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'html') el.innerHTML = v;
+    else if (k === 'style' && typeof v === 'object') { for (const p in v) { if (p.startsWith('--')) el.style.setProperty(p, v[p]); else el.style[p] = v[p]; } }
+    else if (k in el && k !== 'list' && typeof v !== 'string') el[k] = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const k of kids.flat()) if (k != null && k !== false) el.append(k.nodeType ? k : String(k));
+  return el;
+}
+
+function fmtBytes(b) {
+  if (!b || b <= 0) return '';
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+  return (b >= 100 || i < 2 ? Math.round(b) : b.toFixed(1)) + ' ' + u[i];
+}
+const fmtSpeed = b => (b > 0 ? fmtBytes(b) + '/s' : '');
+function fmtDate(s) {
+  const d = new Date(s);
+  return isNaN(d) ? '' : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+}
+const isVideo = p => /\.(mkv|mp4|avi|m4v|mov|ts|m2ts|wmv|webm|mpg|mpeg|flv|vob|iso)$/i.test(p || '');
+const baseName = p => String(p || '').split(/[\\/]/).pop();
+// Artwork servers some networks block (mainland China blocks metahub and TMDB's images): the PC or
+// phone app fetches these, falls back to IMDb's copy of a poster, and keeps them.
+const ART = /^https:\/\/(images\.metahub\.space|episodes\.metahub\.space|image\.tmdb\.org)\//;
+const art = u => (u && ART.test(u) && (window.AndroidHost || /^(127\.0\.0\.1|localhost)$/.test(location.hostname)) ? '/img?u=' + enc(u) : u);
+
+// ------------------------------------------------------------------ host (PC app, Android app, or a plain browser)
+
+const Host = (() => {
+  const hp = new URLSearchParams(location.hash.slice(1));
+  let key = hp.get('k') || '';
+  try {
+    if (key) sessionStorage.setItem('wave.k', key);
+    else key = sessionStorage.getItem('wave.k') || '';
+  } catch (e) { /* storage may be blocked */ }
+  if (hp.get('k')) history.replaceState(null, '', location.pathname);
+
+  const A = window.AndroidHost || null;
+  const kind = A ? 'android' : (/^(127\.0\.0\.1|localhost)$/.test(location.hostname) && location.port ? 'pc' : 'web');
+
+  /** Every outside request goes through the host, which isn't bound by the browser's CORS rules. */
+  function http(url, opt) {
+    opt = opt || {};
+    const method = opt.method || 'GET';
+    if (kind === 'web') return fetch(url, { method, headers: opt.headers, body: opt.body });
+    // Percent-encoding only (no '+' for spaces), so every host decodes it the same way.
+    const q = [['u', url], ['m', method]];
+    if (opt.body != null) q.push(['b', opt.body]);
+    if (opt.headers) q.push(['h', JSON.stringify(opt.headers)]);
+    if (key) q.push(['k', key]);
+    return fetch('/x?' + q.map(p => p[0] + '=' + enc(p[1])).join('&'));
+  }
+
+  async function json(url, opt) {
+    const r = await http(url, opt);
+    if (!r.ok) throw new Error('The server answered ' + r.status);
+    return r.json();
+  }
+
+  /** Asks the PC app to do something; its errors come back as exceptions with its own wording. */
+  function pc(path, params) {
+    const q = new URLSearchParams();
+    for (const k in params || {}) if (params[k] != null) q.set(k, params[k]);
+    q.set('k', key);
+    return fetch('/pc/' + path + '?' + q.toString()).then(r => r.json().catch(() => ({ ok: false, error: 'RD Wave didn\'t answer (' + r.status + ').' })).then(j => {
+      if (j && j.ok === false) { const e = new Error(j.error || 'Something went wrong.'); e.status = r.status; throw e; }
+      return j;
+    }));
+  }
+
+  // Messages from the app around the page: toasts, downloads changing, the player opening and closing.
+  const wv = window.chrome && window.chrome.webview;
+  const listeners = {};
+  function emit(m) { (listeners[m.type] || []).forEach(f => { try { f(m); } catch (e) { console.error(e); } }); }
+  if (wv) wv.addEventListener('message', ev => emit(ev.data || {}));
+  window.onDownloads = () => emit({ type: 'downloads' });   // the Android app calls this
+
+  return {
+    kind, key, http, json, pc,
+    on(type, f) { (listeners[type] = listeners[type] || []).push(f); },
+    post(m) { if (wv) wv.postMessage(m); },
+    emit,
+    android: A,
+    openUrl(u) { if (A) A.openUrl(u); else window.open(u, '_blank', 'noopener'); },
+    copy(t) {
+      if (A) { A.copy(t); return Promise.resolve(); }
+      return navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject(new Error('no clipboard'));
+    }
+  };
+})();
+
+const Store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* full or blocked */ } Store.changed(); },
+  del(k) { try { localStorage.removeItem(k); } catch (e) { /* ignore */ } Store.changed(); },
+  /* The page's own storage belongs to its address, and on the PC that address has a port in it, which can
+     change from one run to the next. So the PC app keeps a copy of everything saved here (page.json) and puts
+     it back before the page loads when it is newer than what this address has: settings survive any restart. */
+  timer: 0,
+  changed() { if (Host.kind === 'pc') { clearTimeout(Store.timer); Store.timer = setTimeout(Store.mirror, 300); } },
+  mirror() {
+    clearTimeout(Store.timer);
+    if (Host.kind !== 'pc') return;
+    try {
+      localStorage.setItem('wave.savedAt', JSON.stringify(Date.now()));
+      const all = {};
+      for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); all[k] = localStorage.getItem(k); }
+      Host.post({ type: 'store', data: JSON.stringify(all) });
+    } catch (e) { /* the copy is a nicety; the page still has its own */ }
+  }
+};
+addEventListener('pagehide', () => Store.mirror());
+
+// ------------------------------------------------------------------ Real-Debrid
+
+class RDError extends Error {
+  constructor(msg, code, status) { super(msg); this.code = code; this.status = status; }
+}
+
+function rdMessage(err, code, status) {
+  const by = {
+    8: 'Your Real-Debrid sign-in has expired.',
+    9: 'Real-Debrid refused that. Check that your premium is active.',
+    21: 'Real-Debrid says too many downloads are active on your account.',
+    23: 'Your Real-Debrid traffic allowance is used up for now.',
+    24: 'Real-Debrid says this file is unavailable.',
+    25: 'Real-Debrid is unavailable right now.',
+    29: 'That torrent is too big for Real-Debrid.',
+    30: 'Real-Debrid couldn\'t read that torrent.',
+    33: 'That torrent is already on your Real-Debrid.',
+    34: 'Real-Debrid is asking to slow down. Try again in a minute.',
+    35: 'Real-Debrid won\'t download this one (it\'s flagged as infringing).',
+    36: 'Real-Debrid\'s fair-usage limit has been reached.',
+    5: 'Real-Debrid is asking to slow down. Try again in a minute.'
+  };
+  if (by[code]) return by[code];
+  if (status === 401) return 'Your Real-Debrid sign-in has expired.';
+  if (status >= 500) return 'Real-Debrid is having trouble right now (' + status + ').';
+  return 'Real-Debrid: ' + String(err || 'error ' + status).replace(/_/g, ' ') + '.';
+}
+
+const RD = {
+  auth: null,
+  user: null,
+
+  pcAuth: true,   // on the PC the app keeps the sign-in; this follows what it says
+  load() { if (Host.kind !== 'pc') this.auth = Store.get('rd.auth', null); },
+  hasAuth() { return Host.kind === 'pc' ? this.pcAuth : !!(this.auth && this.auth.access); },
+
+  async call(method, path, form, retried) {
+    const body = form ? new URLSearchParams(form).toString() : null;
+    let res;
+    if (Host.kind === 'pc') {
+      // The app holds the sign-in and adds it.
+      const q = new URLSearchParams({ m: method, p: path, k: Host.key });
+      if (body) q.set('b', body);
+      res = await fetch('/rd?' + q.toString());
+      if (res.status === 401) this.pcAuth = false;
+    } else {
+      if (!this.auth) throw new RDError('Not signed in to Real-Debrid.', 8, 401);
+      await this.fresh();
+      const headers = { Authorization: 'Bearer ' + this.auth.access };
+      if (body) headers['Content-Type'] = 'application/x-www-form-urlencoded';
+      res = await Host.http(CFG.rdBase + '/rest/1.0' + path, { method, headers, body });
+      if (res.status === 401 && !retried && this.auth.refresh && await this.refresh()) return this.call(method, path, form, true);
+    }
+    const text = await res.text();
+    let data = null;
+    if (text) { try { data = JSON.parse(text); } catch (e) { data = text; } }
+    if (!res.ok) {
+      const code = data && data.error_code;
+      throw new RDError(rdMessage(data && data.error, code, res.status), code, res.status);
+    }
+    return data;
+  },
+
+  async loadUser() {
+    this.user = await this.call('GET', '/user');
+    return this.user;
+  },
+
+  // ---- sign-in (on the PC the app does the talking and keeps the result, encrypted for this Windows account)
+  async startDevice() {
+    if (Host.kind === 'pc') return Host.pc('signin/start');
+    return Host.json(CFG.rdBase + '/oauth/v2/device/code?client_id=' + RD_CLIENT_ID + '&new_credentials=yes');
+  },
+  async pollDevice(dev) {
+    if (Host.kind === 'pc') {
+      const p = await Host.pc('signin/poll');
+      if (p.done) this.pcAuth = true;
+      return !!p.done;
+    }
+    const r = await Host.http(CFG.rdBase + '/oauth/v2/device/credentials?client_id=' + RD_CLIENT_ID + '&code=' + enc(dev.device_code));
+    if (!r.ok) return false;
+    const c = await r.json();
+    if (!c || !c.client_id || !c.client_secret) return false;
+    const t = await this.token(c.client_id, c.client_secret, dev.device_code);
+    this.save({ mode: 'oauth', clientId: c.client_id, clientSecret: c.client_secret, access: t.access_token, refresh: t.refresh_token, expires: Date.now() + (t.expires_in || 3600) * 1000 });
+    return true;
+  },
+  async token(id, secret, code) {
+    const body = new URLSearchParams({ client_id: id, client_secret: secret, code, grant_type: 'http://oauth.net/grant_type/device/1.0' }).toString();
+    const r = await Host.http(CFG.rdBase + '/oauth/v2/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body });
+    if (!r.ok) throw new RDError('Real-Debrid didn\'t accept the sign-in.', 0, r.status);
+    return r.json();
+  },
+  async fresh() {
+    if (this.auth && this.auth.mode === 'oauth' && Date.now() > (this.auth.expires || 0) - 5 * 60e3) await this.refresh();
+  },
+  async refresh() {
+    const a = this.auth;
+    if (!a || a.mode !== 'oauth' || !a.refresh) return false;
+    try {
+      const t = await this.token(a.clientId, a.clientSecret, a.refresh);
+      this.save(Object.assign({}, a, { access: t.access_token, refresh: t.refresh_token || a.refresh, expires: Date.now() + (t.expires_in || 3600) * 1000 }));
+      return true;
+    } catch (e) {
+      return false;
+    }
+  },
+  async useToken(tok) {
+    if (Host.kind === 'pc') {
+      await Host.pc('signin/token', { t: tok.trim() });
+      this.pcAuth = true;
+      await this.loadUser().catch(() => null);
+      return;
+    }
+    const old = this.auth;
+    this.auth = { mode: 'token', access: tok.trim() };
+    try {
+      await this.loadUser();
+      this.save(this.auth);
+    } catch (e) {
+      this.auth = old;
+      throw e;
+    }
+  },
+  save(a) { this.auth = a; Store.set('rd.auth', a); },
+  async signOut() {
+    if (Host.kind === 'pc') { await Host.pc('signout'); this.pcAuth = false; }
+    this.auth = null; this.user = null; Store.del('rd.auth');
+  }
+};
+
+// ------------------------------------------------------------------ catalogs (Cinemeta) and stream sources (Stremio addons)
+
+function normalizeAddonUrl(raw) {
+  let u = String(raw || '').trim();
+  if (!u) return '';
+  u = u.replace(/^stremio:\/\//i, 'https://');
+  if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
+  u = u.replace(/\/+$/, '');
+  if (!/\/manifest\.json$/i.test(u)) u += '/manifest.json';
+  return u;
+}
+
+function addonServes(m, resource, type, id) {
+  const res = (m.resources || []).find(r => (typeof r === 'string' ? r : r && r.name) === resource);
+  if (!res) return false;
+  const types = (typeof res === 'object' && res.types) || m.types || [];
+  const prefixes = (typeof res === 'object' && res.idPrefixes) || m.idPrefixes;
+  if (types.length && type && types.indexOf(type) < 0) return false;
+  if (prefixes && prefixes.length && id && !prefixes.some(p => id.startsWith(p))) return false;
+  return true;
+}
+
+const Addons = {
+  list: [],
+  cache: new Map(),
+
+  load() { this.list = Store.get('wave.addons', []); },
+  save() { Store.set('wave.addons', this.list); },
+
+  async install(raw) {
+    const url = normalizeAddonUrl(raw);
+    if (!url) throw new Error('Paste the addon\'s link first.');
+    let m;
+    try { m = await Host.json(url); } catch (e) { throw new Error('Couldn\'t load that addon (' + e.message + ').'); }
+    if (!m || !m.id || !m.resources) throw new Error('That link isn\'t a Stremio addon manifest.');
+    if (!addonServes(m, 'stream')) throw new Error('"' + (m.name || m.id) + '" doesn\'t provide streams, so it can\'t be used as a source.');
+    const entry = {
+      url, base: url.replace(/\/manifest\.json$/i, ''),
+      manifest: { id: m.id, name: m.name, version: m.version, description: m.description, logo: m.logo, resources: m.resources, types: m.types, idPrefixes: m.idPrefixes }
+    };
+    this.list = this.list.filter(a => a.url !== url);
+    this.list.push(entry);
+    this.save();
+    return entry;
+  },
+  remove(url) { this.list = this.list.filter(a => a.url !== url); this.save(); },
+
+  async cached(url, ttl) {
+    const hit = this.cache.get(url);
+    if (hit && Date.now() - hit.t < (ttl || 600e3)) return hit.v;
+    const v = await Host.json(url);
+    this.cache.set(url, { t: Date.now(), v });
+    return v;
+  },
+
+  async catalog(type, id, extra) {
+    const parts = Object.keys(extra || {}).filter(k => extra[k] != null && extra[k] !== '').map(k => k + '=' + enc(extra[k]));
+    const url = CFG.cinemeta + '/catalog/' + type + '/' + id + (parts.length ? '/' + parts.join('&') : '') + '.json';
+    const r = await this.cached(url);
+    return (r && r.metas) || [];
+  },
+
+  async meta(type, id) {
+    const r = await this.cached(CFG.cinemeta + '/meta/' + type + '/' + id + '.json', 3600e3);
+    return r && r.meta;
+  },
+
+  sourcesFor(type, id) { return this.list.filter(a => addonServes(a.manifest, 'stream', type, id)); },
+
+  /** Asks every source at once; calls back as each answers. */
+  streams(type, id, onResult) {
+    return Promise.all(this.sourcesFor(type, id).map(a =>
+      this.cached(a.base + '/stream/' + type + '/' + enc(id) + '.json', 120e3)
+        .then(r => onResult(a, (r && r.streams) || [], null))
+        .catch(e => onResult(a, [], e))));
+  }
+};
+
+/** Dolby Vision with no HDR10 version inside (most "DV" web releases): VLC's engine, so the built-in player too,
+    shows those purple and green. "DV HDR" releases and Blu-ray ones carry HDR10 and play fine. */
+function dvOnly(text) {
+  text = String(text || '');
+  return /\bdv\b|dolby.?vision|\bdovi\b/i.test(text) && !/hdr/i.test(text) && !/remux|blu-?ray|\bbdrip\b|\bbd\b|\bbdmv\b/i.test(text);
+}
+const DV_ONLY_TIP = 'Dolby Vision only: the colours will look purple and green in the player. Pick an HDR or non-DV version.';
+
+/** Reads quality, size and so on out of a stream's free-text description. */
+function describe(s) {
+  const hint = (s.behaviorHints && s.behaviorHints.filename) || '';
+  const text = [s.name, s.title, s.description, hint].filter(Boolean).join('\n');
+  const q = /2160p|\b4k\b|\buhd\b/i.test(text) ? '4K' : /1080p/i.test(text) ? '1080p' : /720p/i.test(text) ? '720p' : /480p|\bsd\b/i.test(text) ? 'SD' : '';
+  const hdr = /\bdv\b|dolby.?vision|\bdovi\b/i.test(text) ? 'DV' : /hdr/i.test(text) ? 'HDR' : '';
+  const dvo = dvOnly(text);
+  const size = text.match(/(\d+(?:[.,]\d+)?)\s*(TB|GB|MB)\b/i);
+  const seeds = text.match(/(?:👤|seeds?:?|seeders:?)\s*(\d+)/i);
+  const lines = String(s.title || s.description || '').split('\n').map(x => x.trim()).filter(Boolean);
+  const kind = s.infoHash || (s.url && /^magnet:/i.test(s.url)) ? 'torrent' : s.url && /^https?:/i.test(s.url) ? 'url' : 'other';
+  return {
+    q, hdr, remux: /remux/i.test(text), dvOnly: dvo, dvHdr: hdr === 'DV' && !dvo && /hdr/i.test(text),
+    size: size ? size[1].replace(',', '.') + ' ' + size[2].toUpperCase() : '',
+    seeds: seeds ? seeds[1] : '',
+    file: hint || lines[0] || String(s.name || '').replace(/\n/g, ' '),
+    label: String(s.name || '').replace(/\n/g, ' · '),
+    kind,
+    // Torrentio's Real-Debrid links carry the torrent's hash in their path (…/<hash>/…), so a room knows the torrent
+    hash: (s.infoHash || (String(s.url || '').match(/btih:([a-z0-9]+)/i) || [])[1] || (String(s.url || '').match(/\/([0-9a-f]{40})(?=\/|$)/i) || [])[1] || '').toLowerCase()
+  };
+}
+
+// ------------------------------------------------------------------ sending torrents to Real-Debrid, and playing them
+
+function magnetOf(s, name) {
+  if (s.url && /^magnet:/i.test(s.url)) return s.url;
+  let m = 'magnet:?xt=urn:btih:' + s.infoHash;
+  if (name) m += '&dn=' + enc(name);
+  (s.sources || []).forEach(src => { if (/^tracker:/.test(src)) m += '&tr=' + enc(src.slice(8)); });
+  return m;
+}
+
+/** Which files of a torrent to fetch: the one the source points at, else the episode, else the film. */
+function pickFiles(info, s, ctx) {
+  const files = info.files || [];
+  const want = s && s.behaviorHints && s.behaviorHints.filename;
+  if (want) {
+    const f = files.find(x => baseName(x.path) === want);
+    if (f) return [f.id];
+  }
+  if (s && s.fileIdx != null) {
+    const f = files.find(x => x.id === s.fileIdx + 1);
+    if (f && isVideo(f.path)) return [f.id];
+  }
+  const vids = files.filter(x => isVideo(x.path));
+  if (ctx && ctx.season != null && ctx.episode != null) {
+    const re = new RegExp('s0*' + ctx.season + '[ ._-]*e0*' + ctx.episode + '(?!\\d)|\\b0*' + ctx.season + 'x0*' + ctx.episode + '(?!\\d)', 'i');
+    const f = vids.find(x => re.test(x.path));
+    if (f) return [f.id];
+  }
+  if (ctx && ctx.type === 'movie' && vids.length > 1) {
+    return [vids.slice().sort((a, b) => b.bytes - a.bytes)[0].id];
+  }
+  return (vids.length ? vids : files).map(x => x.id);
+}
+
+const DONE = ['downloaded'];
+const FAILED = ['magnet_error', 'error', 'virus', 'dead'];
+
+/** Torrents this session is watching, by info hash. */
+const Activity = {
+  byHash: new Map(),
+  listeners: new Set(),
+  timer: null,
+  rdList: null,
+  rdListAt: 0,
+
+  on(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); },
+  emit() { this.listeners.forEach(fn => { try { fn(); } catch (e) { console.error(e); } }); },
+
+  /** The account's torrents, kept for 30 s, to show which sources are already there. */
+  async known() {
+    if (this.rdList && Date.now() - this.rdListAt < 30e3) return this.rdList;
+    try {
+      this.rdList = (await RD.call('GET', '/torrents?limit=500')) || [];
+      this.rdListAt = Date.now();
+      for (const t of this.rdList) {
+        const k = (t.hash || '').toLowerCase();
+        if (k && !this.byHash.has(k)) this.byHash.set(k, { id: t.id, status: t.status, progress: t.progress, speed: t.speed, info: null });
+      }
+    } catch (e) {
+      this.rdList = this.rdList || [];
+    }
+    return this.rdList;
+  },
+
+  async add(s, ctx) {
+    const d = describe(s);
+    const key = d.hash;
+    const slot = { id: null, status: 'adding', progress: 0, speed: 0, info: null, error: null };
+    if (key) this.byHash.set(key, slot);
+    this.emit();
+    try {
+      const add = await RD.call('POST', '/torrents/addMagnet', { magnet: magnetOf(s, d.file) });
+      slot.id = add.id;
+      let info = await RD.call('GET', '/torrents/info/' + add.id);
+      for (let i = 0; i < 30 && info.status === 'magnet_conversion'; i++) {
+        slot.status = info.status;
+        this.emit();
+        await sleep(1500);
+        info = await RD.call('GET', '/torrents/info/' + add.id);
+      }
+      if (info.status === 'waiting_files_selection') {
+        await RD.call('POST', '/torrents/selectFiles/' + add.id, { files: pickFiles(info, s, ctx).join(',') });
+        info = await RD.call('GET', '/torrents/info/' + add.id);
+      }
+      Object.assign(slot, { status: info.status, progress: info.progress, speed: info.speed || 0, info });
+      this.rdListAt = 0;
+      this.watch();
+    } catch (e) {
+      slot.status = 'failed';
+      slot.error = e.message;
+      throw e;
+    } finally {
+      this.emit();
+    }
+    return slot;
+  },
+
+  watch() {
+    if (this.timer) return;
+    this.timer = setInterval(async () => {
+      const live = [...this.byHash.values()].filter(x => x.id && x.status && !DONE.includes(x.status) && !FAILED.includes(x.status) && x.status !== 'failed' && x.status !== 'adding');
+      if (!live.length) { clearInterval(this.timer); this.timer = null; return; }
+      for (const x of live) {
+        try {
+          const info = await RD.call('GET', '/torrents/info/' + x.id);
+          const was = x.status;
+          Object.assign(x, { status: info.status, progress: info.progress, speed: info.speed || 0, info });
+          if (!DONE.includes(was) && DONE.includes(info.status)) toast('Ready on Real-Debrid: ' + (info.filename || 'your download'), false, 'trophy');
+        } catch (e) { /* try again next round */ }
+      }
+      this.emit();
+    }, 3000);
+  }
+};
+
+function statusText(x) {
+  if (!x) return '';
+  if (x.status === 'adding') return 'Sending to Real-Debrid…';
+  if (x.status === 'failed') return x.error || 'Failed';
+  if (DONE.includes(x.status)) return 'Ready on Real-Debrid';
+  if (FAILED.includes(x.status)) return 'Real-Debrid couldn\'t get this torrent';
+  if (x.status === 'magnet_conversion') return 'Real-Debrid is finding the torrent…';
+  if (x.status === 'waiting_files_selection') return 'Waiting for a file choice';
+  if (x.status === 'queued') return 'Queued on Real-Debrid';
+  if (x.status === 'downloading') return 'Real-Debrid is downloading · ' + (x.progress || 0) + '%' + (x.speed ? ' · ' + fmtSpeed(x.speed) : '');
+  if (x.status === 'compressing' || x.status === 'uploading') return 'Real-Debrid is finishing up · ' + (x.progress || 0) + '%';
+  return x.status;
+}
+
+/** The selected files of a finished torrent, each with its link. */
+function torrentFiles(info) {
+  const sel = (info.files || []).filter(f => f.selected === 1);
+  const links = info.links || [];
+  const hash = (info.hash || '').toLowerCase();
+  if (sel.length !== links.length) return links.map((l, i) => ({ id: i, name: links.length === 1 ? info.filename : info.filename + ' (' + (i + 1) + ')', bytes: links.length === 1 ? info.bytes : 0, link: l, hash }));
+  return sel.map((f, i) => ({ id: f.id, name: baseName(f.path), bytes: f.bytes, link: links[i], hash }));
+}
+
+/* Intro and recap times for the players' "Skip Intro" button, from two open, crowd-sourced databases
+   (IntroDB and TheIntroDB), looked up by IMDb id, season and episode. The players also use the
+   file's own chapters when they are named Intro, Opening or Recap. */
+const Skips = {
+  /** Remembers which title a torrent is, so playing it later from the Real-Debrid list can look it up. */
+  remember(hash, ctx) {
+    if (!hash || !ctx || !/^tt\d+$/.test(ctx.imdb || '')) return;
+    const t = Store.get('wave.titles', {});
+    t[hash.toLowerCase()] = { imdb: ctx.imdb, type: ctx.type, season: ctx.season, episode: ctx.episode, at: Date.now() };
+    const keys = Object.keys(t);
+    if (keys.length > 400) keys.sort((a, b) => t[a].at - t[b].at).slice(0, keys.length - 400).forEach(k => delete t[k]);
+    Store.set('wave.titles', t);
+  },
+  forHash(hash) { return hash ? Store.get('wave.titles', {})[hash.toLowerCase()] || null : null; },
+
+  /** The episode a file is: its name (S08E01, 8x01) wins over what's known about its torrent. */
+  forFile(base, name, several) {
+    if (!base) return null;
+    const c = Object.assign({}, base);
+    if (c.type !== 'series') return c;
+    const m = /S(\d{1,2})[ ._-]?E(\d{1,3})/i.exec(name || '') || /\b(\d{1,2})x(\d{2,3})\b/i.exec(name || '');
+    if (m) { c.season = +m[1]; c.episode = +m[2]; return c; }
+    return several ? null : c;   // a season pack with names we can't read: better no button than a wrong one
+  },
+
+  /** {intro: [from, to], recap: [from, to]} in seconds, or null. Never takes more than a few seconds. */
+  async lookup(ctx) {
+    if (Settings.skipIntro === false || !ctx || !/^tt\d+$/.test(ctx.imdb || '')) return null;
+    const series = ctx.type === 'series';
+    if (series && (ctx.season == null || ctx.episode == null)) return null;
+    const key = ctx.imdb + (series ? ':' + ctx.season + ':' + ctx.episode : '');
+    const cache = Store.get('wave.skips', {});
+    if (cache[key] && Date.now() - cache[key].at < 14 * 864e5) return cache[key].v;
+    const q = 'imdb_id=' + ctx.imdb + (series ? '&season=' + ctx.season + '&episode=' + ctx.episode : '');
+    const get = url => Promise.race([Host.json(url).catch(() => null), sleep(3500).then(() => null)]);
+    const [a, b] = await Promise.all([
+      get('https://api.introdb.app/segments?' + q + (series ? '' : '&is_movie=true')),
+      get('https://api.theintrodb.org/v4/media?' + q)]);
+    const v = {};
+    const take = (name, seg) => {
+      if (v[name] || !seg) return;
+      const from = seg.start_ms != null ? seg.start_ms / 1000 : seg.start_sec != null ? seg.start_sec : 0;
+      const to = seg.end_ms != null ? seg.end_ms / 1000 : seg.end_sec;
+      if (to != null && to - from >= 5 && to - from <= 300) v[name] = [Math.round(from * 100) / 100, Math.round(to * 100) / 100];
+    };
+    if (a) { take('intro', a.intro); take('recap', a.recap); }
+    if (b) { take('intro', (b.intro || [])[0]); take('recap', (b.recap || [])[0]); }
+    const out = v.intro || v.recap ? v : null;
+    if (a || b) {   // remember answers (even "nothing known"), not failures
+      cache[key] = { at: Date.now(), v: out };
+      const keys = Object.keys(cache);
+      if (keys.length > 600) keys.sort((x, y) => cache[x].at - cache[y].at).slice(0, keys.length - 600).forEach(k => delete cache[k]);
+      Store.set('wave.skips', cache);
+    }
+    return out;
+  },
+  async safe(ctx) { try { return await this.lookup(ctx); } catch (e) { return null; } }
+};
+
+// ------------------------------------------------------------------ subtitles from the internet
+
+/* OpenSubtitles, through Stremio's free OpenSubtitles v3 service (no key): every film and episode RD Wave knows the
+   IMDb id of. Ranked for this very video: a subtitle made for the same release (group, source, resolution) is
+   timed to it. The player lists them under the file's own tracks and adds one by itself when your language is missing. */
+const OnlineSubs = {
+  LANGS: { eng: 'English', spa: 'Spanish', spn: 'Spanish (Latin America)', fre: 'French', fra: 'French', ger: 'German', deu: 'German',
+    ita: 'Italian', por: 'Portuguese', pob: 'Portuguese (Brazil)', rus: 'Russian', chi: 'Chinese', zho: 'Chinese', zht: 'Chinese (Traditional)',
+    ze: 'Chinese (bilingual)', jpn: 'Japanese', kor: 'Korean', ara: 'Arabic', hin: 'Hindi', tur: 'Turkish', pol: 'Polish', dut: 'Dutch', nld: 'Dutch',
+    swe: 'Swedish', nor: 'Norwegian', dan: 'Danish', fin: 'Finnish', gre: 'Greek', ell: 'Greek', heb: 'Hebrew', tha: 'Thai', vie: 'Vietnamese',
+    ind: 'Indonesian', may: 'Malay', msa: 'Malay', cze: 'Czech', ces: 'Czech', slo: 'Slovak', slk: 'Slovak', hun: 'Hungarian', rum: 'Romanian',
+    ron: 'Romanian', bul: 'Bulgarian', hrv: 'Croatian', scc: 'Serbian', srp: 'Serbian', slv: 'Slovenian', ukr: 'Ukrainian', per: 'Persian',
+    fas: 'Persian', est: 'Estonian', lav: 'Latvian', lit: 'Lithuanian', mac: 'Macedonian', mkd: 'Macedonian', alb: 'Albanian', sqi: 'Albanian',
+    bos: 'Bosnian', cat: 'Catalan', baq: 'Basque', eus: 'Basque', glg: 'Galician', ice: 'Icelandic', isl: 'Icelandic', ben: 'Bengali', tam: 'Tamil',
+    tel: 'Telugu', mal: 'Malayalam', urd: 'Urdu', tgl: 'Tagalog', fil: 'Filipino' },
+  pending: new Map(),
+  cache: new Map(),
+
+  /** The words of a release name that tell releases apart ("the.office.s08e01.1080p.web.h264-ggez" -> 1080p, web, h264, ggez). */
+  words(n) {
+    return String(n || '').toLowerCase().replace(/\.(mkv|mp4|avi|srt|sub|ass)$/, '').split(/[^a-z0-9]+/)
+      .filter(w => w && !/^s\d+e\d+$|^s\d+$|^e\d+$/.test(w) && w.length > 1);
+  },
+
+  /** Starts looking (for a video about to play, alongside the other lookups before it starts). */
+  early(ctx, file) { this.find(ctx, file, 0).catch(() => {}); },
+
+  /** [{l: 'English', c: 'eng', u: url, r: release}], best match to this video first, at most 3 a language.
+      Waits at most `wait` ms so a slow service never holds a video up; the answer is kept for next time. */
+  async find(ctx, file, wait = 3500) {
+    if (!ctx || !/^tt\d+$/.test(ctx.imdb || '') || Settings.onlineSubs === false) return [];
+    const series = ctx.type === 'series';
+    if (series && (ctx.season == null || ctx.episode == null)) return [];
+    const id = ctx.imdb + (series ? ':' + ctx.season + ':' + ctx.episode : '');
+    let list = this.cache.get(id);
+    if (!list) {
+      let p = this.pending.get(id);
+      if (!p) {
+        p = (async () => {
+          const ctl = new AbortController();
+          const timer = setTimeout(() => ctl.abort(), 15000);
+          try {
+            const r = await fetch(CFG.subtitles + '/subtitles/' + (series ? 'series' : 'movie') + '/' + encodeURIComponent(id) + '.json', { signal: ctl.signal });
+            const l = r.ok ? ((await r.json()).subtitles || []) : [];
+            if (l.length) this.cache.set(id, l);
+            return l;
+          } catch (e) { return []; } finally { clearTimeout(timer); this.pending.delete(id); }
+        })();
+        this.pending.set(id, p);
+      }
+      list = (await Promise.race([p, new Promise(r => setTimeout(() => r(null), wait))])) || [];
+    }
+    const mine = new Set(this.words(file));
+    const group = (/-([a-z0-9]+)$/i.exec(String(file || '').replace(/\.[a-z0-9]{2,4}$/i, '')) || [])[1];
+    const score = s => {
+      const rel = s.movieReleaseName || s.subtitleFileName || '';
+      let n = this.words(rel).filter(w => mine.has(w)).length;
+      if (group && (s.releaseGroup || '').toLowerCase() === group.toLowerCase()) n += 4;
+      return n;
+    };
+    const out = [], per = {};
+    list.map((s, i) => ({ s, i, n: score(s) })).sort((a, b) => b.n - a.n || a.i - b.i).forEach(({ s }) => {
+      const c = String(s.lang || '').toLowerCase();
+      if (!s.url || !/^https:|^http:\/\/127\.0\.0\.1[:/]/i.test(s.url)) return;   // (a local stand-in in tests)
+      if ((per[c] = (per[c] || 0) + 1) > 3) return;
+      out.push({ l: this.LANGS[c] || c.toUpperCase(), c, u: s.url, r: String(s.movieReleaseName || s.subtitleFileName || '').slice(0, 80) });
+    });
+    return out.slice(0, 80);
+  },
+  /** For the PC's player: the list as one request parameter ('' when there are none). */
+  async param(ctx, file) { try { const l = await this.find(ctx, file); return l.length ? JSON.stringify(l) : ''; } catch (e) { return ''; } }
+};
+
+const Player = {
+  label() { return 'Play'; },
+
+  /** Plays a Real-Debrid file. On the PC it downloads (fast, many connections) and plays as soon as the start is in. */
+  async play(file, title, ctx) {
+    Music.holdForVideo();
+    if (dvOnly(file && file.name)) toast(DV_ONLY_TIP);
+    Next.remember(file, title, ctx, 'play');
+    OnlineSubs.early(ctx, file && file.name);
+    const skips = await Skips.safe(ctx);
+    if (Host.kind === 'pc') {
+      const label = await Eps.labelFor(ctx);
+      const subs = await OnlineSubs.param(ctx, file.name);
+      const r = await Host.pc('play', { link: file.link, name: file.name || '', title: title || '', label, size: file.bytes || 0, skips: skips ? JSON.stringify(skips) : '', resume: Stremio.resumeFor(ctx) || null, subs });
+      if (r.message) toast(r.message);
+      return;
+    }
+    const u = await RD.call('POST', '/unrestrict/link', { link: file.link });
+    if (Host.android) await this.androidPlay(u.download, title || u.filename || file.name || '', skips, u.filename || file.name, ctx, file.link);
+    else window.open(u.download, '_blank', 'noopener');
+  },
+
+  /** Plays a Real-Debrid file straight from Real-Debrid without keeping it (PC; the phone always streams). */
+  async streamFile(file, title, ctx) {
+    const u = await RD.call('POST', '/unrestrict/link', { link: file.link });
+    await this.stream(u.download, title || u.filename || file.name, ctx, u.filename || file.name, { file });
+  },
+
+  /** The phone's built-in player (or VLC/another app when chosen). `link` comes back with what was watched, for Stremio. */
+  async androidPlay(url, title, skips, file, ctx, link) {
+    if (Store.get('wave.player', 'builtin') === 'builtin' && Host.android.playInternal) {
+      // "S1 · E8 · Name" under the title, and Next episode for a stream whose link doesn't say it's an episode
+      const label = await Eps.labelFor(ctx).catch(() => '');
+      const subs = await OnlineSubs.find(ctx, file).catch(() => []);
+      const extra = JSON.stringify({ resume: Stremio.resumeFor(ctx) || 0, link: link || url, file: file || '', label: label || '', ep: !!(ctx && ctx.type === 'series'), subs });
+      Host.android.playInternal(url, title, 0, 0, Settings.skipIntro === false ? 'off' : JSON.stringify(Object.assign({ file: file || '' }, skips || {})), extra);
+    } else Host.android.play(url, title);
+  },
+
+  /** Plays a link without keeping it. opts: {file} the Real-Debrid file it came from, {binge} the source's
+      release group (Torrentio's bingeGroup), so Next episode carries on with the same release. */
+  async stream(url, title, ctx, file, opts) {
+    Music.holdForVideo();
+    if (dvOnly(file)) toast(DV_ONLY_TIP);
+    if (ctx) Plays.remember({ link: url }, ctx);
+    const rd = opts && opts.file;
+    Next.remember(rd ? Object.assign({}, rd, { name: file || rd.name }) : { name: file || '', link: url }, title, ctx, 'stream', opts && opts.binge);
+    OnlineSubs.early(ctx, file);
+    const skips = await Skips.safe(ctx);
+    if (Host.kind === 'pc') {
+      // the file's name and whether it's an episode let the player offer Next episode for a stream too
+      const label = await Eps.labelFor(ctx);
+      const subs = await OnlineSubs.param(ctx, file);
+      const r = await Host.pc('stream', { url, title: title || '', file: file || '', ep: ctx && ctx.type === 'series' ? '1' : '', label, skips: skips ? JSON.stringify(skips) : '', resume: Stremio.resumeFor(ctx) || null, subs });
+      if (r.message) toast(r.message);
+    } else if (Host.android) await this.androidPlay(url, title || '', skips, file || '', ctx, url);
+    else window.open(url, '_blank', 'noopener');
+  },
+
+  /** Picks the file of a finished torrent (asking when there are several videos), then plays, streams or downloads it. */
+  async playTorrent(info, title, how, ctx, extra) {
+    const files = torrentFiles(info);
+    if (!files.length) throw new Error('Real-Debrid has no links for this torrent yet.');
+    let pick = files[0];
+    const vids = files.filter(f => isVideo(f.name));
+    if (vids.length > 1) {
+      const i = await choose('Which file?', vids.map(f => f.name + (f.bytes ? '  ·  ' + fmtBytes(f.bytes) : '') + (dvOnly(f.name) ? '  ·  DV only, colours will be off' : '')));
+      if (i == null) return;
+      pick = vids[i];
+    } else if (vids.length === 1) pick = vids[0];
+    const c = Skips.forFile(ctx || Skips.forHash(info.hash), pick.name, vids.length > 1);
+    if (how === 'save') await Downloads.start(pick, title, c);
+    else if (how === 'room') { Plays.remember(pick, c); await Room.pick({ link: pick.link, name: pick.name }, title, c, Object.assign({ hash: info.hash }, extra)); }
+    else if (how === 'stream') await this.streamFile(pick, title, c);
+    else await this.play(pick, title, c);
+  }
+};
+
+// ------------------------------------------------------------------ torrents played directly (no Real-Debrid)
+
+/* Like Stremio: RD Wave itself gets a torrent from the people sharing it and plays it while it comes in. The app
+   (PC or phone) runs the torrent and serves the file to its player; the page asks for the file list and the link. */
+const Torrent = {
+  available() { return Host.kind === 'pc' || !!(Host.android && Host.android.torrent); },
+
+  async call(cmd, params) {
+    if (Host.kind === 'pc') return Host.pc('bt/' + cmd, params);
+    const r = JSON.parse(Host.android.torrent(cmd, JSON.stringify(params || {})) || '{}');
+    if (r.ok === false) throw new Error(r.error || 'Something went wrong.');
+    return r;
+  },
+
+  trackers(s) { return ((s && s.sources) || []).filter(x => /^tracker:/.test(x)).map(x => x.slice(8)); },
+
+  people(n) { return n + (n === 1 ? ' person' : ' people'); },
+
+  /** Starts it and waits for its file list. say(text) tells how it goes; alive() false stops waiting. */
+  async files(hash, trackers, say, alive) {
+    let st = await this.call('open', { hash, tr: JSON.stringify(trackers || []) });
+    const t0 = Date.now();
+    while (!st.files) {
+      if (alive && !alive()) return null;
+      if (Date.now() - t0 > 120e3) throw new Error(st.peers ? 'The people sharing this torrent didn\'t send its file list. Try another source.' : 'No one seems to be sharing this torrent right now. Try another source.');
+      if (say) say(st.peers ? 'Connected to ' + this.people(st.peers) + ' · getting the file list' : 'Looking for people sharing it' + (st.known ? ' · ' + st.known + ' found' : '…'));
+      await sleep(600);
+      st = await this.call('status', { hash });
+    }
+    return st;
+  },
+
+  /** The file to play: the one the source names, else the episode, else the biggest video. */
+  pick(files, s, ctx) {
+    const vids = files.filter(f => isVideo(f.path));
+    const want = s && s.behaviorHints && s.behaviorHints.filename;
+    if (want) { const f = files.find(x => baseName(x.path) === want); if (f) return f; }
+    if (s && s.fileIdx != null) { const f = files.find(x => x.i === +s.fileIdx); if (f && isVideo(f.path)) return f; }
+    if (ctx && ctx.type === 'series' && ctx.season != null && ctx.episode != null) {
+      const re = new RegExp('s0*' + ctx.season + '[ ._-]*e0*' + ctx.episode + '(?!\\d)|\\b0*' + ctx.season + 'x0*' + ctx.episode + '(?!\\d)', 'i');
+      const f = vids.find(x => re.test(baseName(x.path)));
+      if (f) return f;
+    }
+    return vids.sort((a, b) => b.size - a.size)[0] || null;
+  },
+
+  /** The link to play a torrent source: its file list, then the start and end of the file (so the player opens at once). */
+  async open(s, ctx, say, alive) {
+    const d = describe(s);
+    if (!d.hash) throw new Error('This source doesn\'t say which torrent it is.');
+    const st = await this.files(d.hash, this.trackers(s), say, alive);
+    if (!st) return null;
+    const f = this.pick(st.files, s, ctx);
+    if (!f) throw new Error('This torrent has no video in it.');
+    const sel = await this.call('select', { hash: d.hash, file: f.i });
+    const t0 = Date.now();
+    for (;;) {
+      if (alive && !alive()) return null;
+      const x = await this.call('status', { hash: d.hash });
+      const need = Math.min(x.size || 0, 4 << 20);
+      if ((x.ready || 0) >= need && x.tail) break;
+      if (Date.now() - t0 > 180e3) throw new Error('This torrent is coming in too slowly to play. Try another source.');
+      if (say) say('Getting the start · ' + this.people(x.peers || 0) + (x.speed > 0 ? ' · ' + fmtBytes(x.speed) + '/s' : ''));
+      await sleep(500);
+    }
+    return { url: sel.url, name: sel.name, size: sel.size, hash: d.hash };
+  }
+};
+
+// ------------------------------------------------------------------ the players' Next episode button
+
+/* Episode lists from the show's details (Cinemeta): the players' "S1 · E8 · Name" line, and which episode
+   comes next (specials skipped; after a season's last episode, the next season). */
+const Eps = {
+  shows: new Map(),   // imdb -> {name, list: [{season, episode, name}] in order}
+  keep(meta) {
+    if (!meta || !meta.id || !Array.isArray(meta.videos)) return;
+    const list = meta.videos
+      .map(v => ({ season: +v.season, episode: +(v.episode != null ? v.episode : v.number), name: v.name || v.title || '' }))
+      .filter(v => v.season > 0 && v.episode > 0)
+      .sort((x, y) => x.season - y.season || x.episode - y.episode);
+    this.shows.set(String(meta.id).split(':')[0], { name: meta.name || '', list });
+  },
+  async load(imdb) {
+    if (!imdb) return null;
+    if (!this.shows.has(imdb)) { try { this.keep(await Addons.meta('series', imdb)); } catch (e) { /* no names, then */ } }
+    return this.shows.get(imdb) || null;
+  },
+  find(imdb, season, episode) {
+    const sh = this.shows.get(imdb);
+    return sh ? sh.list.find(v => v.season === +season && v.episode === +episode) || null : null;
+  },
+  /** "S1 · E8 · The Name" for an episode (just "S1 · E8" when the name isn't known); '' for a film. */
+  label(ctx) {
+    if (!ctx || ctx.type !== 'series' || ctx.season == null || ctx.episode == null) return '';
+    const v = this.find(ctx.imdb, ctx.season, ctx.episode);
+    return 'S' + ctx.season + ' · E' + ctx.episode + (v && v.name ? ' · ' + v.name : '');
+  },
+  /** The same, fetching the show's episode list first if need be (never holding a video up for long). */
+  async labelFor(ctx) {
+    if (ctx && ctx.type === 'series' && ctx.imdb && !this.shows.has(ctx.imdb)) await Promise.race([this.load(ctx.imdb), sleep(2500)]);
+    return this.label(ctx);
+  },
+  /** The episode after season s episode e: {season, episode}, null after the last one, undefined if unknown. */
+  after(imdb, s, e) {
+    const sh = this.shows.get(imdb);
+    if (!sh || !sh.list.length) return undefined;
+    return sh.list.find(v => v.season > s || (v.season === s && v.episode > e)) || null;
+  }
+};
+
+/* The players' Next episode button. With the show known (it was opened from its page in RD Wave), it asks
+   the sources (Torrentio) for the next episode of that very show, by its IMDb id, and keeps to the same
+   release when the source says which one it is (Torrentio's bingeGroup, as Stremio does). The same season
+   pack, when that's what is playing, is used directly. Only when the show isn't known does it look through
+   the account's torrents, and then only for one named exactly like the show. It plays the way the last one
+   played: streamed, or downloaded and played. */
+const Next = {
+  last: null,
+  busy: 0,
+
+  remember(file, title, ctx, how, binge) {
+    if (ctx) Plays.remember(file, ctx);
+    else if (file) ctx = Plays.find(file.link, file.name);
+    if (file && (file.name || file.link)) this.last = { name: file.name || '', hash: file.hash || null, link: file.link || null, title: title || '', ctx: ctx || null, how: how || 'play', binge: binge || null };
+  },
+
+  /** {season, from, to} from a name like S07E25-E26, S08E01 or 8x01. */
+  ep(n) {
+    n = String(n || '');
+    let m = /S(\d{1,2})[ ._-]*E(\d{1,3})(?:[-_ ]?E(\d{1,3}))?(?!\d)/i.exec(n);
+    if (!m) m = /(?:^|[^a-z\d])(\d{1,2})x(\d{2,3})(?!\d)/i.exec(n);
+    return m ? { season: +m[1], from: +m[2], to: m[3] ? +m[3] : +m[2] } : null;
+  },
+  is(n, w) { const e = this.ep(n); return !!e && e.season === w.season && w.episode >= e.from && w.episode <= e.to; },
+
+  /** The show's name, squeezed, from a file or torrent name: "The.Office.US.S08..." -> "theofficeus". */
+  show(n) {
+    const head = String(n || '').split(/[ ._\-[(]*(?:S\d{1,2}(?:[ ._-]*E\d{1,3})?(?![a-z\d])|\d{1,2}x\d{2,3}(?!\d)|season[ ._-]*\d|complete(?![a-z]))/i)[0];
+    return head.toLowerCase().replace(/(^|[^\d])(19|20)\d\d(?!\d)/g, '$1').replace(/[^a-z0-9]+/g, '');
+  },
+  /** The same show by name: exactly the same name. (Never "starts with": Adventure Time is not Adventure Time: Fionna & Cake.) */
+  same(a, b) { return !!a && !!b && a === b; },
+
+  say(id, text, failed) {
+    if (Host.kind === 'pc') return Host.pc('next', { id, text, failed: failed ? '1' : '' }).catch(() => null);
+    if (Host.android && Host.android.nextNote) Host.android.nextNote(String(text), !!failed);
+  },
+
+  /** The player's request: {id, file, title, link}. */
+  async go(m) {
+    const id = m.id || 0;
+    const run = ++this.busy;
+    const say = (t, failed) => { if (run === this.busy) this.say(id, t, failed); };
+    try {
+      const last = this.last && ((m.file && this.last.name === m.file) || (m.link && this.last.link === m.link) || (!m.file && this.last.title === m.title)) ? this.last : null;
+      const name = m.file || (last && last.name) || m.title || '';
+      const base = last && last.ctx && last.ctx.type === 'series' ? last.ctx : null;
+      // which episode this is: the show's page said so; else the file's name
+      const fromPage = base && base.season != null && base.episode != null ? { season: +base.season, from: +base.episode, to: +base.episode } : null;
+      const fromName = this.ep(name) || this.ep(m.title);
+      const cur = fromPage && fromName && fromName.season === fromPage.season && fromName.from === fromPage.from ? fromName : fromPage || fromName;
+      if (!cur) throw new Error('This doesn\'t look like an episode of a show.');
+      const key = this.show(name) || this.show(m.title);
+      const imdb = (base && base.imdb) || this.imdbFor(key, last && last.hash);
+
+      let wants = [{ season: cur.season, episode: cur.to + 1 }, { season: cur.season + 1, episode: 1 }];
+      if (imdb) {
+        await Promise.race([Eps.load(imdb), sleep(4000)]);
+        const nx = Eps.after(imdb, cur.season, cur.to);
+        if (nx === null) throw new Error('That was the last episode there is.');
+        if (nx) wants = [{ season: nx.season, episode: nx.episode }];
+      }
+      const show = (imdb && Eps.shows.get(imdb) && Eps.shows.get(imdb).name) || (base && last.title) || '';
+
+      // already downloaded to this phone: that copy (no data used, and it plays offline)
+      const local = Host.android && Host.android.playDownload ? this.inDownloads(wants, key) : null;
+      if (local) {
+        if (run !== this.busy) return;
+        const it = local.it;
+        const ctx = base ? Object.assign({}, base, { season: local.w.season, episode: local.w.episode }) : Plays.find(it.link, it.name);
+        this.remember({ name: it.name, link: it.link }, it.title || it.name, ctx, 'play');
+        say(Eps.label(ctx) || local.label);
+        const subs = await OnlineSubs.find(ctx, it.name).catch(() => []);
+        Host.android.playDownload(it.id, JSON.stringify({ resume: Stremio.resumeFor(ctx) || 0, label: Eps.label(ctx) || '', ep: true, subs }));
+        return;
+      }
+      const rd = RD.hasAuth();
+      if (!rd && !Torrent.available()) throw new Error('Connect Real-Debrid first.');
+
+      // the same season pack (the very same torrent), then the sources by the show's IMDb id;
+      // the account's other torrents only when the show isn't known, and only with exactly its name
+      let found = rd && last && last.hash ? await this.inAccount(wants, null, last.hash, base) : null;
+      if (!found && imdb) found = await this.fromSources(imdb, wants, name, last && last.binge, say, run);
+      else if (!found && !rd) throw new Error('RD Wave doesn\'t know which show this is, so it can\'t ask your sources for the next episode. Play it from the show\'s page in RD Wave.');
+      else if (!found) {
+        found = await this.inAccount(wants, key, null, base);
+        if (!found) throw new Error('RD Wave doesn\'t know which show this is, so it can\'t ask your sources for the next episode. Play it from the show\'s page in RD Wave.');
+      }
+      if (run !== this.busy) return;
+      if (!found) throw new Error('Your sources don\'t have the next episode.');
+      const title = show || found.title;
+      say(Eps.label(found.ctx) || found.label);   // which episode is coming, under the ring
+      if (found.url) {
+        await Player.stream(found.url, title, found.ctx, found.fileName, { binge: found.binge });
+        return;
+      }
+      Skips.remember(found.file.hash, found.ctx);
+      if (last && last.how === 'stream' && Host.kind === 'pc') await Player.streamFile(found.file, title, found.ctx);
+      else await Player.play(found.file, title, found.ctx);
+    } catch (e) {
+      say(e.message || 'Couldn\'t get the next episode.', true);
+    }
+  },
+
+  /** A finished download on this phone of one of the wanted episodes, of the same show. */
+  inDownloads(wants, key) {
+    let items = [];
+    try { items = JSON.parse(Host.android.downloads() || '{}').items || []; } catch (e) { return null; }
+    for (const w of wants) {
+      const it = items.find(i => i.state === 'done' && this.is(i.name, w) && (!key || this.same(this.show(i.name), key)));
+      if (it) return { it, w, label: 'S' + w.season + ' E' + w.episode };
+    }
+    return null;
+  },
+
+  /** In the account already: the same pack, else other torrents of the show. */
+  async inAccount(wants, key, hash, base) {
+    Activity.rdListAt = 0;
+    const list = (await Activity.known()).filter(t => DONE.includes(t.status));
+    const mine = list.filter(t => (hash && (t.hash || '').toLowerCase() === hash) || (key && this.same(this.show(t.filename), key)));
+    mine.sort((a, b) => ((b.hash || '').toLowerCase() === hash) - ((a.hash || '').toLowerCase() === hash));
+    const infos = new Map();
+    for (const w of wants) {
+      let tried = 0;
+      for (const t of mine) {
+        const e = this.ep(t.filename);
+        const isPack = !e || (t.hash || '').toLowerCase() === hash;
+        if (!isPack && !this.is(t.filename, w)) continue;                // a single episode, but not this one
+        if (!isPack && e && e.season !== w.season) continue;
+        if (++tried > 12) break;
+        let info = infos.get(t.id);
+        if (!info) { info = await RD.call('GET', '/torrents/info/' + t.id); infos.set(t.id, info); }
+        const files = torrentFiles(info).filter(f => isVideo(f.name));
+        const f = files.find(x => this.is(x.name, w)) || (files.length === 1 && this.is(info.filename, w) ? files[0] : null);
+        if (!f) continue;
+        const known = Skips.forHash(info.hash) || base;
+        const ctx = known && known.type === 'series' ? Object.assign({}, known, { season: w.season, episode: w.episode }) : null;
+        return { file: f, title: titleOf(info, f), ctx, label: 'S' + w.season + ' E' + w.episode };
+      }
+    }
+    return null;
+  },
+
+  /** Which show (IMDb id) a torrent of the account was played as, from RD Wave's own notes. */
+  imdbFor(key, hash) {
+    const titles = Store.get('wave.titles', {});
+    if (hash && titles[hash] && titles[hash].type === 'series') return titles[hash].imdb;
+    const list = Activity.rdList || [];
+    for (const t of list) {
+      const k = (t.hash || '').toLowerCase();
+      if (titles[k] && titles[k].type === 'series' && this.same(this.show(t.filename), key)) return titles[k].imdb;
+    }
+    return null;
+  },
+
+  /** Asks the sources for the episode, by the show's IMDb id. Best: the same release as the one playing
+      (bingeGroup), already on Real-Debrid (Torrentio's [RD+], or a torrent already in the account), from
+      Torrentio, the same quality. A link (Torrentio with Real-Debrid) is streamed as it is; a plain torrent is
+      sent to Real-Debrid first. */
+  async fromSources(imdb, wants, curName, binge, say, run) {
+    const like = describe({ title: curName });
+    const torrentio = a => /torrentio/i.test([a.manifest && a.manifest.id, a.manifest && a.manifest.name, a.base].join(' '));
+    const cachedLink = x => /\[[A-Za-z]{2,3}\+\]/.test(String(x.name || ''));
+    for (const w of wants) {
+      const found = [];
+      await Addons.streams('series', imdb + ':' + w.season + ':' + w.episode, (a, streams) => streams.forEach(x => { if (x) found.push({ a, x }); }));
+      if (run !== this.busy) return null;
+      const usable = found.filter(({ x }) => { const k = describe(x).kind; return k === 'torrent' || k === 'url'; });
+      if (!usable.length) continue;
+      await Activity.known();
+      const score = ({ a, x }) => {
+        const d = describe(x);
+        const have = d.hash && Activity.byHash.get(d.hash);
+        return (binge && x.behaviorHints && x.behaviorHints.bingeGroup === binge ? 1e7 : 0) +
+          (cachedLink(x) || (have && DONE.includes(have.status)) ? 1e6 : 0) + (torrentio(a) ? 1e5 : 0) +
+          (like.q && d.q === like.q ? 1e4 : 0) + (d.dvOnly ? 0 : 1000) + (like.hdr === d.hdr ? 100 : 0) + Math.min(+d.seeds || 0, 99);
+      };
+      usable.sort((p, q) => score(q) - score(p));
+      const pick = usable[0].x;
+      const d = describe(pick);
+      const ctx = { imdb, type: 'series', season: w.season, episode: w.episode };
+      const label = 'S' + w.season + ' E' + w.episode;
+      if (d.kind === 'url') return { url: pick.url, fileName: (pick.behaviorHints && pick.behaviorHints.filename) || '', binge: (pick.behaviorHints && pick.behaviorHints.bingeGroup) || null, title: '', ctx, label };
+      if (!RD.hasAuth()) {
+        // no Real-Debrid: the torrent itself, as Stremio does
+        const r = await Torrent.open(pick, ctx, t => say(label + ' · ' + t), () => run === this.busy);
+        if (!r) return null;
+        return { url: r.url, fileName: r.name, binge: (pick.behaviorHints && pick.behaviorHints.bingeGroup) || null, title: '', ctx, label };
+      }
+      Skips.remember(d.hash, ctx);
+      let x = d.hash && Activity.byHash.get(d.hash);
+      if (!x || !x.id || x.status === 'failed' || FAILED.includes(x.status)) {
+        say('Adding S' + w.season + ' E' + w.episode + ' to Real-Debrid');
+        x = await Activity.add(pick, ctx);
+      }
+      const t0 = Date.now();
+      while (!DONE.includes(x.status)) {
+        if (run !== this.busy) return null;
+        if (x.status === 'failed' || FAILED.includes(x.status)) throw new Error('Real-Debrid couldn\'t get the next episode.');
+        if (Date.now() - t0 > 45 * 60e3) throw new Error('Real-Debrid is still fetching the next episode. It\'ll be in your list when it\'s done.');
+        say('Real-Debrid is fetching S' + w.season + ' E' + w.episode + (x.progress ? ' · ' + x.progress + '%' : ''));
+        await sleep(3000);
+        const info = await RD.call('GET', '/torrents/info/' + x.id);
+        Object.assign(x, { status: info.status, progress: info.progress, speed: info.speed || 0, info });
+      }
+      if (!x.info || !x.info.links || !x.info.links.length) x.info = await RD.call('GET', '/torrents/info/' + x.id);
+      const files = torrentFiles(x.info).filter(f => isVideo(f.name));
+      const f = files.find(y => this.is(y.name, w)) || (files.length === 1 ? files[0] : null);
+      if (f) return { file: f, title: titleOf(x.info, f), ctx, label };
+    }
+    return null;
+  }
+};
+Host.on('next', m => Next.go(m));
+window.onNextEpisode = m => Next.go(typeof m === 'string' ? JSON.parse(m) : m);   // the Android player
+Host.on('cinema', m => { if (!m.on) Next.busy++; });                              // the player closed: stop looking
+
+// ------------------------------------------------------------------ downloads: files kept on this PC or phone
+
+const Downloads = {
+  list: null,
+  listeners: new Set(),
+  available() { return Host.kind === 'pc' || !!(Host.android && Host.android.downloads); },
+  where() { return Host.kind === 'pc' ? 'this PC' : 'your phone'; },
+
+  async load() {
+    if (Host.kind === 'pc') this.list = await Host.pc('downloads');
+    else if (Host.android && Host.android.downloads) this.list = JSON.parse(Host.android.downloads() || '{"items":[]}');
+    else this.list = { items: [] };
+    this.badge();
+    this.listeners.forEach(f => { try { f(this.list); } catch (e) { console.error(e); } });
+    return this.list;
+  },
+  on(f) { this.listeners.add(f); return () => this.listeners.delete(f); },
+  poke() {
+    clearTimeout(this.pokeTimer);
+    this.pokeTimer = setTimeout(() => this.load().catch(() => null), 150);
+  },
+  /** How many are downloading, next to Downloads in the spine. */
+  badge() {
+    const n = ((this.list && this.list.items) || []).filter(i => i.state === 'downloading').length;
+    const b = document.querySelector('.cat[data-cat="downloads"] span');
+    if (!b) return;
+    let c = b.querySelector('.count');
+    if (n && !c) { c = h('b.count'); b.append(c); }
+    if (c) { if (n) c.textContent = n; else c.remove(); }
+  },
+
+  /** Download: asks what to keep (all of it, or on the PC only part of it), then starts. */
+  async start(file, title, ctx) {
+    Plays.remember(file, ctx);
+    if (Host.kind === 'web') { const u = await RD.call('POST', '/unrestrict/link', { link: file.link }); window.open(u.download, '_blank', 'noopener'); return; }
+    const skips = await Skips.safe(ctx);
+    if (Host.android) {
+      const u = await RD.call('POST', '/unrestrict/link', { link: file.link });
+      const r = JSON.parse(Host.android.download(u.download, u.filename || file.name || 'video', file.link, title || '', skips ? JSON.stringify(skips) : '') || '{}');
+      if (r.error) throw new Error(r.error);
+      toast(r.message || 'Downloading to your phone. It\'s in Downloads.', false, 'trophy');
+      this.poke();
+      return;
+    }
+    const choice = await downloadDialog(file, title);
+    if (!choice) return;
+    if (choice.play) Music.holdForVideo();
+    const label = await Eps.labelFor(ctx);
+    const r = await Host.pc('download', { link: file.link, name: file.name || '', title: title || '', label, size: file.bytes || 0, play: choice.play ? '1' : '0',
+      from: choice.from, to: choice.to, skips: skips ? JSON.stringify(skips) : '' });
+    if (r.message) toast(r.message, false, 'trophy');
+    this.poke();
+  },
+
+  /** Play, pause, resume, show or delete one of them. */
+  async act(what, it) {
+    if (Host.kind === 'pc') {
+      if (what === 'play') { Music.holdForVideo(); Next.remember({ name: it.name, link: it.link }, it.title, null); }
+      const r = await Host.pc({ play: 'playlocal', pause: 'pause', resume: 'resume', reveal: 'reveal', delete: 'delete' }[what], { path: it.path });
+      if (r.message) toast(r.message);
+    } else {
+      const A = Host.android;
+      if (what === 'play') {
+        Music.holdForVideo();
+        Next.remember({ name: it.name, link: it.link }, it.title, null);
+        const pc = Plays.find(it.link, it.name);
+        OnlineSubs.find(pc, it.name).catch(() => []).then(subs => A.playDownload(it.id, JSON.stringify({ resume: Stremio.resumeFor(pc) || 0, subs })));
+      }
+      else if (what === 'pause') A.pauseDownload(it.id);
+      else if (what === 'delete') A.deleteDownload(it.id);
+      else if (what === 'resume') {
+        if (!it.link) throw new Error('Real-Debrid no longer has a link for this file.');
+        const u = await RD.call('POST', '/unrestrict/link', { link: it.link });
+        A.resumeDownload(it.id, u.download);
+      }
+    }
+    this.poke();
+  }
+};
+Host.on('downloads', () => Downloads.poke());
+
+/** Seconds from what was typed, read the way the PC app reads it: 1:12:00, 12:30 (minutes:seconds when the video is
+    under an hour, else hours:minutes), 45 (minutes), or 1h12m. NaN when it can't be read. */
+function parseClock(text, length) {
+  const s = String(text || '').trim().toLowerCase().replace(/\s+/g, '');
+  if (!s) return NaN;
+  const u = /^(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m(?:in)?)?(?:(\d+(?:\.\d+)?)s)?$/.exec(s);
+  if (u && (u[1] || u[2] || u[3])) return (+u[1] || 0) * 3600 + (+u[2] || 0) * 60 + (+u[3] || 0);
+  const p = s.split(':');
+  if (p.length > 3 || p.some(x => !/^\d+(?:\.\d+)?$/.test(x))) return NaN;
+  const v = p.map(Number);
+  if (v.length === 3) return v[0] * 3600 + v[1] * 60 + v[2];
+  if (v.length === 2) return length > 0 && length < 3600 ? v[0] * 60 + v[1] : v[0] * 3600 + v[1] * 60;
+  return v[0] * 60;
+}
+
+/** Always hours:minutes:seconds (1:05:09, 0:45:30), so it can't be read the wrong way round. */
+function hms(sec) {
+  sec = Math.max(0, Math.round(sec || 0));
+  return Math.floor(sec / 3600) + ':' + String(Math.floor(sec % 3600 / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0');
+}
+
+/** A track with two knobs for a stretch of the video, From and To. onChange(from, to) in seconds as they move. */
+function spanSlider(onChange) {
+  const fill = h('div.fill');
+  const ka = h('button.knob.f', { 'aria-label': 'From', type: 'button' });
+  const kb = h('button.knob.f', { 'aria-label': 'To', type: 'button' });
+  const track = h('div.track', null, fill, ka, kb);
+  const ends = h('div.ends', null, h('span', null, '0:00:00'), h('span'));
+  const el = h('div.span.off', null, track, ends);
+  let length = 0, a = 0, b = 0, drag = null;
+  function draw() {
+    const pa = length ? a / length * 100 : 0, pb = length ? b / length * 100 : 100;
+    ka.style.left = pa + '%';
+    kb.style.left = pb + '%';
+    fill.style.left = pa + '%';
+    fill.style.width = Math.max(0, pb - pa) + '%';
+  }
+  function put(which, sec, tell) {
+    sec = Math.round(Math.max(0, Math.min(length, sec)));
+    if (which === 'a') a = Math.min(sec, Math.max(0, b - 5)); else b = Math.max(sec, Math.min(length, a + 5));
+    draw();
+    if (tell) onChange(a, b);
+  }
+  const at = ev => { const r = track.getBoundingClientRect(); return (ev.clientX - r.left) / r.width * length; };
+  track.addEventListener('pointerdown', ev => {
+    if (!length) return;
+    const sec = at(ev);
+    drag = ev.target === ka ? 'a' : ev.target === kb ? 'b' : Math.abs(sec - a) <= Math.abs(sec - b) ? 'a' : 'b';
+    (drag === 'a' ? ka : kb).focus({ preventScroll: true });
+    try { track.setPointerCapture(ev.pointerId); } catch (e) { /* the drag still follows the track */ }
+    el.classList.add('drag');
+    put(drag, sec, true);
+    ev.preventDefault();
+  });
+  track.addEventListener('pointermove', ev => { if (drag) put(drag, at(ev), true); });
+  const stop = () => { drag = null; el.classList.remove('drag'); };
+  track.addEventListener('pointerup', stop);
+  track.addEventListener('pointercancel', stop);
+  [[ka, 'a'], [kb, 'b']].forEach(([k, w]) => k.addEventListener('keydown', ev => {
+    const step = ev.shiftKey ? 60 : 10;
+    const d = ev.key === 'ArrowLeft' || ev.key === 'ArrowDown' ? -step : ev.key === 'ArrowRight' || ev.key === 'ArrowUp' ? step : 0;
+    if (!d || !length) return;
+    put(w, (w === 'a' ? a : b) + d, true);
+    ev.preventDefault();
+    ev.stopPropagation();
+  }));
+  draw();
+  return {
+    el,
+    setLength(n) { length = Math.max(0, n || 0); el.classList.toggle('off', !length); ends.lastChild.textContent = length ? hms(length) : ''; if (!b) b = length; draw(); },
+    set(x, y) {
+      if (!length) return;
+      if (isFinite(x)) a = Math.max(0, Math.min(length, x));
+      if (isFinite(y)) b = Math.max(0, Math.min(length, y));
+      draw();
+    }
+  };
+}
+
+/** The PC's download question: all of it, or only part (a time range), and whether to play it straight away. */
+async function downloadDialog(file, title) {
+  let state = null;
+  try { state = await Host.pc('state'); } catch (e) { /* the dialog still works without it */ }
+  return modal(done => {
+    const from = h('input.field.f', { value: '0:00:00', autocomplete: 'off', spellcheck: false, 'aria-label': 'From' });
+    const to = h('input.field.f', { placeholder: '…', autocomplete: 'off', spellcheck: false, 'aria-label': 'To' });
+    const note = h('div.dimtext', { style: { minHeight: '20px', fontSize: '13px', marginTop: '10px' } });
+    let partOn = false, probed = null, timer = 0;
+    const span = spanSlider((a, b) => {   // dragging writes the times into the fields
+      from.value = hms(a);
+      to.value = hms(b);
+      clearTimeout(timer);
+      if (probed) timer = setTimeout(probe, 450);
+    });
+    const fields = h('div', { hidden: true, style: { marginTop: '14px' } },
+      h('div.inline', null, h('span.faint', { style: { width: '44px' } }, 'From'), from, h('span.faint', { style: { width: '24px', textAlign: 'center' } }, 'to'), to),
+      span.el, note);
+    const len = () => (probed && probed.duration) || 0;
+    const typed = () => span.set(parseClock(from.value, len()), to.value ? parseClock(to.value, len()) : len());   // typing moves the slider
+    async function probe() {
+      note.textContent = 'Reading the file\'s length and seek index…';
+      note.style.color = '';
+      try {
+        const r = await Host.pc('probe', { link: file.link, name: file.name || '', size: file.bytes || 0, from: from.value, to: to.value });
+        if (!probed) { probed = r; span.setLength(r.duration || 0); if (!to.value && r.durationText) { to.value = r.durationText; typed(); return probe(); } typed(); }
+        note.textContent = r.problem ? r.problem : 'It runs ' + r.durationText + '. ' + (r.note || '');
+        note.style.color = r.problem ? 'var(--bad)' : '';
+      } catch (e) { note.textContent = e.message; note.style.color = 'var(--bad)'; }
+    }
+    [from, to].forEach(f => f.addEventListener('input', () => { typed(); clearTimeout(timer); if (probed) timer = setTimeout(probe, 450); }));
+    const partBtn = h('button.chip.f', {
+      onclick: () => {
+        partOn = !partOn;
+        partBtn.classList.toggle('on', partOn);
+        fields.hidden = !partOn;
+        if (partOn && !probed) probe();
+        if (partOn) setTimeout(() => from.focus(), 30);
+      }
+    }, 'Only part of it');
+    const go = play => () => done({ play, from: partOn ? from.value : '', to: partOn ? to.value : '' });
+    return h('div.box.panel.dl', null,
+      h('h2', null, 'Download to this PC'),
+      h('div.dlname', null, title && title !== file.name ? h('div', null, title) : null, h('div.faint', null, (file.name || '') + (file.bytes ? '  ·  ' + fmtBytes(file.bytes) : ''))),
+      state ? h('div.faint', { style: { fontSize: '13px', marginTop: '10px' } }, 'Saves to ' + state.dir + (state.free >= 0 ? '  ·  ' + fmtBytes(state.free) + ' free' : '')) : null,
+      isVideo(file.name) ? h('div', { style: { marginTop: '16px' } }, partBtn, fields) : null,
+      h('div.acts', { style: { marginTop: '22px' } },
+        btn('quiet', null, 'Cancel', () => done(null)),
+        isVideo(file.name) ? btn('', 'play', 'Download and play', go(true)) : null,
+        btn('primary', 'down', 'Download', go(false))));
+  });
+}
+
+// ------------------------------------------------------------------ Stremio account: library, Continue Watching, watched episodes
+
+/** Which title a played file was, by its link and by its name, so what the player reports can be saved to Stremio. */
+const Plays = {
+  remember(file, ctx) {
+    if (!file || !ctx || !/^tt\d+$/.test(ctx.imdb || '')) return;
+    const m = Store.get('wave.plays', {});
+    const v = { imdb: ctx.imdb, type: ctx.type, season: ctx.season, episode: ctx.episode, at: Date.now() };
+    if (file.link) m['l:' + file.link] = v;
+    if (file.name) m['n:' + String(file.name).toLowerCase()] = v;
+    const keys = Object.keys(m);
+    if (keys.length > 500) keys.sort((a, b) => m[a].at - m[b].at).slice(0, keys.length - 500).forEach(k => delete m[k]);
+    Store.set('wave.plays', m);
+  },
+  find(link, name) {
+    const m = Store.get('wave.plays', {});
+    return (link && m['l:' + link]) || (name && m['n:' + String(name).toLowerCase()]) || null;
+  }
+};
+
+/* Stremio keeps an account's library as items, one per film or series, each with where you got to (state).
+   Series also carry which episodes are watched, packed as "anchorVideoId:length:base64(zlib(bits))", the bits in
+   the order of the series' videos sorted by season, episode and air date (the same as Stremio's own apps). */
+const WatchedBits = {
+  order(meta) {
+    const n = v => (v == null || v === '' || isNaN(+v) ? -Infinity : +v);
+    const t = v => { const x = v ? Date.parse(v) : NaN; return isNaN(x) ? -Infinity : x; };
+    return (meta.videos || []).slice().sort((a, b) =>
+      (n(a.season) - n(b.season)) || (n(a.episode != null ? a.episode : a.number) - n(b.episode != null ? b.episode : b.number)) || (t(a.released) - t(b.released)))
+      .map(v => v.id).map(String);
+  },
+  async bytes(stream) { return new Uint8Array(await new Response(stream).arrayBuffer()); },
+  async inflate(b64) {
+    const bin = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+    return this.bytes(new Blob([bin]).stream().pipeThrough(new DecompressionStream('deflate')));
+  },
+  async deflate(u8) {
+    const out = await this.bytes(new Blob([u8]).stream().pipeThrough(new CompressionStream('deflate')));
+    let s = '';
+    for (let i = 0; i < out.length; i += 0x8000) s += String.fromCharCode.apply(null, out.subarray(i, i + 0x8000));
+    return btoa(s);
+  },
+  /** The watched flags for ids (an array of booleans), or null when the stored value can't be read (then it is left alone). */
+  async read(str, ids) {
+    const out = ids.map(() => false);
+    if (!str) return out;
+    const parts = String(str).split(':');
+    if (parts.length < 3) return null;
+    const b64 = parts.pop(), len = parseInt(parts.pop(), 10), anchor = parts.join(':');
+    if (!(len > 0)) return null;
+    const at = ids.indexOf(anchor);
+    if (at < 0) return null;
+    let bits;
+    try { bits = await this.inflate(b64); } catch (e) { return null; }
+    const offset = (len - 1) - at;
+    for (let i = 0; i < ids.length; i++) {
+      const j = i + offset;
+      if (j >= 0 && j < bits.length * 8) out[i] = !!((bits[j >> 3] >> (j & 7)) & 1);
+    }
+    return out;
+  },
+  async write(flags, ids) {
+    const u8 = new Uint8Array(Math.ceil(ids.length / 8) || 1);
+    let last = 0;
+    flags.forEach((f, i) => { if (f) { u8[i >> 3] |= 1 << (i & 7); last = i; } });
+    return ids[last] + ':' + (last + 1) + ':' + await this.deflate(u8);
+  }
+};
+
+const Stremio = {
+  api: CFG.stremioApi,
+  linkApi: CFG.stremioLink,
+  auth: null,            // { key, email }
+  lib: null,             // the account's library items
+  syncedAt: 0,
+  busy: null,
+  listeners: [],
+
+  load() { this.auth = Store.get('stremio.auth', null); this.lib = Store.get('stremio.lib', null); },
+  on() { return !!(this.auth && this.auth.key); },
+  changed() { this.listeners = this.listeners.filter(f => f() !== false); },
+  /** f runs whenever the library changes; it returns false once it's no longer needed. */
+  watch(f) { this.listeners.push(f); },
+
+  async call(method, body) {
+    const r = await Host.http(this.api + method, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    let j = null;
+    try { j = await r.json(); } catch (e) { throw new Error('Stremio didn\'t answer (' + r.status + ').'); }
+    if (j && j.error) {
+      const e = new Error(j.error.message || 'Stremio refused that.');
+      e.code = j.error.code;
+      if (method !== 'login' && /session|auth.?key|not logged/i.test(j.error.message || '')) { this.forget(); e.message = 'Your Stremio sign-in has expired. Sign in again in Settings.'; }
+      throw e;
+    }
+    return j ? j.result : null;
+  },
+  key() { return this.auth && this.auth.key; },
+
+  async signIn(email, password) {
+    const r = await this.call('login', { type: 'Login', email, password, facebook: false });
+    if (!r || !r.authKey) throw new Error('Stremio didn\'t sign you in.');
+    this.keep(r.authKey, (r.user && r.user.email) || email);
+  },
+  async linkStart() {
+    const j = await Host.json(this.linkApi + 'create?type=Create');
+    if (!j || !j.result || !j.result.code) throw new Error((j && j.error && j.error.message) || 'Stremio didn\'t give a code.');
+    return j.result;
+  },
+  /** The account's key once the code has been confirmed, else null (not yet). */
+  async linkRead(code) {
+    const j = await Host.json(this.linkApi + 'read?type=Read&code=' + enc(code));
+    return j && j.result && j.result.authKey ? j.result.authKey : null;
+  },
+  async useKey(key) {
+    let email = '';
+    try { const u = await this.call('getUser', { type: 'GetUser', authKey: key }); email = (u && (u.email || (u.user && u.user.email))) || ''; } catch (e) { /* the name is only for show */ }
+    this.keep(key, email);
+  },
+  keep(key, email) {
+    this.auth = { key, email: email || '' };
+    Store.set('stremio.auth', this.auth);
+    this.sync().catch(fail);
+  },
+  forget() {
+    this.auth = null;
+    this.lib = null;
+    Store.del('stremio.auth');
+    Store.del('stremio.lib');
+    this.changed();
+  },
+  signOut() {
+    const key = this.key();
+    this.forget();
+    if (key) this.call('logout', { type: 'Logout', authKey: key }).catch(() => null);
+  },
+
+  /** The whole library, fresh from Stremio. */
+  sync() {
+    if (!this.on()) return Promise.resolve(null);
+    if (this.busy) return this.busy;
+    this.busy = (async () => {
+      try {
+        const items = await this.call('datastoreGet', { authKey: this.key(), collection: 'libraryItem', ids: [], all: true });
+        this.lib = (Array.isArray(items) ? items : []).filter(i => i && i._id && i.type !== 'other');
+        this.syncedAt = Date.now();
+        this.save();
+        this.changed();
+        return this.lib;
+      } finally { this.busy = null; }
+    })();
+    return this.busy;
+  },
+  save() {
+    // kept for a quick start; posters and the bits that drive the shelves are all that's needed
+    Store.set('stremio.lib', (this.lib || []).map(i => ({ _id: i._id, name: i.name, type: i.type, poster: i.poster, removed: i.removed, temp: i.temp, _mtime: i._mtime, state: i.state })));
+  },
+  item(id) { return (this.lib || []).find(i => i._id === id) || null; },
+  when(s) { const t = s ? Date.parse(s) : NaN; return isNaN(t) ? 0 : t; },
+  continuing(type) {
+    return (this.lib || []).filter(i => i.type === type && (!i.removed || i.temp) && i.state && i.state.timeOffset > 0)
+      .sort((a, b) => this.when(b.state.lastWatched) - this.when(a.state.lastWatched));
+  },
+  saved(type) {
+    return (this.lib || []).filter(i => i.type === type && !i.removed && !i.temp).sort((a, b) => this.when(b._mtime) - this.when(a._mtime));
+  },
+  vid(ctx) { return ctx.type === 'series' ? ctx.imdb + ':' + ctx.season + ':' + ctx.episode : ctx.imdb; },
+  /** Where Stremio says you stopped in this film or episode, in seconds (0 when nowhere worth resuming). */
+  resumeFor(ctx) {
+    if (!this.on() || !ctx || !ctx.imdb) return 0;
+    const it = this.item(ctx.imdb);
+    if (!it || !it.state || it.state.video_id !== this.vid(ctx)) return 0;
+    const s = (it.state.timeOffset || 0) / 1000, d = (it.state.duration || 0) / 1000;
+    return s > 30 && (!d || s < d * 0.92) ? Math.round(s) : 0;
+  },
+  /** Which of a series' episodes are watched, as a Set of video ids. */
+  async watchedIn(meta) {
+    const it = this.item(meta.id);
+    if (!it || !it.state || !it.state.watched) return new Set();
+    const ids = WatchedBits.order(meta);
+    const flags = await WatchedBits.read(it.state.watched, ids);
+    return new Set(flags ? ids.filter((id, i) => flags[i]) : []);
+  },
+
+  blank(type, id, meta) {
+    const now = new Date().toISOString();
+    return {
+      _id: id, name: (meta && meta.name) || '', type, poster: (meta && meta.poster) || null, posterShape: 'poster',
+      removed: true, temp: true, _ctime: now, _mtime: now,
+      state: { lastWatched: null, timeWatched: 0, timeOffset: 0, overallTimeWatched: 0, timesWatched: 0, flaggedWatched: 0, duration: 0, video_id: null, watched: null, noNotif: false },
+      behaviorHints: { defaultVideoId: type === 'movie' ? id : null, featuredVideoId: null, hasScheduledVideos: false }
+    };
+  },
+  /** The item as Stremio has it right now (another device may have changed it), else ours, else a new one. */
+  async fresh(type, id, meta) {
+    let it = null;
+    try { const got = await this.call('datastoreGet', { authKey: this.key(), collection: 'libraryItem', ids: [id], all: false }); it = Array.isArray(got) && got[0] ? got[0] : null; }
+    catch (e) { if (!this.on()) throw e; it = this.item(id); }
+    if (!it) it = this.blank(type, id, meta);
+    it.state = Object.assign(this.blank(type, id).state, it.state || {});
+    return it;
+  },
+  async put(it) {
+    it._mtime = new Date().toISOString();
+    await this.call('datastorePut', { authKey: this.key(), collection: 'libraryItem', changes: [it] });
+    this.lib = (this.lib || []).filter(i => i._id !== it._id).concat([it]);
+    this.save();
+    this.changed();
+  },
+
+  async setSaved(type, meta, on) {
+    const it = await this.fresh(type, meta.id, meta);
+    it.removed = !on;
+    it.temp = false;
+    if (!it.name) it.name = meta.name || '';
+    if (!it.poster) it.poster = meta.poster || null;
+    await this.put(it);
+  },
+
+  /** What the player reported when it closed: {link, file, sec, len, watched}. Saves the place to Stremio the way Stremio's
+      own player does: past 70% counts as watched, and in the credits it moves on to the next episode. */
+  async played(m) {
+    if (!this.on() || !m || !(m.len > 0)) return;
+    const ctx = Plays.find(m.link, m.file);
+    if (!ctx || !/^tt\d+$/.test(ctx.imdb || '')) return;
+    const type = ctx.type === 'series' ? 'series' : 'movie';
+    if (type === 'series' && (ctx.season == null || ctx.episode == null)) return;
+    let meta = null;
+    try { meta = await Addons.meta(type, ctx.imdb); } catch (e) { /* saved without the episode list */ }
+    const it = await this.fresh(type, ctx.imdb, meta);
+    const s = it.state, vid = this.vid(Object.assign({}, ctx, { type }));
+    const ms = Math.round(m.sec * 1000), dur = Math.round(m.len * 1000);
+    if (s.video_id !== vid) { s.overallTimeWatched += s.timeWatched; s.timeWatched = 0; s.flaggedWatched = 0; s.video_id = vid; s.timeOffset = 0; }
+    const gain = Math.max(0, ms - (s.timeOffset || 0));
+    s.timeWatched += gain;
+    s.overallTimeWatched += gain;
+    s.timeOffset = ms;
+    s.duration = dur;
+    s.lastWatched = new Date().toISOString();
+    const credits = !!m.watched || ms > dur * 0.9;
+    if (!s.flaggedWatched && (s.timeWatched > dur * 0.7 || credits)) {
+      s.flaggedWatched = 1;
+      s.timesWatched = (s.timesWatched || 0) + 1;
+      if (type === 'series' && meta) {
+        const ids = WatchedBits.order(meta);
+        const flags = await WatchedBits.read(s.watched, ids);
+        const i = ids.indexOf(vid);
+        if (flags && i >= 0) { flags[i] = true; s.watched = await WatchedBits.write(flags, ids); }
+      }
+    }
+    if (credits) {
+      s.timeOffset = 0;
+      const next = type === 'series' && meta ? this.after(meta, vid) : null;
+      if (next) { s.overallTimeWatched += s.timeWatched; s.timeWatched = 0; s.flaggedWatched = 0; s.video_id = next; s.timeOffset = 1; }
+    }
+    if (!it.name && meta) it.name = meta.name || '';
+    if (!it.poster && meta) it.poster = meta.poster || null;
+    await this.put(it);
+  },
+  /** The episode after vid that has aired (specials last), or null. */
+  after(meta, vid) {
+    const vids = (meta.videos || []).filter(v => v.season != null).slice()
+      .sort((a, b) => ((a.season === 0) - (b.season === 0)) || a.season - b.season || (a.episode || a.number) - (b.episode || b.number));
+    const i = vids.findIndex(v => String(v.id) === vid);
+    const n = i >= 0 ? vids[i + 1] : null;
+    return n && !(n.released && Date.parse(n.released) > Date.now()) && n.season !== 0 ? String(n.id) : null;
+  },
+
+  /** Adds the account's add-ons that provide streams to RD Wave's sources. Returns how many were new. */
+  async importAddons() {
+    const r = await this.call('addonCollectionGet', { type: 'AddonCollectionGet', authKey: this.key(), update: true });
+    let added = 0;
+    for (const d of (r && r.addons) || []) {
+      const url = d && d.transportUrl, m = (d && d.manifest) || {};
+      if (!url || !/^https?:\/\//i.test(url) || /^https?:\/\/(127\.0\.0\.1|localhost)[:/]/i.test(url)) continue;   // Stremio's own local add-ons need Stremio
+      if (!m.id || !addonServes(m, 'stream') || Addons.list.some(a => a.url === url)) continue;
+      Addons.list.push({ url, base: url.replace(/\/manifest\.json$/i, ''),
+        manifest: { id: m.id, name: m.name, version: m.version, description: m.description, logo: m.logo, resources: m.resources, types: m.types, idPrefixes: m.idPrefixes } });
+      added++;
+    }
+    if (added) Addons.save();
+    return added;
+  }
+};
+Host.on('played', m => Stremio.played(m).catch(e => console.warn('Stremio:', e.message)));
+
+// No sound after switching to another window, and sound again on coming back (it always starts with
+// sound). The PC app says when that changes (the page's own focus events miss it whenever the video
+// or a dialog has the keyboard); in a plain browser tab the tab's focus is enough. On the phone, the
+// app going to the background already stops it.
+if (Host.kind === 'pc') Host.on('focus', m => Sound.setFocused(!!m.on));
+else if (Host.kind === 'web') {
+  addEventListener('blur', () => Sound.setFocused(false));
+  addEventListener('focus', () => Sound.setFocused(true));
+}
+window.onPlayed = m => Host.emit(Object.assign({ type: 'played' }, typeof m === 'string' ? JSON.parse(m) : m));   // the Android app calls this
+window.onPlayerClosed = () => Host.emit({ type: 'cinema', on: false });   // the phone's player closed: stop looking for a next episode
+
+/** Stremio's sign-in by code: confirm it on any device signed in to Stremio. */
+async function stremioByCode() {
+  let r;
+  try { r = await Stremio.linkStart(); } catch (e) { fail(e); return false; }
+  let stop = false;
+  return modal(done => {
+    const finish = v => { stop = true; done(v); };
+    const st = h('div.dimtext', { style: { marginTop: '14px', minHeight: '20px' } }, h('span.spinner'), ' Waiting for you to confirm it…');
+    (async () => {
+      const until = Date.now() + 10 * 60e3;
+      while (!stop && Date.now() < until) {
+        await new Promise(ok => setTimeout(ok, 3000));
+        if (stop) return;
+        let key = null;
+        try { key = await Stremio.linkRead(r.code); } catch (e) { /* not yet, or a hiccup */ }
+        if (key && !stop) {
+          st.textContent = 'Signing in…';
+          await Stremio.useKey(key);
+          toast('Signed in to Stremio.');
+          finish(true);
+          return;
+        }
+      }
+      if (!stop) st.textContent = 'That code has expired. Close this and get a new one.';
+    })();
+    return h('div.box.panel.stlink', null,
+      h('h2', null, 'Sign in to Stremio'),
+      h('p', null, 'On a phone or computer where you\'re signed in to Stremio, open this link (or scan the code) and confirm:'),
+      h('div.stcode', null, h('img.qr', { src: art(r.qrcode), alt: '' }),
+        h('div', null, h('div.code', null, r.code), h('button.linkish.f', { onclick: () => Host.openUrl(r.link) }, r.link.replace(/^https?:\/\//, '')))),
+      st,
+      h('div.acts', { style: { marginTop: '18px' } }, btn('quiet', null, 'Cancel', () => finish(false))));
+  });
+}
+
+/** Stremio's sign-in with email and password, typed here and sent only to Stremio. */
+function stremioByPassword() {
+  return modal(done => {
+    const email = h('input.field.f', { type: 'email', placeholder: 'Email', autocomplete: 'username', spellcheck: false });
+    const pass = h('input.field.f', { type: 'password', placeholder: 'Password', autocomplete: 'current-password' });
+    const note = h('div.dimtext', { style: { minHeight: '20px', marginTop: '12px', fontSize: '13px' } });
+    let busy = false;
+    const go = async () => {
+      if (busy) return;
+      if (!email.value.trim() || !pass.value) { note.textContent = 'Type your email and password.'; return; }
+      busy = true;
+      note.style.color = '';
+      note.textContent = 'Signing in…';
+      try { await Stremio.signIn(email.value.trim(), pass.value); toast('Signed in to Stremio.'); done(true); }
+      catch (e) { note.textContent = e.message; note.style.color = 'var(--bad)'; }
+      finally { busy = false; }
+    };
+    pass.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+    email.addEventListener('keydown', e => { if (e.key === 'Enter') pass.focus(); });
+    return h('div.box.panel', null,
+      h('h2', null, 'Sign in to Stremio'),
+      h('p', null, 'Your password goes only to Stremio. RD Wave keeps the sign-in Stremio gives back, not the password. (Signed up with Facebook or Apple? Use a code instead.)'),
+      h('div', { style: { display: 'grid', gap: '10px', marginTop: '14px' } }, email, pass), note,
+      h('div.acts', null, btn('quiet', null, 'Cancel', () => done(false)), btn('primary', null, 'Sign in', go)));
+  });
+}
+
+/** The host's own Gemini key, for pop quizzes in rooms. It stays on this device and goes only to Google. */
+// ------------------------------------------------------------------ how subtitles look (both players use VLC's text renderer)
+
+const SubStyle = {
+  DEFAULT: { color: '#ffffff', opacity: 100, size: 100, bold: false, outline: 'normal', outlineColor: '#000000', outlineOpacity: 100, shadow: true, box: 0, boxColor: '#000000' },
+  OUTLINES: { none: 'None', thin: 'Thin', normal: 'Normal', thick: 'Thick' },
+  TEXT_COLORS: [['#ffffff', 'White'], ['#fff3a3', 'Soft yellow'], ['#ffd60a', 'Yellow'], ['#d9d9d9', 'Light grey'], ['#8ee6ff', 'Cyan'], ['#a8f0a0', 'Green'], ['#ffb3d1', 'Pink']],
+  EDGE_COLORS: [['#000000', 'Black'], ['#3a3a3a', 'Dark grey'], ['#0b1a3a', 'Navy'], ['#ffffff', 'White']],
+
+  get() {
+    const s = Object.assign({}, this.DEFAULT, Settings.subStyle || {});
+    const hex = v => /^#[0-9a-f]{6}$/i.test(v || '');
+    if (!hex(s.color)) s.color = this.DEFAULT.color;
+    if (!hex(s.outlineColor)) s.outlineColor = this.DEFAULT.outlineColor;
+    if (!hex(s.boxColor)) s.boxColor = this.DEFAULT.boxColor;
+    if (!this.OUTLINES[s.outline]) s.outline = 'normal';
+    const clamp = (v, a, b, d) => { v = Number(v); return isFinite(v) ? Math.max(a, Math.min(b, Math.round(v))) : d; };
+    s.opacity = clamp(s.opacity, 10, 100, 100);
+    s.outlineOpacity = clamp(s.outlineOpacity, 0, 100, 100);
+    s.box = clamp(s.box, 0, 100, 0);
+    s.size = clamp(s.size, 50, 250, 100);
+    s.bold = !!s.bold;
+    s.shadow = s.shadow !== false;
+    return s;
+  },
+  set(patch) {
+    Settings.subStyle = Object.assign(this.get(), patch);
+    saveSettings();
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.send(), 250);
+  },
+  reset() { Settings.subStyle = Object.assign({}, this.DEFAULT); saveSettings(); this.send(); },
+  isDefault() { const s = this.get(); return Object.keys(this.DEFAULT).every(k => s[k] === this.DEFAULT[k]); },
+
+  /** To the players: the PC keeps it in player.json, the phone in its settings. Both use it from the next video on. */
+  send() {
+    const json = JSON.stringify(this.get());
+    if (json === this.sent) return;
+    this.sent = json;
+    if (Host.kind === 'pc') Host.pc('prefs', { subStyle: json }).catch(() => { this.sent = null; });
+    else if (Host.android && Host.android.subStyle) Host.android.subStyle(json);
+  },
+
+  rgba(hex, pct) {
+    const n = parseInt(hex.slice(1), 16);
+    return 'rgba(' + (n >> 16) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + (pct / 100) + ')';
+  },
+
+  /** The sample line in Settings, drawn the way VLC will draw it. */
+  paint(el) {
+    const s = this.get();
+    const w = { none: 0, thin: 1, normal: 1.6, thick: 2.6 }[s.outline];
+    const sh = [];
+    if (w > 0) {
+      const c = this.rgba(s.outlineColor, s.outlineOpacity);
+      for (let a = 0; a < 16; a++) sh.push((Math.cos(a * Math.PI / 8) * w).toFixed(2) + 'px ' + (Math.sin(a * Math.PI / 8) * w).toFixed(2) + 'px 0 ' + c);
+    }
+    if (s.shadow) sh.push((w + 1.5) + 'px ' + (w + 1.5) + 'px 2px rgba(0,0,0,.5)');
+    el.style.color = this.rgba(s.color, s.opacity);
+    el.style.fontSize = (19 * s.size / 100).toFixed(1) + 'px';
+    el.style.fontWeight = s.bold ? '700' : '400';
+    el.style.textShadow = sh.join(', ') || 'none';
+    el.style.background = s.box > 0 ? this.rgba(s.boxColor, s.box) : 'transparent';
+  }
+};
+
+function subStyleSection() {
+  const sec = h('div.section');
+  const draw = () => {
+    const s = SubStyle.get();
+    sec.innerHTML = '';
+    const line = h('span.ss-line', null, 'The keeper never left the lighthouse.');
+    SubStyle.paint(line);
+    const repaint = () => { SubStyle.paint(line); reset.disabled = SubStyle.isDefault(); };
+    const change = patch => { SubStyle.set(patch); repaint(); };
+
+    const colors = (list, key) => {
+      const row = h('div.ss-colors');
+      const pick = h('input.ss-pick', { type: 'color', value: s[key], title: 'Any colour', 'aria-label': 'Any colour' });
+      const mark = v => row.querySelectorAll('.ss-dot').forEach(d => d.classList.toggle('on', d.dataset.v === v));
+      list.forEach(([v, name]) => row.append(h('button.ss-dot.f' + (s[key] === v ? '.on' : ''), {
+        title: name, 'aria-label': name, 'data-v': v, style: { background: v },
+        onclick: () => { pick.value = v; mark(v); change({ [key]: v }); }
+      })));
+      pick.addEventListener('input', () => { mark(pick.value); change({ [key]: pick.value }); });
+      row.append(pick);
+      return row;
+    };
+    const slider = (key, min, max, unit, label) => {
+      const val = h('span.ss-val', null, s[key] + unit);
+      const r = h('input.range', { type: 'range', min: String(min), max: String(max), step: '5', value: String(s[key]), 'aria-label': label });
+      r.addEventListener('input', () => { val.textContent = r.value + unit; SubStyle.set({ [key]: Number(r.value) }); repaint(); });
+      return h('div.inline', null, r, val);
+    };
+    const chips = (key, options) => {
+      const wrap = h('div.seg');
+      Object.keys(options).forEach(k => wrap.append(h('button.chip.f' + (s[key] === k ? '.on' : ''), {
+        onclick: e => { wrap.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c === e.currentTarget)); change({ [key]: k }); }
+      }, options[k])));
+      return wrap;
+    };
+    const onOff = (key, label) => {
+      const b = h('button.chip.f' + (s[key] ? '.on' : ''), {
+        onclick: () => { const v = !SubStyle.get()[key]; b.classList.toggle('on', v); b.textContent = v ? 'On' : 'Off'; change({ [key]: v }); }
+      }, s[key] ? 'On' : 'Off');
+      return h('div.inline', null, b, h('span.dimtext', null, label));
+    };
+    const row = (name, ...kids) => h('div.ss-row', null, h('div.ss-name', null, name), h('div.ss-ctl', null, ...kids));
+
+    const reset = btn('', 'refresh', 'Back to normal', () => { SubStyle.reset(); draw(); });
+    reset.disabled = SubStyle.isDefault();
+
+    sec.append(h('h3', null, 'Subtitles'),
+      h('div.dimtext', null, 'How subtitles look in RD Wave\'s player' + (Host.kind === 'android' ? '' : ' on this PC') + ', from the next video you open. Subtitles that come with their own styling (anime, mostly) keep it.'),
+      h('div.ss-preview', null, h('div.ss-scene'), line),
+      row('Text colour', colors(SubStyle.TEXT_COLORS, 'color')),
+      row('Text opacity', slider('opacity', 10, 100, '%', 'Text opacity')),
+      row('Size', slider('size', 50, 250, '%', 'Size')),
+      row('Bold', onOff('bold', '')),
+      row('Outline', chips('outline', SubStyle.OUTLINES)),
+      row('Outline colour', colors(SubStyle.EDGE_COLORS, 'outlineColor')),
+      row('Outline opacity', slider('outlineOpacity', 0, 100, '%', 'Outline opacity')),
+      row('Shadow', onOff('shadow', '')),
+      row('Background box', slider('box', 0, 100, '%', 'Background box opacity')),
+      row('Box colour', colors(SubStyle.EDGE_COLORS, 'boxColor')),
+      h('div', { style: { marginTop: '14px' } }, reset));
+  };
+  draw();
+  return sec;
+}
+
+// ------------------------------------------------------------------ updates (the newest release on GitHub, installed from inside the app)
+
+const Updates = {
+  repo() { return CFG.updateRepo || 'X2NON/rd-wave'; },
+  api() { return CFG.updateApi || 'https://api.github.com/repos/' + this.repo() + '/releases/latest'; },
+  page() { return 'https://github.com/' + this.repo() + '/releases/latest'; },
+  can() { return Host.kind === 'pc' || (Host.kind === 'android' && Host.android && !!Host.android.update); },
+  info: null,
+
+  /** "3.14" vs "3.9": compared number by number. */
+  newer(a, b) {
+    const pa = String(a || '').match(/\d+/g) || [], pb = String(b || '').match(/\d+/g) || [];
+    for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+      const x = +(pa[i] || 0), y = +(pb[i] || 0);
+      if (x !== y) return x > y;
+    }
+    return false;
+  },
+
+  /**
+   * What's newest for this device. The release's notes carry a hidden note saying which version each app is at
+   * and each file's SHA-256: <!-- wave-update {"pc":{...},"android":{...}} -->. Checked at most every six hours.
+   */
+  async check(force) {
+    if (!this.can()) return null;
+    const cached = Store.get('wave.update', null);
+    if (!force && cached && Date.now() - (cached.at || 0) < 6 * 3600e3) return (this.info = cached.info || null);
+    const r = await Host.json(this.api(), { headers: { Accept: 'application/vnd.github+json' } });
+    const m = /<!--\s*wave-update\s*(\{[\s\S]*?\})\s*-->/.exec(r.body || '');
+    let man = null;
+    try { man = m ? JSON.parse(m[1]) : null; } catch (e) { man = null; }
+    const mine = man && man[Host.kind === 'pc' ? 'pc' : 'android'];
+    let info = null;
+    if (mine && mine.version) {
+      const asset = (r.assets || []).find(a => a.name === mine.asset);
+      info = {
+        version: String(mine.version), size: mine.size || (asset && asset.size) || 0,
+        sha256: mine.sha256 || (asset && asset.digest) || '',
+        url: asset ? asset.browser_download_url : '',
+        notes: String(r.body || '').replace(/<!--[\s\S]*?-->/g, '').trim().slice(0, 700),
+        date: r.published_at || ''
+      };
+    }
+    Store.set('wave.update', { at: Date.now(), info });
+    return (this.info = info);
+  },
+  available() { return !!(this.info && this.info.url && this.newer(this.info.version, CFG.version)); },
+
+  /** Downloads it, checks it and installs it; tell(state) hears how it's going. */
+  async install(tell) {
+    const u = this.info;
+    if (!u || !u.url) throw new Error('No update found.');
+    const start = Host.kind === 'pc'
+      ? () => Host.pc('update/start', { url: u.url, sha256: u.sha256, size: u.size, version: u.version })
+      : async () => { const j = JSON.parse(Host.android.update(u.url, u.sha256, String(u.size || 0), u.version)); if (j.ok === false) throw new Error(j.error); return j; };
+    const poll = Host.kind === 'pc' ? () => Host.pc('update/state') : async () => JSON.parse(Host.android.updateState());
+    let st = await start();
+    for (;;) {
+      tell(st);
+      if (st.state === 'error') throw new Error(st.error || 'The update failed.');
+      if (st.state === 'done' || st.state === 'ready') return st;
+      if (st.state === 'installing' && Host.kind === 'android') { await sleep(1500); }
+      await sleep(600);
+      try { st = await poll(); }
+      catch (e) { if (Host.kind === 'pc' && st.state === 'starting') return st; throw e; }   // the installer has closed the app
+    }
+  },
+
+  /** Once per new version: a word on starting, so nobody has to go looking. */
+  async quietly() {
+    try {
+      await this.check(false);
+      if (!this.available() || Store.get('wave.updateTold', '') === this.info.version) return;
+      Store.set('wave.updateTold', this.info.version);
+      toast('RD Wave ' + this.info.version + ' is out. Settings → About to update.');
+    } catch (e) { console.warn('update check:', e.message); }
+  }
+};
+
+function aboutSection() {
+  const sec = h('div.section');
+  const kind = Host.kind === 'pc' ? 'Windows' : Host.kind === 'android' ? 'Android' : 'browser';
+  const draw = (busy, note, bad) => {
+    sec.innerHTML = '';
+    sec.append(h('h3', null, 'About'), h('div.faint', null, 'RD Wave ' + CFG.version + ' · ' + kind + ' · catalogue by Cinemeta'));
+    if (!Updates.can()) return;
+    const u = Updates.info;
+    const msg = h('div.dimtext', { style: { minHeight: '20px', marginTop: '10px', fontSize: '13px' } });
+    if (note) { msg.textContent = note; if (bad) msg.style.color = 'var(--bad)'; }
+    else if (Updates.available()) msg.textContent = 'RD Wave ' + u.version + ' is out' + (u.size >= 1048576 ? ' (' + Math.round(u.size / 1048576) + ' MB)' : '') + '.';
+    else if (u && !busy) msg.textContent = 'You have the newest version.';
+    sec.append(msg);
+    if (Updates.available() && u.notes && !busy) sec.append(h('div.faint', { style: { whiteSpace: 'pre-wrap', fontSize: '12px', marginTop: '6px', maxWidth: '560px' } }, u.notes));
+    const row = h('div.inline', { style: { gap: '10px', marginTop: '12px', flexWrap: 'wrap' } });
+    if (Updates.available()) row.append(btn('primary', 'down', busy ? 'Updating…' : 'Update to ' + u.version, async () => {
+      if (busy) return;
+      const ok = Host.kind === 'pc'
+        ? await confirmBox('Update RD Wave now?', 'RD Wave downloads ' + u.version + ' from GitHub, closes for a moment and opens again. Downloads pause and pick up where they left off. A video playing now stops.', 'Update')
+        : await confirmBox('Update RD Wave now?', 'RD Wave downloads ' + u.version + ' from GitHub, then Android asks you to install it. The first time, Android asks you to let RD Wave install apps: allow it, then come back.', 'Update');
+      if (!ok) return;
+      draw(true, 'Starting…');
+      try {
+        await Updates.install(st => {
+          const pct = st.total > 0 ? ' ' + Math.floor(st.got * 100 / st.total) + '%' : '';
+          draw(true, st.state === 'downloading' ? 'Downloading ' + u.version + '…' + pct
+            : st.state === 'verifying' ? 'Checking the download…'
+            : st.state === 'starting' ? 'Installing. RD Wave closes and opens again in a moment…'
+            : st.state === 'installing' ? 'Android is asking you to install it.'
+            : st.state === 'ready' ? 'Downloaded and checked (test copy: not installed).' : 'Working…');
+        });
+      } catch (e) { draw(false, e.message, true); }
+    }));
+    if (!busy) row.append(btn('', 'refresh', 'Check for updates', async () => {
+      draw(true, 'Asking GitHub…');
+      try { await Updates.check(true); draw(false); }
+      catch (e) { draw(false, 'Couldn\'t reach GitHub (' + e.message + ').' + (Host.kind === 'pc' ? ' In mainland China it may need your proxy on.' : ''), true); }
+    }), btn('', 'link', 'Releases', () => Host.openUrl(Updates.page())));
+    sec.append(row);
+  };
+  draw();
+  if (Updates.can() && !Updates.info) Updates.check(false).then(() => { if (sec.isConnected) draw(); }).catch(() => null);
+  return sec;
+}
+
+function geminiSection() {
+  const sec = h('div.section');
+  const where = Host.kind === 'pc' ? 'PC' : 'phone';
+  const draw = () => {
+    sec.innerHTML = '';
+    if (typeof QuizAI === 'undefined') return;
+    const using = QuizAI.pick();
+    const picked = QuizAI.choice() || (using === Claude ? 'claude' : 'gemini');
+    const choose = h('div.seg', { style: { marginTop: '12px' } });
+    [['gemini', 'Gemini (free key)'], ['claude', 'Claude (your API key)']].forEach(([id, label]) =>
+      choose.append(h('button.chip.f' + (picked === id ? '.on' : ''), { onclick: () => { QuizAI.setChoice(id); draw(); } }, label)));
+    sec.append(h('h3', null, 'Pop quiz'),
+      h('div.dimtext', null, 'When you host a room, an AI can quiz everyone about the film so far, from its dialogue and a few pictures. Only the host needs a key. It stays on this ' + where + ' and goes only to the AI\'s maker. In mainland China it works only with your proxy on.'),
+      choose);
+    const ai = picked === 'claude' ? Claude : Gemini;
+    const maker = ai === Claude ? 'Anthropic' : 'Google';
+    sec.append(h('div.dimtext', { style: { marginTop: '10px', fontSize: '13px' } }, ai === Claude
+      ? 'Create a key at platform.claude.com (API keys). Anthropic bills it per quiz to your Claude Console account, separate from a claude.ai subscription. Anthropic doesn\'t train on what\'s sent through the API.'
+      : 'Create a key free at aistudio.google.com (Get API key). On the free tier Google may use what\'s sent to improve its products.'));
+    if (ai === Claude) {
+      const models = h('div.seg', { style: { marginTop: '10px' } });
+      Claude.MODELS.forEach(m => models.append(h('button.chip.f' + (Claude.model() === m.id ? '.on' : ''), { title: m.note, onclick: () => { Claude.setModel(m.id); draw(); } }, m.name)));
+      const cur = Claude.MODELS.find(m => m.id === Claude.model());
+      sec.append(models, h('div.faint', { style: { marginTop: '6px', fontSize: '12px' } }, cur.name + ': ' + cur.note + '.'));
+    }
+    const note = h('div.dimtext', { style: { minHeight: '20px', marginTop: '10px', fontSize: '13px' } });
+    if (ai.key()) {
+      note.textContent = ai.label + ' key saved (ending ' + ai.key().slice(-4) + ').' + (using && using !== ai ? '' : ' Quizzes use ' + ai.label + '.');
+      sec.append(note, h('div.inline', { style: { gap: '10px', marginTop: '12px', flexWrap: 'wrap' } },
+        btn('', 'refresh', 'Check key', async () => {
+          note.style.color = ''; note.textContent = 'Asking ' + maker + '…';
+          try { const m = await ai.check(); note.textContent = 'The key works. Quizzes will use ' + m + '.'; note.style.color = 'var(--good)'; }
+          catch (e) { note.textContent = e.message; note.style.color = 'var(--bad)'; }
+        }),
+        btn('danger', null, 'Remove key', () => { ai.setKey(''); draw(); })));
+      return;
+    }
+    if (using && using !== ai) note.textContent = 'No ' + ai.label + ' key yet, so quizzes use ' + using.label + '.';
+    const field = h('input.field.f', { type: 'password', placeholder: 'Paste your ' + ai.label + ' API key', autocomplete: 'off', spellcheck: false, style: { maxWidth: '420px' } });
+    const save = async () => {
+      const k = field.value.trim();
+      if (!k) { note.textContent = 'Paste the key first.'; return; }
+      ai.setKey(k);
+      QuizAI.setChoice(picked);
+      note.style.color = ''; note.textContent = 'Checking it with ' + maker + '…';
+      try { const m = await ai.check(); toast(ai.label + ' key saved. Quizzes will use ' + m + '.'); draw(); }
+      catch (e) { if (e.key) ai.setKey(''); note.textContent = e.message + (e.key ? '' : ' The key is saved anyway; check it again later.'); note.style.color = 'var(--bad)'; if (!e.key) setTimeout(draw, 4000); }
+    };
+    field.addEventListener('keydown', e => { if (e.key === 'Enter') save(); });
+    sec.append(h('div.inline', { style: { gap: '10px', marginTop: '14px', flexWrap: 'wrap' } }, field, btn('primary', null, 'Save key', save)), note);
+  };
+  draw();
+  return sec;
+}
+
+function stremioSection() {
+  const sec = h('div.section');
+  const draw = () => {
+    sec.innerHTML = '';
+    sec.append(h('h3', null, 'Stremio'));
+    if (!Stremio.on()) {
+      sec.append(h('div.dimtext', null, 'Sign in with your Stremio account to see your library and Continue Watching here, with watched episodes ticked. What you watch in RD Wave is saved back to Stremio, so you can pick it up there too.'),
+        h('div.inline', { style: { gap: '10px', marginTop: '14px', flexWrap: 'wrap' } },
+          btn('primary', 'link', 'Sign in with a code', async () => { if (await stremioByCode()) draw(); }),
+          btn('', null, 'Email and password', async () => { if (await stremioByPassword()) draw(); })));
+      return;
+    }
+    const info = h('div.dimtext');
+    const say = () => {
+      const n = Stremio.lib ? Stremio.saved('movie').length + Stremio.saved('series').length : null;
+      info.textContent = 'Signed in' + (Stremio.auth && Stremio.auth.email ? ' as ' + Stremio.auth.email : '') + '.' + (n != null ? ' ' + n + (n === 1 ? ' title' : ' titles') + ' in your library.' : ' Getting your library…');
+    };
+    say();
+    Stremio.watch(() => { if (!info.isConnected) return false; if (Stremio.on()) say(); else draw(); return true; });
+    sec.append(info,
+      h('div.inline', { style: { gap: '10px', marginTop: '14px', flexWrap: 'wrap' } },
+        btn('', 'refresh', 'Sync now', async () => { try { await Stremio.sync(); toast('Up to date with Stremio.'); draw(); } catch (e) { fail(e); } }),
+        btn('', 'plus', 'Use my Stremio add-ons', async () => {
+          try { const k = await Stremio.importAddons(); toast(k ? 'Added ' + k + (k === 1 ? ' source' : ' sources') + ' from Stremio.' : 'No new sources: RD Wave already has your Stremio add-ons that give streams.'); }
+          catch (e) { fail(e); }
+        }),
+        btn('danger', null, 'Sign out', async () => {
+          if (!await confirmBox('Sign out of Stremio?', 'Your library stays in your Stremio account. RD Wave stops showing it and stops saving what you watch to it.', 'Sign out', true)) return;
+          Stremio.signOut();
+          draw();
+        })));
+  };
+  draw();
+  return sec;
+}
+
+/** On a film's or series' page: in your Stremio library or not, and (films) where you got to. */
+function stremioLine(type, m) {
+  const line = h('div.stline');
+  const draw = () => {
+    line.innerHTML = '';
+    const it = Stremio.item(m.id);
+    const inLib = !!(it && !it.removed && !it.temp);
+    const b = h('button.chip.f' + (inLib ? '.on' : ''), {
+      onclick: async () => {
+        b.disabled = true;
+        try { await Stremio.setSaved(type, m, !inLib); toast(inLib ? 'Removed from your Stremio library.' : 'Added to your Stremio library.'); }
+        catch (e) { fail(e); b.disabled = false; }
+      }
+    }, inLib ? '✓ In your library' : '+ Add to library');
+    line.append(b);
+    const st = it && it.state;
+    if (type === 'movie' && st) {
+      if (st.timeOffset > 1000 && st.video_id === m.id) line.append(h('span.dimtext', null, 'Stopped at ' + clock(st.timeOffset / 1000) + (st.duration ? ' of ' + clock(st.duration / 1000) : '')));
+      else if (st.timesWatched > 0 || st.flaggedWatched) line.append(h('span.dimtext', null, '✓ Watched'));
+    }
+  };
+  draw();
+  Stremio.watch(() => { if (!line.isConnected) return false; draw(); return true; });
+  return line;
+}
+
+/** Mouse arrows at both ends of a ribbon: a row has no scrollbar, and the wheel scrolls the page,
+ *  so without them a mouse could only reach further along by pointing at the last poster, and never back. */
+function nudges(shelfEl, row) {
+  const arrow = (dir, glyph) => {
+    const b = h('button.nudge.' + dir, { type: 'button', tabindex: '-1', 'aria-label': dir === 'left' ? 'Scroll back' : 'Scroll on' }, glyph);
+    b.addEventListener('click', e => { e.stopPropagation(); row.scrollBy({ left: (dir === 'left' ? -1 : 1) * Math.max(200, row.clientWidth * .8), behavior: Settings.calm ? 'auto' : 'smooth' }); Sound.play('cursor', 0.7); });
+    // the wheel over an arrow moves along the row
+    b.addEventListener('wheel', e => { e.preventDefault(); row.scrollBy({ left: (e.deltaY || e.deltaX) * 2, behavior: 'auto' }); }, { passive: false });
+    return b;
+  };
+  const l = arrow('left', '‹'), r = arrow('right', '›');
+  const sync = () => {
+    l.classList.toggle('off', row.scrollLeft < 8);
+    r.classList.toggle('off', row.scrollLeft + row.clientWidth > row.scrollWidth - 8);
+  };
+  row.addEventListener('scroll', sync, { passive: true });
+  shelfEl.addEventListener('mouseenter', sync);
+  new MutationObserver(sync).observe(row, { childList: true });
+  shelfEl.classList.add('nudged');
+  shelfEl.append(l, r);
+  sync();
+}
+
+/** A shelf from the Stremio library (Continue Watching, or your library), with how far you got under each poster. */
+function stremioShelf(type, title, pick, info) {
+  const row = h('div.row');
+  const el = h('section.shelf.stremio', null, h('h2', null, title), row);
+  nudges(el, row);
+  const fill = () => {
+    const items = pick();
+    el.hidden = !items.length;
+    row.innerHTML = '';
+    items.slice(0, 40).forEach(i => {
+      const p = poster(type, { id: i._id, name: i.name, poster: i.poster, type: i.type }, info);
+      const s = i.state || {};
+      if (s.timeOffset > 1 && s.duration > 0) p.append(h('div.prog', null, h('i', { style: { width: Math.min(100, s.timeOffset / s.duration * 100) + '%' } })));
+      if (type === 'series' && s.video_id) {
+        const m = /:(\d+):(\d+)$/.exec(s.video_id);
+        if (m) p.append(h('div.epbadge', null, 'S' + m[1] + ' E' + m[2]));
+      }
+      row.append(p);
+    });
+    return true;
+  };
+  fill();
+  Stremio.watch(() => (el.isConnected ? fill() : false));   // the view is on screen before any sync finishes
+  return el;
+}
+
+// ------------------------------------------------------------------ icons (line art, drawn here)
+
+const ICON = {
+  search: '<circle cx="15" cy="15" r="8.5"/><path d="M21.5 21.5 28 28"/>',
+  film: '<rect x="5" y="7" width="24" height="20" rx="3"/><path d="M5 13h24M5 21h24M11 7v20M23 7v20"/>',
+  tv: '<rect x="4" y="8" width="26" height="17" rx="3"/><path d="M12 30h10M17 25v5M13 3l4 5 4-5"/>',
+  // symmetric about x = 17 and spanning y 8–26, so it sits in the middle of its box; the arrow is on the cloud's centre line
+  cloud: '<path d="M9 26h16a5 5 0 0 0 0-10A8 8 0 0 0 9 16a5 5 0 0 0 0 10Z"/><path d="M17 13v9m-3.5-3.5L17 22l3.5-3.5"/>',
+  plug: '<path d="M13 4v7M21 4v7M9 11h16v5a8 8 0 0 1-16 0v-5ZM17 24v6"/>',
+  gear: '<circle cx="17" cy="17" r="4"/><path d="M17 4v3.5M17 26.5V30M4 17h3.5M26.5 17H30M7.8 7.8l2.5 2.5M23.7 23.7l2.5 2.5M7.8 26.2l2.5-2.5M23.7 10.3l2.5-2.5"/>',
+  play: '<path d="M8 5.5v13l10.5-6.5L8 5.5Z"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  down: '<path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/>',
+  back: '<path d="M15 5 8 12l7 7"/>',
+  trash: '<path d="M5 7h14M10 7V5h4v2M7 7l1 13h8l1-13"/>',
+  link: '<path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1"/>',
+  copy: '<rect x="8" y="8" width="11" height="11" rx="2"/><path d="M5 15V6a1 1 0 0 1 1-1h9"/>',
+  refresh: '<path d="M19 12a7 7 0 1 1-2.05-4.95M19 5v4h-4"/>',
+  pause: '<path d="M8.5 5.5v13M15.5 5.5v13"/>',
+  folder: '<path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/>',
+  wave: '<path d="M3 12c2.2-4 4.4-4 6.6 0s4.4 4 6.6 0 3.3-3 4.8-1.5"/>',
+  dl: '<path d="M17 4v17m-7-7 7 7 7-7"/><path d="M5 24v3a3 3 0 0 0 3 3h18a3 3 0 0 0 3-3v-3"/>',
+  // watch together (people: the spine's 34 box; the rest: 24)
+  people: '<circle cx="13" cy="12" r="4.5"/><path d="M4.5 27c.9-5.2 4.2-8.2 8.5-8.2s7.6 3 8.5 8.2"/><circle cx="23.5" cy="13.5" r="3.6"/><path d="M22.6 19.2c4.2-.4 7.3 2.4 7.9 6.8"/>',
+  group: '<circle cx="9" cy="8.5" r="3.2"/><path d="M3 19.5c.6-3.7 3-5.8 6-5.8s5.4 2.1 6 5.8"/><circle cx="16.8" cy="9.6" r="2.6"/><path d="M16.2 13.7c2.9-.3 5 1.6 5.5 4.8"/>',
+  door: '<path d="M14 4H6.5A1.5 1.5 0 0 0 5 5.5v13A1.5 1.5 0 0 0 6.5 20H14"/><path d="M11 12h10m-3.5-3.5L21 12l-3.5 3.5"/>',
+  broadcast: '<circle cx="12" cy="12" r="2"/><path d="M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7M5.6 5.6a9 9 0 0 0 0 12.8M18.4 5.6a9 9 0 0 1 0 12.8"/>',
+  upload: '<path d="M12 19V8m-5 5 5-5 5 5M5 4h14"/>',
+  find: '<circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/>'
+};
+function icon(name, big) {
+  return '<svg viewBox="0 0 ' + (big ? 34 : 24) + ' ' + (big ? 34 : 24) + '" aria-hidden="true">' + ICON[name] + '</svg>';
+}
+function btn(cls, iconName, label, onclick) {
+  return h('button.btn.f' + (cls ? '.' + cls : ''), { onclick, html: (iconName ? icon(iconName) : '') + '<span>' + label + '</span>' });
+}
+
+// ------------------------------------------------------------------ themes and the ribbons of light
+
+const THEMES = {
+  auto:     { name: 'Through the day' },
+  ocean:    { name: 'Ocean',    sky: ['#06122c', '#0d3478', '#02060f'], accent: '#8fd3ff' },
+  night:    { name: 'Midnight', sky: ['#050816', '#141c4a', '#010208'], accent: '#a9b8ff' },
+  teal:     { name: 'Lagoon',   sky: ['#03181d', '#065a63', '#010a0c'], accent: '#7ff0e6' },
+  emerald:  { name: 'Emerald',  sky: ['#04170d', '#0d5a30', '#010a05'], accent: '#8ff0b0' },
+  violet:   { name: 'Amethyst', sky: ['#120726', '#4a1b78', '#06020f'], accent: '#d8b4ff' },
+  crimson:  { name: 'Ember',    sky: ['#1d0508', '#7a1424', '#0a0103'], accent: '#ffb0b8' },
+  amber:    { name: 'Dusk',     sky: ['#1c0f02', '#7a4a0b', '#0a0501'], accent: '#ffd59a' },
+  graphite: { name: 'Graphite', sky: ['#0b0c0f', '#2b2f38', '#030304'], accent: '#d6dbe6' }
+};
+function themeFor(id) {
+  if (id !== 'auto' && THEMES[id]) return THEMES[id];
+  const hr = new Date().getHours();
+  return THEMES[hr < 5 ? 'night' : hr < 9 ? 'teal' : hr < 16 ? 'ocean' : hr < 19 ? 'amber' : hr < 22 ? 'violet' : 'night'];
+}
+function applyTheme() {
+  const t = themeFor(Settings.theme);
+  const r = document.documentElement.style;
+  r.setProperty('--sky1', t.sky[0]);
+  r.setProperty('--sky2', t.sky[1]);
+  r.setProperty('--sky3', t.sky[2]);
+  r.setProperty('--accent', t.accent);
+  document.body.classList.toggle('calm', !!Settings.calm);
+  Waves.setTint(t.accent);
+  Waves.setCalm(!!Settings.calm);
+  // The players use the theme too: the PC's title bar and player, the phone's player.
+  const sig = t.accent + t.sky.join();
+  if (sig !== applyTheme.sent) {
+    applyTheme.sent = sig;
+    if (Host.kind === 'pc') Host.pc('prefs', { accent: t.accent, sky: t.sky.join(',') }).catch(() => null);
+    else if (Host.android && Host.android.theme) Host.android.theme(t.accent, t.sky.join(','));
+  }
+}
+
+const Waves = (() => {
+  const c = document.getElementById('waves');
+  // WebGL silk ribbons when possible (waves.js), these flat 2D lines otherwise
+  const glw = window.WaveGL ? window.WaveGL.create(c) : null;
+  if (glw) return glw;
+  const x = c.getContext('2d');
+  let w = 0, hgt = 0, dpr = 1, last = 0, calm = false, raf = 0;
+  const phone = () => innerWidth < 760;
+  const sparks = Array.from({ length: 46 }, () => ({ u: Math.random(), v: Math.random(), s: Math.random() * 1.4 + .5, p: Math.random() * 6.28 }));
+
+  function size() {
+    dpr = Math.min(phone() ? 1.5 : 2, window.devicePixelRatio || 1);
+    w = c.width = Math.round(innerWidth * dpr);
+    hgt = c.height = Math.round(innerHeight * dpr);
+  }
+  function y(t, i, px) {
+    const k = 1 + i * .17;
+    return hgt * (.58 + i * .04)
+      + Math.sin(px / w * 6.283 * .85 * k + t * .00017 * (1 + i * .33) + i * 1.9) * hgt * .075
+      + Math.sin(px / w * 6.283 * 2.2 - t * .00026 * (1 + i * .21) + i) * hgt * .022;
+  }
+  function draw(t) {
+    x.clearRect(0, 0, w, hgt);
+    const step = (phone() ? 14 : 8) * dpr;
+    for (let i = 0; i < 4; i++) {
+      const thick = hgt * (.045 + .03 * Math.sin(t * .00021 + i * 2.1));
+      x.beginPath();
+      for (let px = -step; px <= w + step; px += step) x.lineTo(px, y(t, i, px));
+      for (let px = w + step; px >= -step; px -= step) x.lineTo(px, y(t + 1400, i, px) + thick);
+      x.closePath();
+      const g = x.createLinearGradient(0, hgt * .45, 0, hgt);
+      g.addColorStop(0, 'rgba(255,255,255,' + (.085 - i * .014) + ')');
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+      x.fillStyle = g;
+      x.fill();
+      x.beginPath();
+      for (let px = -step; px <= w + step; px += step) x.lineTo(px, y(t, i, px));
+      x.strokeStyle = 'rgba(255,255,255,' + (.36 - i * .07) + ')';
+      x.lineWidth = (i === 0 ? 1.6 : 1) * dpr;
+      if (!phone()) { x.shadowColor = 'rgba(255,255,255,.85)'; x.shadowBlur = 12 * dpr; }
+      x.stroke();
+      x.shadowBlur = 0;
+    }
+    const n = phone() ? 20 : sparks.length;
+    for (let i = 0; i < n; i++) {
+      const s = sparks[i];
+      const px = ((s.u + t * .000011 * s.s) % 1) * w;
+      const py = y(t, (s.v * 3) | 0, px) + (s.v - .5) * hgt * .09;
+      const a = .22 + .38 * Math.sin(t * .0021 * s.s + s.p);
+      if (a <= 0) continue;
+      x.fillStyle = 'rgba(255,255,255,' + a.toFixed(3) + ')';
+      x.beginPath();
+      x.arc(px, py, s.s * dpr, 0, 6.283);
+      x.fill();
+    }
+  }
+  function loop(ts) {
+    raf = 0;
+    if (document.hidden) return;
+    if (ts - last > (phone() ? 40 : 30)) { draw(ts); last = ts; }
+    if (!calm) raf = requestAnimationFrame(loop);
+  }
+  function kick() { if (!raf && !calm) raf = requestAnimationFrame(loop); }
+  addEventListener('resize', () => { size(); draw(last || 30000); });
+  document.addEventListener('visibilitychange', kick);
+  size();
+  return {
+    kind: '2d',
+    start() { draw(30000); kick(); },
+    setCalm(v) { calm = v; if (v) draw(30000); else kick(); },
+    setTint() {}
+  };
+})();
+
+// ------------------------------------------------------------------ toast, dialogs
+
+let toastTimer = 0;
+function toast(msg, bad, sound) {
+  if (sound !== false) Sound.play(sound || (bad ? 'ng' : 'ok'), 0.8);
+  const t = $('#toast');
+  t.textContent = msg;
+  t.classList.toggle('bad', !!bad);
+  t.classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('on'), bad ? 6000 : 3800);
+}
+function fail(e) {
+  console.error(e);
+  toast(e && e.message ? e.message : String(e), true);
+}
+
+let modalDone = null;
+function modal(build) {
+  return new Promise(resolve => {
+    const m = $('#modal');
+    const back = document.activeElement;
+    modalDone = v => {
+      m.hidden = true;
+      m.innerHTML = '';
+      modalDone = null;
+      if (back && back.focus) back.focus({ preventScroll: true });
+      resolve(v);
+    };
+    m.innerHTML = '';
+    m.append(build(modalDone));
+    m.hidden = false;
+    const first = m.querySelector('.f');
+    if (first) first.focus();
+  });
+}
+function confirmBox(title, text, ok, danger) {
+  return modal(done => h('div.box.panel', null,
+    h('h2', null, title), h('p', null, text),
+    h('div.acts', null,
+      btn('quiet', null, 'Cancel', () => done(false)),
+      btn(danger ? 'danger' : 'primary', null, ok, () => done(true)))));
+}
+function choose(title, options) {
+  return modal(done => h('div.box.panel', null,
+    h('h2', null, title),
+    h('div.pick', null, options.map((o, i) => h('button.item.f', { onclick: () => done(i) }, h('div.name', null, o)))),
+    h('div.acts', null, btn('quiet', null, 'Cancel', () => done(null)))));
+}
+
+// ------------------------------------------------------------------ keyboard, remote and gamepad navigation
+
+const Nav = {
+  scope() {
+    if (!$('#modal').hidden) return $('#modal');
+    if (!$('#layer').hidden) return $('#layer');
+    return document;
+  },
+  items() {
+    const sc = this.scope();
+    const list = [...sc.querySelectorAll('.f')];
+    if (sc === document) list.push(...document.querySelectorAll('#spine .f'));
+    return [...new Set(list)].filter(e => !e.disabled && e.offsetParent !== null);
+  },
+  move(dir) {
+    const items = this.items();
+    const cur = document.activeElement;
+    if (!items.includes(cur)) {
+      const first = items.find(e => !e.closest('#spine')) || items[0];
+      if (first) this.focus(first);
+      return;
+    }
+    const r = cur.getBoundingClientRect();
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    let best = null, score = Infinity;
+    for (const e of items) {
+      if (e === cur) continue;
+      const q = e.getBoundingClientRect();
+      const dx = q.left + q.width / 2 - cx, dy = q.top + q.height / 2 - cy;
+      let s;
+      if (dir === 'right') { if (dx <= 4) continue; s = dx + Math.abs(dy) * 2.6; }
+      else if (dir === 'left') { if (dx >= -4) continue; s = -dx + Math.abs(dy) * 2.6; }
+      else if (dir === 'down') { if (dy <= 4) continue; s = dy + Math.abs(dx) * .55; }
+      else { if (dy >= -4) continue; s = -dy + Math.abs(dx) * .55; }
+      // stay in the same list when moving along it
+      if ((dir === 'up' || dir === 'down') && cur.closest('#spine') && !e.closest('#spine')) s += 5000;
+      if (s < score) { score = s; best = e; }
+    }
+    if (best) { this.focus(best); Sound.play('cursor', 0.9); }
+  },
+  focus(e) {
+    e.focus({ preventScroll: true });
+    Juice.select(e);
+    e.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: Settings.calm ? 'auto' : 'smooth' });
+  },
+  back() {
+    if (modalDone) { Sound.play('cancel'); modalDone(null); return true; }
+    if (!$('#layer').hidden) { Sound.play('cancel'); Layer.back(); return true; }
+    if (App.cat !== 'movies') { Sound.play('cancel'); App.setCat('movies', { quiet: true }); return true; }
+    return false;
+  }
+};
+
+document.addEventListener('keydown', e => {
+  const typing = /^(INPUT|TEXTAREA)$/.test(document.activeElement && document.activeElement.tagName);
+  const dirs = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
+  if (dirs[e.key] && !(typing && (e.key === 'ArrowLeft' || e.key === 'ArrowRight'))) {
+    e.preventDefault();
+    Nav.move(dirs[e.key]);
+  } else if (e.key === 'Escape' || (e.key === 'Backspace' && !typing) || e.key === 'BrowserBack' || e.key === 'GoBack') {
+    if (Nav.back()) e.preventDefault();
+  } else if ((e.key === 'Enter' || e.key === ' ') && !typing && document.activeElement && document.activeElement.classList.contains('f')) {
+    e.preventDefault();
+    document.activeElement.click();
+  }
+});
+
+// Controllers: d-pad or left stick to move, the bottom face button to choose, the right one to go back.
+(function gamepads() {
+  const held = {};
+  const press = (name, fn, now) => {
+    const h0 = held[name];
+    if (!h0) { held[name] = { at: now, next: now + 380 }; fn(); }
+    else if (now >= h0.next) { h0.next = now + 120; fn(); }
+  };
+  function poll(now) {
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    const p = [...pads].find(Boolean);
+    if (p) {
+      const b = i => p.buttons[i] && p.buttons[i].pressed;
+      const ax = p.axes[0] || 0, ay = p.axes[1] || 0;
+      const state = {
+        up: b(12) || ay < -.6, down: b(13) || ay > .6, left: b(14) || ax < -.6, right: b(15) || ax > .6,
+        ok: b(0), back: b(1)
+      };
+      for (const k in state) {
+        if (state[k]) press(k, () => {
+          if (k === 'ok') { const a = document.activeElement; if (a && a.classList.contains('f')) a.click(); }
+          else if (k === 'back') Nav.back();
+          else Nav.move(k);
+        }, now);
+        else delete held[k];
+      }
+    }
+    requestAnimationFrame(poll);
+  }
+  addEventListener('gamepadconnected', () => requestAnimationFrame(poll), { once: true });
+})();
+
+window.onAndroidBack = () => Nav.back();
+
+// Clicks and taps get the matching system sound (categories play theirs when they switch).
+document.addEventListener('click', e => {
+  const f = e.target && e.target.closest ? e.target.closest('.f, .btn, .chip, .poster, .swatch') : null;
+  if (!f || f.classList.contains('cat')) return;
+  if (f.classList.contains('back') || f.classList.contains('quiet')) Sound.play('cancel');
+  else if (f.classList.contains('src') || f.classList.contains('item') || f.classList.contains('chip') || f.classList.contains('swatch') || f.classList.contains('ep')) Sound.play('option');
+  else Sound.play('decide');
+}, true);
+window.onMagnet = async m => {
+  const dn = (m.match(/[?&]dn=([^&]+)/) || [])[1];
+  const name = dn ? decodeURIComponent(dn.replace(/\+/g, ' ')) : 'this magnet link';
+  App.setCat('rd');
+  if (!RD.hasAuth()) { toast('Connect Real-Debrid first, then open the link again.', true); return; }
+  if (!await confirmBox('Add to Real-Debrid?', name, 'Add')) return;
+  try { await Activity.add({ url: m }, {}); toast('Added to Real-Debrid.'); App.setCat('rd', { force: true }); } catch (e) { fail(e); }
+};
+
+// ------------------------------------------------------------------ settings
+
+const Settings = Object.assign({ theme: 'auto', calm: false, intro: true, music: true, musicVolume: 0.45, sounds: true, skipIntro: true, onlineSubs: true, autoDelete: false },
+  Store.get('wave.settings', {}));
+function saveSettings() { Store.set('wave.settings', Object.assign({}, Settings)); applyTheme(); }
+
+// ------------------------------------------------------------------ the frame: clock, spine, stage, layer
+
+const CATS = [
+  { id: 'search', label: 'Search', icon: 'search' },
+  { id: 'movies', label: 'Movies', icon: 'film' },
+  { id: 'series', label: 'Series', icon: 'tv' },
+  { id: 'rd', label: 'Real-Debrid', short: 'RD', icon: 'cloud' },   // short: the name in a phone's bottom bar
+  { id: 'downloads', label: 'Downloads', icon: 'dl', when: () => Downloads.available() },
+  { id: 'together', label: 'Together', icon: 'people', when: () => Host.kind === 'pc' || !!(Host.android && Host.android.roomWrite) },
+  { id: 'sources', label: 'Sources', icon: 'plug' },
+  { id: 'settings', label: 'Settings', icon: 'gear' }
+];
+
+/** Full screen from the button in the top corner (the PC app; F11 does the same). The app says when it changes. */
+const Full = {
+  GROW: 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5',
+  SHRINK: 'M9 4v5H4M15 4v5h5M15 20v-5h5M9 20v-5H4',
+  init() {
+    const b = $('#full');
+    if (!b || Host.kind !== 'pc') return;
+    b.hidden = false;
+    b.addEventListener('click', () => Host.post({ type: 'fullscreen' }));
+    Host.on('fullscreen', m => this.show(!!m.on));
+    this.show(false);
+  },
+  show(on) {
+    const b = $('#full');
+    b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + (on ? this.SHRINK : this.GROW) + '"/></svg>';
+    b.title = on ? 'Leave full screen (F11)' : 'Full screen (F11)';
+    b.setAttribute('aria-label', on ? 'Leave full screen' : 'Full screen');
+  }
+};
+
+function tickClock() {
+  const d = new Date();
+  $('#clock').innerHTML = d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }) +
+    '<b>' + d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) + '</b>';
+}
+
+const App = {
+  cat: null,
+  timers: [],
+
+  setCat(id, opts) {
+    if (!$('#layer').hidden) Layer.close();
+    if (this.cat === id && !(opts && opts.force)) return;
+    if (this.cat && this.cat !== id && !(opts && opts.quiet)) Sound.play('category');
+    this.cat = id;
+    this.fromSpine = !!(opts && opts.fromSpine);
+    this.timers.forEach(t => (typeof t === 'function' ? t() : clearInterval(t)));
+    this.timers = [];
+    document.querySelectorAll('.cat').forEach(b => b.classList.toggle('on', b.dataset.cat === id));
+    document.body.dataset.cat = id;   // a phone's bottom bar has no Sources: Settings lights up for it
+    const stage = $('#stage');
+    stage.innerHTML = '';
+    stage.scrollTop = 0;
+    const view = ({ search: viewSearch, movies: () => viewCatalog('movie'), series: () => viewCatalog('series'), rd: viewRD, downloads: viewDownloads, together: () => Room.view(), sources: viewSources, settings: viewSettings })[id]();
+    stage.append(view);
+  },
+
+  buildSpine() {
+    const sp = $('#spine');
+    sp.innerHTML = '';
+    let pending = 0;
+    for (const c of CATS) {
+      if (c.when && !c.when()) continue;
+      const label = c.short ? '<em class="lg">' + c.label + '</em><em class="sm">' + c.short + '</em>' : c.label;
+      const b = h('button.cat.f', { 'data-cat': c.id, html: icon(c.icon, true) + '<span>' + label + '</span>', onclick: () => this.setCat(c.id) });
+      // Moving through the spine with keys or a controller switches category as you go, like a console menu.
+      b.addEventListener('focus', () => {
+        clearTimeout(pending);
+        if (b.matches(':focus-visible')) pending = setTimeout(() => { if (document.activeElement === b) this.setCat(c.id, { fromSpine: true }); }, 220);
+      });
+      sp.append(b);
+    }
+  }
+};
+
+const Layer = {
+  stack: [],
+  open(render) {
+    const L = $('#layer');
+    this.stack.push(render);
+    L.hidden = false;
+    document.body.classList.add('layered');
+    L.innerHTML = '';
+    L.scrollTop = 0;
+    L.append(render());
+  },
+  back() {
+    const L = $('#layer');
+    const top = this.stack[this.stack.length - 1];
+    if (top && top.onBack && top.onBack()) return;
+    this.stack.pop();
+    if (!this.stack.length) { this.close(); return; }
+    L.innerHTML = '';
+    L.append(this.stack[this.stack.length - 1]());
+  },
+  close() {
+    const L = $('#layer');
+    this.stack.forEach(r => r.cleanup && r.cleanup());
+    this.stack = [];
+    L.hidden = true;
+    L.innerHTML = '';
+    document.body.classList.remove('layered');
+    const f = document.querySelector('#stage .poster:focus, #stage .f');
+    if (App.lastPoster && document.body.contains(App.lastPoster)) App.lastPoster.focus({ preventScroll: true });
+    else if (f) f.focus({ preventScroll: true });
+  }
+};
+
+// ------------------------------------------------------------------ catalogs: shelves of posters
+
+function focusInfo() {
+  const title = h('h1', null, ' ');
+  const line = h('div.metaline');
+  const desc = h('p');
+  const el = h('div.focusinfo', null, title, line, desc);
+  return {
+    el,
+    show(m) {
+      title.textContent = m.name || '';
+      line.innerHTML = '';
+      const bits = [];
+      if (m.releaseInfo || m.year) bits.push(h('span', null, m.releaseInfo || m.year));
+      if (m.imdbRating) bits.push(h('span', null, h('span.star', null, '★ '), m.imdbRating));
+      if (m.runtime) bits.push(h('span', null, m.runtime));
+      if (m.genres && m.genres.length) bits.push(h('span', null, m.genres.slice(0, 3).join(' · ')));
+      line.append(...bits);
+      desc.textContent = m.description || '';
+    }
+  };
+}
+
+function poster(type, m, info) {
+  const img = h('img', { alt: '', loading: 'lazy', decoding: 'async' });
+  const b = h('button.poster.f', { 'aria-label': m.name || '' }, h('div.ph', null, m.name || ''), img);
+  if (m.poster) {
+    img.addEventListener('load', () => img.classList.add('ok'));
+    img.src = art(m.poster);
+  }
+  b.addEventListener('focus', () => { App.lastPoster = b; if (info) info.show(m); });
+  b.addEventListener('mouseenter', () => { if (info && innerWidth >= 760) info.show(m); });
+  b.addEventListener('click', () => { App.lastPoster = b; openTitle(type, m.id, m); });
+  return b;
+}
+
+function shelf(type, def, info) {
+  const row = h('div.row', null, h('div.note', null, h('span.spinner')));
+  const el = h('section.shelf', null, h('h2', null, def.title), row);
+  nudges(el, row);
+  let skip = 0, busy = false, end = false;
+  const seen = new Set();
+  async function more() {
+    if (busy || end) return;
+    busy = true;
+    try {
+      const extra = Object.assign({}, def.extra || {}, skip ? { skip } : {});
+      const metas = await Addons.catalog(type, def.id, extra);
+      if (!skip) row.innerHTML = '';
+      let added = 0;
+      for (const m of metas) {
+        if (!m || !m.id || seen.has(m.id)) continue;
+        seen.add(m.id);
+        row.append(poster(type, m, info));
+        added++;
+      }
+      skip += metas.length;
+      if (!metas.length || added === 0) end = true;
+      if (!skip && !added) row.append(h('div.note', null, 'Nothing here right now.'));
+    } catch (e) {
+      if (!skip) { row.innerHTML = ''; row.append(h('div.note', null, 'Couldn\'t load this shelf: ' + e.message)); }
+      end = true;
+    } finally {
+      busy = false;
+    }
+  }
+  row.addEventListener('scroll', () => { if (row.scrollLeft + row.clientWidth > row.scrollWidth - 600) more(); }, { passive: true });
+  row.addEventListener('focusin', e => {
+    const kids = row.children;
+    if (kids.length && [...kids].indexOf(e.target) > kids.length - 6) more();
+  });
+  more();
+  return el;
+}
+
+function viewCatalog(type) {
+  const info = focusInfo();
+  const year = new Date().getFullYear();
+  const defs = type === 'movie'
+    ? [{ title: 'Popular', id: 'top' }, { title: 'Featured', id: 'imdbRating' }, { title: 'New in ' + year, id: 'year', extra: { genre: String(year) } },
+       { title: 'Animation', id: 'top', extra: { genre: 'Animation' } }, { title: 'Science fiction', id: 'top', extra: { genre: 'Sci-Fi' } }, { title: 'Comedy', id: 'top', extra: { genre: 'Comedy' } }]
+    : [{ title: 'Popular', id: 'top' }, { title: 'Featured', id: 'imdbRating' }, { title: 'New in ' + year, id: 'year', extra: { genre: String(year) } },
+       { title: 'Animation', id: 'top', extra: { genre: 'Animation' } }, { title: 'Drama', id: 'top', extra: { genre: 'Drama' } }];
+  const mine = Stremio.on() ? [
+    stremioShelf(type, 'Continue watching', () => Stremio.continuing(type), info),
+    stremioShelf(type, type === 'movie' ? 'Your films' : 'Your series', () => Stremio.saved(type), info)] : [];
+  return h('div.view', null, info.el, mine, defs.map(d => shelf(type, d, info)));
+}
+
+function viewSearch() {
+  const info = focusInfo();
+  const input = h('input.field.f', { type: 'search', placeholder: 'Search films and series', enterkeyhint: 'search', autocomplete: 'off', spellcheck: false });
+  const results = h('div');
+  let timer = 0, last = '';
+  function run() {
+    const q = input.value.trim();
+    if (q === last) return;
+    last = q;
+    results.innerHTML = '';
+    if (q.length < 2) {
+      results.append(h('div.empty', null, 'Type a title. Results come from the Cinemeta catalogue, the same one Stremio uses.'));
+      return;
+    }
+    results.append(shelf('movie', { title: 'Films', id: 'top', extra: { search: q } }, info), shelf('series', { title: 'Series', id: 'top', extra: { search: q } }, info));
+  }
+  input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 450); });
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') { Sound.play('oskenter'); clearTimeout(timer); run(); input.blur(); const p = results.querySelector('.poster'); if (p) Nav.focus(p); } });
+  run();
+  if (!App.fromSpine) setTimeout(() => input.focus(), 60);
+  return h('div.view', null, h('div.page', { style: { paddingBottom: '0' } }, h('h1', null, 'Search'), input), info.el, results);
+}
+
+// ------------------------------------------------------------------ a film or series
+
+function metaLine(m) {
+  const bits = [];
+  if (m.releaseInfo || m.year) bits.push(h('span', null, m.releaseInfo || m.year));
+  if (m.runtime) bits.push(h('span', null, m.runtime));
+  if (m.imdbRating) bits.push(h('span', null, h('span.star', null, '★ '), m.imdbRating));
+  if (m.genres && m.genres.length) bits.push(h('span', null, m.genres.slice(0, 4).join(' · ')));
+  return h('div.metaline', null, bits);
+}
+
+async function openTitle(type, id, preview) {
+  let meta = preview || { id, name: '' };
+  let right = null;            // what the right-hand column shows
+  let episode = null;          // for series: the chosen episode
+  const render = () => {
+    const m = meta;
+    const left = h('div.left', null, m.poster ? h('img', { src: art(m.poster), alt: '' }) : null,
+      innerWidth < 760 ? h('div', null, m.logo ? h('img.logo', { src: art(m.logo), alt: m.name, onerror: e => e.target.replaceWith(h('h1', null, m.name)) }) : h('h1', null, m.name), metaLine(m)) : null);
+    const mid = h('div.mid', null,
+      innerWidth >= 760 ? (m.logo ? h('img.logo', { src: art(m.logo), alt: m.name, onerror: e => e.target.replaceWith(h('h1', null, m.name)) }) : h('h1', null, m.name)) : null,
+      innerWidth >= 760 ? metaLine(m) : null,
+      Stremio.on() ? stremioLine(type, m) : null,
+      h('p.desc', null, m.description || ''),
+      (m.cast && m.cast.length) || (m.director && m.director.length)
+        ? h('div.people', null,
+          m.director && m.director.length ? h('div', null, 'Directed by ' + [].concat(m.director).slice(0, 3).join(', ')) : null,
+          m.cast && m.cast.length ? h('div', null, 'With ' + m.cast.slice(0, 6).join(', ')) : null)
+        : null);
+    right = h('div.rightcol');
+    fillRight();
+    return h('div.view.title', null, btn('quiet.back', 'back', 'Back', () => Layer.back()), left, mid, right);
+  };
+  function fillRight() {
+    if (!right) return;
+    right.innerHTML = '';
+    if (type === 'series' && !episode) right.append(episodesPanel());
+    else {
+      const sid = type === 'series' ? episode.id : meta.id || id;
+      const ctx = type === 'series' ? { type, season: episode.season, episode: episode.episode || episode.number } : { type };
+      const label = type === 'series' ? 'S' + episode.season + ' · E' + (episode.episode || episode.number) + (episode.name || episode.title ? ' · ' + (episode.name || episode.title) : '') : null;
+      right.append(sourcesPanel(type, sid, ctx, meta.name, label));
+    }
+    const f = right.querySelector('.f');
+    if (f && document.activeElement && document.activeElement.closest('#layer') == null) setTimeout(() => f.focus({ preventScroll: true }), 30);
+  }
+  let season = null;
+  function episodesPanel() {
+    const vids = (meta.videos || []).filter(v => v.season != null);
+    if (!vids.length) return h('div.panel', { style: { padding: '18px' } }, meta.videos ? h('div.empty', null, 'No episodes listed.') : h('span.spinner'));
+    const seasons = [...new Set(vids.map(v => v.season))].sort((a, b) => (a === 0) - (b === 0) || a - b);
+    const st = Stremio.on() ? (Stremio.item(meta.id || id) || {}).state || null : null;
+    const upTo = st && st.video_id ? vids.find(v => String(v.id) === st.video_id) : null;   // Stremio's next or current episode
+    if (season == null && upTo) season = upTo.season;
+    if (season == null) season = seasons.find(s => s > 0) != null ? seasons.find(s => s > 0) : seasons[0];
+    const list = h('div');
+    const chips = h('div.seasons', null, seasons.map(s => h('button.chip.f' + (s === season ? '.on' : ''), {
+      onclick: () => { season = s; const p = episodesPanel(); right.innerHTML = ''; right.append(p); const c = p.querySelector('.chip.on'); if (c) c.focus(); }
+    }, s === 0 ? 'Specials' : 'Season ' + s)));
+    const now = Date.now();
+    vids.filter(v => v.season === season).sort((a, b) => (a.episode || a.number) - (b.episode || b.number)).forEach(v => {
+      const aired = v.released ? new Date(v.released) : null;
+      const future = aired && aired.getTime() > now;
+      const here = upTo === v && st.timeOffset > 1;
+      list.append(h('button.ep.f', { onclick: () => { episode = v; fillRight(); }, 'data-vid': String(v.id) },
+        h('div.thumb', { style: { backgroundImage: v.thumbnail ? 'url("' + art(v.thumbnail) + '")' : '' } }),
+        h('div', null,
+          h('div.t', null, (v.episode || v.number) + '. ' + (v.name || v.title || 'Episode ' + (v.episode || v.number))),
+          h('div.d', null, (aired ? (future ? 'Airs ' : '') + fmtDate(aired) : '') + (here && st.timeOffset > 1000 ? (aired ? '  ·  ' : '') + 'stopped at ' + clock(st.timeOffset / 1000) : '')))));
+    });
+    const top = upTo && !(upTo.released && Date.parse(upTo.released) > now)
+      ? h('button.ep.f.cont', { onclick: () => { episode = upTo; fillRight(); } },
+        h('div.thumb', { style: { backgroundImage: upTo.thumbnail ? 'url("' + art(upTo.thumbnail) + '")' : '' } }),
+        h('div', null, h('div.t', null, (st.timeOffset > 1000 ? 'Continue' : 'Up next') + ' · S' + upTo.season + ' E' + (upTo.episode || upTo.number)),
+          h('div.d', null, (upTo.name || upTo.title || '') + (st.timeOffset > 1000 ? '  ·  from ' + clock(st.timeOffset / 1000) : ''))))
+      : null;
+    if (st && st.watched) Stremio.watchedIn(meta).then(seen => list.querySelectorAll('.ep').forEach(b => b.classList.toggle('seen', seen.has(b.dataset.vid)))).catch(() => null);
+    return h('div.panel', null, h('h3', null, 'Episodes'), top, chips, list);
+  }
+  const renderer = render;
+  renderer.onBack = () => {
+    if (type === 'series' && episode) { episode = null; fillRight(); return true; }
+    return false;
+  };
+  Layer.open(renderer);
+  try {
+    const full = await Addons.meta(type, id);
+    if (type === 'series') Eps.keep(full);
+    if (full) {
+      meta = Object.assign({}, preview || {}, full);
+      if (Layer.stack[Layer.stack.length - 1] === renderer) {
+        const L = $('#layer');
+        const keep = L.scrollTop;
+        L.innerHTML = '';
+        L.append(renderer());
+        L.scrollTop = keep;
+        const f = L.querySelector(type === 'series' ? '.chip.on, .ep' : '.src, .btn:not(.back)') || L.querySelector('.f');
+        if (f) f.focus({ preventScroll: true });
+      }
+    }
+  } catch (e) {
+    fail(new Error('Couldn\'t load details: ' + e.message));
+  }
+}
+
+function sourcesPanel(type, id, ctx, title, label) {
+  const list = h('div');
+  const head = h('h3', null, h('span', null, label ? 'Sources · ' + label : 'Sources'), h('span.grow'), h('span.spinner'));
+  const filters = h('div.filters');
+  const panel = h('div.panel', null, head, filters, list);
+  const addons = Addons.sourcesFor(type, id);
+  const tctx = Object.assign({ imdb: String(id).split(':')[0] }, ctx);
+  if (!addons.length) {
+    head.lastChild.remove();
+    list.append(h('div.empty', null,
+      'No sources yet. Add a Stremio addon that provides streams, and its results for this title show up here.',
+      h('div', { style: { marginTop: '14px' } }, btn('primary', 'plus', 'Add a source', () => App.setCat('sources')))));
+    return panel;
+  }
+  const rows = [];
+  let filter = 'All';
+  const errs = [];
+  let pending = addons.length;
+  const bump = () => {
+    pending--;
+    if (pending <= 0 && head.querySelector('.spinner')) head.querySelector('.spinner').remove();
+  };
+  function drawFilters() {
+    const qs = ['All', '4K', '1080p', '720p'].filter(q => q === 'All' || rows.some(r => r.d.q === q));
+    filters.innerHTML = '';
+    if (qs.length > 2) qs.forEach(q => filters.append(h('button.chip.f' + (q === filter ? '.on' : ''), { onclick: () => { filter = q; drawFilters(); apply(); } }, q)));
+  }
+  function apply() { rows.forEach(r => { r.el.hidden = filter !== 'All' && r.d.q !== filter; }); }
+
+  function row(addon, s) {
+    const d = describe(s);
+    const badges = [];
+    if (d.q) badges.push(h('span.badge' + (d.q === '4K' ? '.q4k' : ''), null, d.q));
+    if (d.dvOnly) badges.push(h('span.badge.dvwarn', { title: DV_ONLY_TIP }, 'DV only'));
+    else if (d.hdr) badges.push(h('span.badge.hdr', null, d.dvHdr ? 'DV HDR' : d.hdr));
+    if (d.remux) badges.push(h('span.badge.rm', null, 'REMUX'));
+    const st = h('div.st');
+    const acts = h('div.acts');
+    const el = h('div.src.f' + (d.dvOnly ? '.dvo' : ''), { tabindex: 0, role: 'button' },
+      h('div.l1', null, badges, d.size ? h('span', null, d.size) : null, d.seeds ? h('span', null, '👤 ' + d.seeds) : null, h('span.who', null, d.label || addon.manifest.name)),
+      h('div.l2', null, d.file || '(no name)'),
+      d.dvOnly ? h('div.dvnote', null, 'Colours will look purple and green: this is Dolby Vision without HDR. Pick another version.') : null,
+      st, acts);
+    acts.hidden = true;
+    let busy = null, runs = 0;   // a torrent starting here, played directly: how it goes
+    /** A button that gets the torrent going in the app itself, then hands its link to then(r). */
+    function viaTorrent(cls, ic, label, then) {
+      return btn(cls, ic, label, async ev => {
+        ev.stopPropagation();
+        const run = ++runs;
+        busy = 'Starting…';
+        draw();
+        try {
+          Skips.remember(d.hash, tctx);
+          const r = await Torrent.open(s, tctx, t => { if (run === runs) { busy = t; draw(); } }, () => run === runs);
+          if (r && run === runs) await then(r);
+        } catch (e) { if (run === runs) fail(e); }
+        if (run === runs) { busy = null; draw(); }
+      });
+    }
+    function direct(primary) {
+      if (!Torrent.available()) return null;
+      const bh = s.behaviorHints || {};
+      return viaTorrent(primary ? 'primary' : '', primary ? 'play' : 'people', primary ? 'Play' : 'Play directly',
+        r => Player.stream(r.url, title, tctx, r.name, { binge: bh.bingeGroup || null }));
+    }
+    function draw() {
+      const x = d.hash ? Activity.byHash.get(d.hash) : null;
+      st.innerHTML = '';
+      if (busy) st.append(h('span', null, busy));
+      else if (x) {
+        st.append(h('span', null, statusText(x)));
+        if (x.status === 'downloading' || x.status === 'compressing' || x.status === 'uploading') st.append(h('div.bar', null, h('i', { style: { width: (x.progress || 0) + '%' } })));
+      }
+      if (acts.hidden) return;
+      acts.innerHTML = '';
+      if (busy) {
+        acts.append(btn('', 'back', 'Stop', ev => { ev.stopPropagation(); runs++; busy = null; draw(); }));
+        return;
+      }
+      const ready = x && DONE.includes(x.status);
+      if (d.kind === 'torrent' && !RD.hasAuth() && Torrent.available()) {
+        // no Real-Debrid: straight from the people sharing it, as in Stremio
+        acts.append(direct(true));
+        // a room: the host's copy fills from the torrent here, and the room gets it from that as usual
+        if (Room.hosting()) acts.append(viaTorrent('', 'group', 'Watch together', r => {
+          const bh = s.behaviorHints || {};
+          Plays.remember({ name: r.name }, tctx);
+          return Room.pick({ url: r.url, name: r.name }, title, tctx, { hash: d.hash, binge: bh.bingeGroup, q: d.q });
+        }));
+      } else if (d.kind === 'torrent') {
+        const also = direct(false);
+        if (ready) {
+          acts.append(btn('primary', 'play', Player.label(), async ev => { ev.stopPropagation(); try { await ensureInfo(x); Skips.remember(d.hash, tctx); await Player.playTorrent(x.info, title, undefined, tctx); } catch (e) { fail(e); } }));
+          if (Host.kind === 'pc') acts.append(btn('', 'wave', 'Stream', async ev => { ev.stopPropagation(); try { await ensureInfo(x); Skips.remember(d.hash, tctx); await Player.playTorrent(x.info, title, 'stream', tctx); } catch (e) { fail(e); } }));
+          if (Downloads.available()) acts.append(btn('', 'down', 'Download', async ev => { ev.stopPropagation(); try { await ensureInfo(x); Skips.remember(d.hash, tctx); await Player.playTorrent(x.info, title, 'save', tctx); } catch (e) { fail(e); } }));
+          if (Room.hosting()) acts.append(btn('', 'group', 'Watch together', async ev => { ev.stopPropagation(); try { await ensureInfo(x); Skips.remember(d.hash, tctx); await Player.playTorrent(x.info, title, 'room', tctx, { hash: d.hash, q: d.q }); } catch (e) { fail(e); } }));
+        } else if (!x || x.status === 'failed' || FAILED.includes(x.status)) {
+          acts.append(btn('primary', 'plus', 'Add to Real-Debrid', async ev => {
+            ev.stopPropagation();
+            if (!RD.hasAuth()) { App.setCat('rd'); return; }
+            try {
+              Skips.remember(d.hash, tctx);
+              const slot = await Activity.add(s, ctx);
+              if (DONE.includes(slot.status)) toast('It\'s ready: Real-Debrid already had it.');
+              else toast('Added. Real-Debrid is fetching it; you can keep browsing.');
+            } catch (e) { fail(e); }
+          }));
+        } else acts.append(h('span.faint', null, 'Real-Debrid is on it. This updates by itself.'));
+        if (also) acts.append(also);
+      } else if (d.kind === 'url') {
+        acts.append(btn('primary', 'play', 'Play', async ev => { ev.stopPropagation(); try { await Player.stream(s.url, title, tctx, (s.behaviorHints && s.behaviorHints.filename) || '', { binge: s.behaviorHints && s.behaviorHints.bingeGroup }); } catch (e) { fail(e); } }));
+        if (Room.hosting()) acts.append(btn('', 'group', 'Watch together', async ev => {
+          ev.stopPropagation();
+          const bh = s.behaviorHints || {};
+          Plays.remember({ name: bh.filename || '' }, tctx);
+          try { await Room.pick({ url: s.url, name: bh.filename || '' }, title, tctx, { hash: d.hash, binge: bh.bingeGroup, q: d.q }); } catch (e) { fail(e); }
+        }));
+      } else acts.append(h('span.faint', null, 'This source type isn\'t supported here.'));
+      const f = acts.querySelector('.btn');
+      if (f && document.activeElement === el) { /* keep focus on the row; Enter again or arrow down reaches the buttons */ }
+    }
+    el.addEventListener('click', () => {
+      const open = acts.hidden;
+      list.querySelectorAll('.src.open').forEach(o => { if (o !== el) { o.classList.remove('open'); const a = o.querySelector('.acts'); if (a) a.hidden = true; } });
+      acts.hidden = !open;
+      el.classList.toggle('open', open);
+      draw();
+      if (open) { const b = acts.querySelector('.btn'); if (b) b.focus({ preventScroll: true }); }
+    });
+    const r = { el, d, draw };
+    rows.push(r);
+    draw();
+    return el;
+  }
+
+  async function ensureInfo(x) {
+    if (!x.info || !x.info.links || !x.info.links.length) x.info = await RD.call('GET', '/torrents/info/' + x.id);
+  }
+
+  const off = Activity.on(() => rows.forEach(r => r.draw()));
+  const stop = () => off();
+  const top = Layer.stack[Layer.stack.length - 1];
+  if (top) { const prev = top.cleanup; top.cleanup = () => { stop(); if (prev) prev(); }; }
+
+  Activity.known().then(() => rows.forEach(r => r.draw()));
+  Addons.streams(type, id, (addon, streams, err) => {
+    if (err) errs.push(addon.manifest.name + ': ' + err.message);
+    const usable = streams.filter(s => s && (s.infoHash || s.url));
+    usable.forEach(s => list.append(row(addon, s)));
+    bump();
+    drawFilters();
+    apply();
+    if (pending <= 0) {
+      if (!rows.length) list.append(h('div.empty', null, errs.length ? 'No sources answered. ' + errs.join(' · ') : 'No sources found for this ' + (ctx.season != null ? 'episode' : 'title') + '.'));
+      else if (errs.length) list.append(h('div.empty', { style: { padding: '10px 12px' } }, 'Not answering: ' + errs.join(' · ')));
+    }
+    if (!$('#layer').contains(document.activeElement) || document.activeElement.classList.contains('back')) {
+      const first = list.querySelector('.src');
+      if (first && rows.length === usable.length) first.focus({ preventScroll: true });
+    }
+  });
+  return panel;
+}
+
+// ------------------------------------------------------------------ Real-Debrid: account queue
+
+/** A readable name for a file of a torrent: the torrent's name, plus the episode when the file is one of several. */
+function titleOf(t, f) {
+  const base = String(t.filename || '').replace(/\.(mkv|mp4|avi|m4v|mov|ts|m2ts|wmv|webm)$/i, '');
+  const ep = /S(\d{1,2})[ ._-]?E(\d{1,3})/i.exec(f.name || '');
+  return ep && !/S\d{1,2}[ ._-]?E\d{1,3}/i.test(base) ? base + ' · S' + ep[1].padStart(2, '0') + 'E' + ep[2].padStart(2, '0') : base || f.name;
+}
+
+function signInView(onDone) {
+  const code = h('div.code', null, h('span.spinner'));
+  const note = h('div.dimtext', null, 'Getting a code…');
+  const token = h('input.field.f', { type: 'password', placeholder: 'Or paste an API token', autocomplete: 'off' });
+  let alive = true;
+  const el = h('div.center', null, h('div.signin.panel', null,
+    h('h1', null, 'Connect Real-Debrid'),
+    h('div.dimtext', null, 'Open real-debrid.com/device where you\'re signed in to Real-Debrid, and enter this code:'),
+    code,
+    h('div.inline', null,
+      btn('primary', 'link', 'Open real-debrid.com/device', () => Host.openUrl('https://real-debrid.com/device')),
+      btn('', 'copy', 'Copy code', () => Host.copy(code.textContent).then(() => toast('Code copied.'), () => toast('Couldn\'t copy.', true)))),
+    h('div', { style: { margin: '14px 0 22px' } }, note),
+    h('div.inline', null, token, btn('', null, 'Connect', async () => {
+      if (token.value.trim().length < 10) { toast('Paste your API token from real-debrid.com/apitoken first.', true); return; }
+      try { await RD.useToken(token.value); alive = false; onDone(); } catch (e) { fail(e); }
+    }))));
+  (async () => {
+    while (alive) {
+      let dev;
+      try { dev = await RD.startDevice(); } catch (e) { note.textContent = 'Couldn\'t reach Real-Debrid (' + e.message + '). Retrying…'; await sleep(5000); continue; }
+      code.textContent = dev.user_code;
+      note.textContent = 'Waiting for you to approve it…';
+      const end = Date.now() + (dev.expires_in || 600) * 1000;
+      while (alive && Date.now() < end) {
+        await sleep(Math.max(2, dev.interval || 5) * 1000);
+        if (!alive || !document.body.contains(el)) { alive = false; return; }
+        try {
+          if (await RD.pollDevice(dev)) { alive = false; await RD.loadUser().catch(() => null); toast('Connected to Real-Debrid.'); onDone(); return; }
+        } catch (e) { /* keep waiting */ }
+      }
+    }
+  })();
+  App.timers.push(() => { alive = false; });
+  return el;
+}
+
+function viewRD() {
+  const v = h('div.view');
+  if (!RD.hasAuth()) { v.append(signInView(() => App.setCat('rd', { force: true }))); return v; }
+  const sub = h('div.sub', null, ' ');
+  const magnet = h('input.field.f', { placeholder: 'Paste a magnet link to add it', autocomplete: 'off', spellcheck: false });
+  const list = h('div.list', null, h('div.empty', null, h('span.spinner')));
+  const page = h('div.page', null, h('h1', null, 'Real-Debrid'), sub,
+    h('div.inline', null, magnet, btn('primary', 'plus', 'Add', addMagnet)), list);
+  v.append(page);
+  magnet.addEventListener('keydown', e => { if (e.key === 'Enter') addMagnet(); });
+
+  async function addMagnet() {
+    const m = magnet.value.trim();
+    if (!/^magnet:\?/i.test(m)) { toast('That doesn\'t look like a magnet link.', true); return; }
+    try {
+      await Activity.add({ url: m }, {});
+      magnet.value = '';
+      toast('Added to Real-Debrid.');
+      load();
+    } catch (e) { fail(e); }
+  }
+
+  RD.loadUser().then(u => {
+    const until = u.expiration ? new Date(u.expiration) : null;
+    sub.textContent = (u.username || '') + (u.type === 'premium' ? ' · premium' + (until ? ' until ' + fmtDate(until) : '') : ' · free account (adding torrents needs premium)');
+  }).catch(e => {
+    if (e.status === 401 && !RD.hasAuth()) { App.setCat('rd', { force: true }); return; }
+    sub.textContent = e.message;
+  });
+
+  let open = null;
+  async function load() {
+    let ts;
+    try { ts = (await RD.call('GET', '/torrents?limit=200')) || []; } catch (e) {
+      list.innerHTML = '';
+      list.append(h('div.empty', null, e.message, h('div', { style: { marginTop: '12px' } }, btn('', 'refresh', 'Try again', load))));
+      return;
+    }
+    Activity.rdList = ts;
+    Activity.rdListAt = Date.now();
+    const keep = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.tid : null;
+    // rows that haven't changed stay as they are (an open one keeps its buttons and focus); only the rest are rebuilt
+    const old = new Map();
+    list.querySelectorAll('.item[data-tid]').forEach(e => old.set(e.dataset.tid, e));
+    const rows = ts.map(t => { const e = old.get(t.id); return e && e.dataset.sig === sig(t) ? e : item(t); });
+    Array.from(list.children).forEach(c => { if (!rows.includes(c)) c.remove(); });
+    rows.forEach((r, i) => { if (list.children[i] !== r) list.insertBefore(r, list.children[i] || null); });
+    if (!ts.length) list.append(h('div.empty', null, 'Nothing on your Real-Debrid yet. Find something under Movies or Series, or paste a magnet link above.'));
+    if (keep && !list.contains(document.activeElement)) { const e = list.querySelector('[data-tid="' + keep + '"]'); if (e) e.focus({ preventScroll: true }); }
+    const busy = ts.some(t => !DONE.includes(t.status) && !FAILED.includes(t.status));
+    if (busy && !timer) { timer = setInterval(load, 5000); App.timers.push(timer); }
+    if (!busy && timer) { clearInterval(timer); timer = null; }
+  }
+  let timer = null;
+  const sig = t => [t.status, t.progress, t.speed, t.filename, t.bytes, t.added].join('|');
+
+  function item(t) {
+    const done = DONE.includes(t.status);
+    const failed = FAILED.includes(t.status);
+    const el = h('div.item.f' + (open === t.id ? '.open' : ''), { 'data-tid': t.id, tabindex: 0, role: 'button' },
+      h('div', { style: { minWidth: 0 } }, h('div.name', null, t.filename || t.id),
+        h('div.sub', null, h('span', null, fmtBytes(t.bytes)), h('span', null, fmtDate(t.added)), done ? null : h('span', { style: { color: failed ? 'var(--bad)' : 'var(--accent)' } }, statusText({ status: t.status, progress: t.progress, speed: t.speed })))),
+      h('div.side', null, done ? 'Ready' : failed ? 'Failed' : (t.progress || 0) + '%'),
+      !done && !failed ? h('div.bar', null, h('i', { style: { width: (t.progress || 0) + '%' } })) : null);
+    el.dataset.sig = sig(t);
+    const acts = h('div.acts');
+    if (open === t.id) { el.append(acts); show(false); }
+    el.addEventListener('click', () => {
+      if (open === t.id) { open = null; acts.remove(); el.classList.remove('open'); return; }
+      list.querySelectorAll('.item.open').forEach(o => { o.classList.remove('open'); const a = o.querySelector('.acts'); if (a) a.remove(); });
+      open = t.id;
+      el.classList.add('open');
+      el.append(acts);
+      show(true);
+    });
+    async function show(focus) {
+      acts.innerHTML = '';
+      acts.append(h('span.spinner'));
+      let info = null;
+      try { info = await RD.call('GET', '/torrents/info/' + t.id); } catch (e) { /* show what we can */ }
+      if (open !== t.id || !el.isConnected) return;   // closed, or the row was rebuilt, while this loaded
+      acts.innerHTML = '';
+      if (done && info) {
+        const files = torrentFiles(info).filter(f => isVideo(f.name) || torrentFiles(info).length === 1);
+        files.slice(0, 40).forEach(f => {
+          acts.append(h('div', { style: { display: 'flex', gap: '10px', alignItems: 'center', width: '100%', flexWrap: 'wrap' } },
+            h('span', { style: { flex: '1', minWidth: '0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--dim)', fontSize: '13px' } }, f.name + (f.bytes ? '  ·  ' + fmtBytes(f.bytes) : '')),
+            btn('primary', 'play', Player.label(), async ev => { ev.stopPropagation(); try { await Player.play(f, titleOf(t, f), Skips.forFile(Skips.forHash(t.hash), f.name, files.length > 1)); } catch (e) { fail(e); } }),
+            Host.kind === 'pc' ? btn('', 'wave', 'Stream', async ev => { ev.stopPropagation(); try { await Player.streamFile(f, titleOf(t, f), Skips.forFile(Skips.forHash(t.hash), f.name, files.length > 1)); } catch (e) { fail(e); } }) : null,
+            Downloads.available() ? btn('', 'down', 'Download', async ev => { ev.stopPropagation(); try { await Downloads.start(f, titleOf(t, f), Skips.forFile(Skips.forHash(t.hash), f.name, files.length > 1)); } catch (e) { fail(e); } }) : null));
+        });
+      } else if (info && info.status === 'waiting_files_selection') {
+        acts.append(btn('primary', null, 'Fetch all video files', async ev => {
+          ev.stopPropagation();
+          try { await RD.call('POST', '/torrents/selectFiles/' + t.id, { files: pickFiles(info, null, {}).join(',') }); load(); } catch (e) { fail(e); }
+        }));
+      } else if (!done) acts.append(h('span.faint', null, statusText({ status: t.status, progress: t.progress, speed: t.speed })));
+      acts.append(btn('danger', 'trash', 'Delete', async ev => {
+        ev.stopPropagation();
+        if (!await confirmBox('Delete from Real-Debrid?', '"' + (t.filename || t.id) + '" will be removed from your Real-Debrid account. Files already on your devices stay.', 'Delete', true)) return;
+        try { await RD.call('DELETE', '/torrents/delete/' + t.id); open = null; toast('Deleted.'); Activity.rdListAt = 0; load(); } catch (e) { fail(e); }
+      }));
+      const b = focus && acts.querySelector('.btn');
+      if (b) b.focus({ preventScroll: true });
+    }
+    return el;
+  }
+  load();
+  return v;
+}
+
+// ------------------------------------------------------------------ downloads
+
+function viewDownloads() {
+  const v = h('div.view');
+  const pc = Host.kind === 'pc';
+  const sub = h('div.sub', null, ' ');
+  const tools = h('div.inline', { style: { gap: '10px', flexWrap: 'wrap', marginBottom: '18px' } });
+  const list = h('div.list', null, h('div.empty', null, h('span.spinner')));
+  v.append(h('div.page', null, h('h1', null, 'Downloads'), sub, tools, list));
+  if (pc) {
+    tools.append(
+      btn('', 'folder', 'Change folder', async () => { try { const r = await Host.pc('changedir'); if (r.dir) toast('Downloads now go to ' + r.dir + '.'); Downloads.poke(); } catch (e) { fail(e); } }),
+      btn('', 'folder', 'Open folder', () => Host.pc('opendir').catch(fail)));
+  }
+  let open = null;
+  const rows = new Map();
+
+  function stateLine(it) {
+    const bits = [];
+    if (it.part) bits.push(h('span', null, it.part));
+    if (it.state === 'downloading') {
+      bits.push(h('span', { style: { color: 'var(--accent)' } }, fmtBytes(it.have) + ' of ' + fmtBytes(it.want)));
+      if (it.speed > 0) bits.push(h('span', null, fmtSpeed(it.speed)));
+      if (it.eta > 0) bits.push(h('span', null, eta(it.eta) + ' left'));
+      if (it.waiting) bits.push(h('span', null, 'plays once the start is in'));
+    } else if (it.state === 'done') bits.push(h('span', null, fmtBytes(it.want)), it.resume > 30 ? h('span', null, 'watched to ' + clock(it.resume)) : null);
+    else if (it.state === 'error') bits.push(h('span', { style: { color: 'var(--bad)' } }, 'Stopped: ' + (it.message || 'the download failed')));
+    else bits.push(h('span', null, 'Paused at ' + Math.floor(it.pct) + '%'), h('span', null, fmtBytes(it.have) + ' of ' + fmtBytes(it.want)));
+    return bits;
+  }
+
+  function row(it) {
+    const key = it.path || it.id;
+    const name = h('div.name');
+    const subl = h('div.sub');
+    const side = h('div.side');
+    const bar = h('div.bar', null, h('i'));
+    const acts = h('div.acts');
+    const el = h('div.item.f.dlitem', { tabindex: 0, role: 'button' }, h('div', { style: { minWidth: 0 } }, name, subl), side, bar, acts);
+    acts.hidden = true;
+    const r = { el, acts, draw, it };
+    el.addEventListener('click', () => {
+      open = open === key ? null : key;
+      rows.forEach((x, k) => { x.el.classList.toggle('open', k === open); x.acts.hidden = k !== open; if (k === open) x.draw(x.it, true); });
+      if (open === key) { const b = acts.querySelector('.btn'); if (b) b.focus({ preventScroll: true }); }
+    });
+    el.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target === el) { e.preventDefault(); el.click(); } });
+    function draw(x, force) {
+      r.it = x;
+      name.textContent = x.title || x.name;
+      name.title = x.name;
+      subl.innerHTML = '';
+      if (x.title && x.title !== x.name) subl.append(h('span.faint', { style: { maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, x.name));
+      subl.append(...stateLine(x).filter(Boolean));
+      side.textContent = x.state === 'done' ? (x.media ? 'Ready' : 'Done') : Math.floor(x.pct) + '%';
+      side.style.color = x.state === 'done' ? 'var(--good)' : x.state === 'error' ? 'var(--bad)' : '';
+      bar.hidden = x.state === 'done';
+      bar.firstChild.style.width = Math.max(0, Math.min(100, x.pct)) + '%';
+      el.classList.toggle('live', x.state === 'downloading');
+      const sig = [x.state, x.ready, x.canResume, x.media, x.resume > 30].join();
+      if (acts.hidden || (!force && acts.dataset.sig === sig)) return;
+      acts.dataset.sig = sig;
+      const focusIdx = [...acts.querySelectorAll('.btn')].indexOf(document.activeElement);
+      acts.innerHTML = '';
+      const go = (what, confirm) => async ev => {
+        ev.stopPropagation();
+        try {
+          if (confirm && !await confirmBox('Delete "' + (x.title || x.name) + '"?', 'It\'s removed from ' + Downloads.where() + '. It stays on your Real-Debrid, so you can download it again.', 'Delete', true)) return;
+          await Downloads.act(what, r.it);
+        } catch (e) { fail(e); }
+      };
+      if (x.media && (x.state === 'done' || x.ready)) acts.append(btn('primary', 'play', x.resume > 30 && x.state === 'done' ? 'Continue' : 'Play', go('play')));
+      else if (x.media && x.state === 'downloading') acts.append(btn('primary', 'play', 'Play when ready', go('play')));
+      if (x.state === 'downloading') acts.append(btn('', 'pause', 'Pause', go('pause')));
+      if (x.canResume) acts.append(btn(x.media && x.state !== 'done' ? '' : 'primary', 'down', x.state === 'error' ? 'Try again' : 'Resume', go('resume')));
+      if ((pc || Host.kind === 'android') && x.media && Room.hosting() && x.state !== 'error') acts.append(btn('', 'group', 'Watch together', async ev => {
+        ev.stopPropagation();
+        try {
+          if (x.state === 'paused' && x.canResume) await Host.pc('resume', { path: x.path });
+          await Room.pick({ path: x.path, name: x.name, size: x.bytes }, x.title || x.name, Plays.find(x.link, x.name));
+        } catch (e) { fail(e); }
+      }));
+      if (pc) acts.append(btn('', 'folder', 'Show in folder', go('reveal')));
+      acts.append(btn('danger', 'trash', 'Delete', go('delete', true)));
+      const again = acts.querySelectorAll('.btn')[focusIdx];
+      if (again) again.focus({ preventScroll: true });
+    }
+    draw(it);
+    return r;
+  }
+
+  function render(d) {
+    const items = (d && d.items) || [];
+    if (pc) sub.textContent = 'Saving to ' + d.dir + (d.free >= 0 ? '  ·  ' + fmtBytes(d.free) + ' free' : '') + (d.downloader === false ? '  ·  the downloader isn\'t running' : '');
+    else sub.textContent = items.length ? 'On your phone, in Movies › RD Wave.' : '';
+    const seen = new Set();
+    if (!items.length) {
+      list.innerHTML = '';
+      rows.clear();
+      list.append(h('div.empty', null, 'Nothing downloaded yet. Pick Download on a file in Real-Debrid, or on a source for a film or episode, and it lands here' +
+        (pc ? ' (and in your download folder), ready to watch without the internet.' : ', ready to watch offline.')));
+      return;
+    }
+    if (list.querySelector('.empty')) list.innerHTML = '';
+    items.forEach((it, i) => {
+      const key = it.path || it.id;
+      seen.add(key);
+      let r = rows.get(key);
+      if (!r) { r = row(it); rows.set(key, r); }
+      else r.draw(it);
+      if (list.children[i] !== r.el) list.insertBefore(r.el, list.children[i] || null);
+    });
+    rows.forEach((r, k) => { if (!seen.has(k)) { r.el.remove(); rows.delete(k); } });
+  }
+
+  const off = Downloads.on(render);
+  const t = setInterval(() => { if (!v.isConnected) { clearInterval(t); off(); return; } Downloads.load().catch(() => null); }, 2000);
+  Downloads.load().catch(e => { list.innerHTML = ''; list.append(h('div.empty', null, e.message)); });
+  return v;
+}
+
+function eta(s) {
+  if (s >= 3600) return Math.floor(s / 3600) + ' h ' + Math.floor(s % 3600 / 60) + ' min';
+  if (s >= 60) return Math.ceil(s / 60) + ' min';
+  return Math.max(1, Math.round(s)) + ' s';
+}
+function clock(s) {
+  s = Math.floor(s);
+  const hh = Math.floor(s / 3600), mm = Math.floor(s % 3600 / 60), ss = s % 60;
+  return (hh ? hh + ':' + String(mm).padStart(2, '0') : mm) + ':' + String(ss).padStart(2, '0');
+}
+
+// ------------------------------------------------------------------ sources (Stremio addons)
+
+function viewSources() {
+  const field = h('input.field.f', { placeholder: 'https://…/manifest.json  or  stremio://…', autocomplete: 'off', spellcheck: false });
+  const list = h('div.list');
+  function draw() {
+    list.innerHTML = '';
+    list.append(h('div.item', { style: { cursor: 'default' } },
+      h('div', { style: { display: 'flex', gap: '14px', alignItems: 'center', minWidth: 0 } },
+        h('div.addon-logo', { style: { display: 'grid', placeItems: 'center' }, html: icon('film') }),
+        h('div', { style: { minWidth: 0 } }, h('div.name', null, 'Cinemeta'), h('div.sub', null, 'Built in · posters, details and episode lists'))),
+      h('div.side', null, 'Catalogue')));
+    if (!Addons.list.length) list.append(h('div.empty', null, 'No stream sources yet. In Stremio, open Addons, find one that provides streams, and use its "Copy link" (or share) option. Paste that link above.'));
+    Addons.list.forEach(a => {
+      const m = a.manifest;
+      list.append(h('div.item', { style: { cursor: 'default' } },
+        h('div', { style: { display: 'flex', gap: '14px', alignItems: 'center', minWidth: 0 } },
+          m.logo ? h('img.addon-logo', { src: m.logo, alt: '', onerror: e => { e.target.style.visibility = 'hidden'; } }) : h('div.addon-logo'),
+          h('div', { style: { minWidth: 0 } }, h('div.name', null, (m.name || m.id) + (m.version ? '  ' : ''), m.version ? h('span.faint', null, 'v' + m.version) : null),
+            h('div.sub', null, m.description ? String(m.description).slice(0, 140) : new URL(a.url).host))),
+        btn('danger', 'trash', 'Remove', async () => {
+          if (!await confirmBox('Remove this source?', (m.name || m.id) + ' will stop being asked for streams.', 'Remove', true)) return;
+          Addons.remove(a.url);
+          draw();
+        })));
+    });
+  }
+  async function add() {
+    const v = field.value.trim();
+    if (!v) { field.focus(); return; }
+    try {
+      const a = await Addons.install(v);
+      field.value = '';
+      toast('Added ' + (a.manifest.name || 'the source') + '.');
+      draw();
+    } catch (e) { fail(e); }
+  }
+  field.addEventListener('keydown', e => { if (e.key === 'Enter') add(); });
+  draw();
+  return h('div.view', null, h('div.page', null,
+    h('h1', null, 'Sources'),
+    h('div.sub', null, 'Sources are Stremio addons that find streams for a title. RD Wave asks each one when you open a film or an episode, and sends the one you pick to Real-Debrid. Nothing is preinstalled; add the addons you already use.'),
+    h('div.inline', null, field, btn('primary', 'plus', 'Add', add)), list));
+}
+
+// ------------------------------------------------------------------ settings
+
+/** Which player "Play" uses: the built-in one (libVLC) or the separate VLC app. */
+function playerChoice() {
+  const row = h('div.seg', { style: { marginTop: '12px' } });
+  const opts = [['builtin', 'Built-in player'], ['vlc', Host.kind === 'android' ? 'VLC app' : 'VLC']];
+  function draw(cur) {
+    row.innerHTML = '';
+    opts.forEach(([id, label]) => row.append(h('button.chip.f' + (cur === id ? '.on' : ''), {
+      onclick: async () => {
+        try {
+          if (Host.kind === 'pc') await Host.pc('prefs', { player: id });
+          Store.set('wave.player', id);
+          draw(id);
+        } catch (e) { fail(e); }
+      }
+    }, label)));
+  }
+  if (Host.kind === 'pc') Host.pc('prefs').then(r => draw(r.player || 'builtin')).catch(() => draw('builtin'));
+  else draw(Store.get('wave.player', 'builtin'));
+  return Host.kind === 'web' ? null : row;
+}
+
+/** Where the PC keeps downloads. */
+function folderSection() {
+  const line = h('div.dimtext', null, '…');
+  const draw = () => Host.pc('state').then(st => { line.textContent = st.dir + (st.free >= 0 ? '  ·  ' + fmtBytes(st.free) + ' free' : ''); }).catch(e => { line.textContent = e.message; });
+  draw();
+  return h('div.section', null, h('h3', null, 'Downloads'), line,
+    h('div.inline', { style: { marginTop: '12px', gap: '10px' } },
+      btn('', 'folder', 'Change folder', async () => { try { const r = await Host.pc('changedir'); if (r.dir) { toast('Downloads now go to ' + r.dir + '.'); draw(); } } catch (e) { fail(e); } }),
+      btn('', 'folder', 'Open folder', () => Host.pc('opendir').catch(fail))),
+    autoDeleteRow({ marginTop: '14px' }));
+}
+
+/** Delete after watching: the PC sends a watched download to the Recycle Bin, the phone deletes it. */
+function autoDeleteRow(style) {
+  return h('div.inline', { style: Object.assign({ gap: '14px' }, style || {}) }, toggle('autoDelete', v => {
+    if (Host.kind === 'pc') Host.pc('prefs', { autoDelete: v ? '1' : '0' }).catch(() => null);
+    else if (Host.android && Host.android.autoDelete) Host.android.autoDelete(!!v);
+  }),
+    h('span.dimtext', null, "Delete after watching: once you finish a download in RD Wave's player (to the end, or into the credits), it's deleted" +
+      (Host.kind === 'pc' ? ', to the Recycle Bin when it fits there.' : ' from your phone.')));
+}
+
+/** An On/Off chip bound to a setting. */
+function toggle(key, onChange) {
+  const b = h('button.chip.f' + (Settings[key] !== false ? '.on' : ''), {
+    onclick: () => {
+      Settings[key] = Settings[key] === false;
+      saveSettings();
+      b.classList.toggle('on', Settings[key]);
+      b.textContent = Settings[key] ? 'On' : 'Off';
+      if (onChange) onChange(Settings[key]);
+    }
+  }, Settings[key] !== false ? 'On' : 'Off');
+  return b;
+}
+
+function volume() {
+  const r = h('input.range', { type: 'range', min: '0', max: '100', value: String(Math.round((Settings.musicVolume != null ? Settings.musicVolume : 0.45) * 100)), 'aria-label': 'Music volume' });
+  r.addEventListener('input', () => { Settings.musicVolume = r.value / 100; Music.setVolume(); });
+  r.addEventListener('change', () => saveSettings());
+  return r;
+}
+
+function viewSettings() {
+  const acct = h('div.dimtext', null, RD.hasAuth() ? 'Checking…' : 'Not connected.');
+  if (RD.hasAuth()) RD.loadUser().then(u => {
+    const until = u.expiration ? new Date(u.expiration) : null;
+    acct.textContent = 'Signed in as ' + u.username + (u.type === 'premium' ? ', premium' + (until ? ' until ' + fmtDate(until) : '') : ', free account') + '.';
+  }).catch(e => { acct.textContent = e.message; });
+
+  const sw = h('div.swatches');
+  Object.keys(THEMES).forEach(id => {
+    const t = id === 'auto' ? themeFor('auto') : THEMES[id];
+    const bg = id === 'auto'
+      ? 'conic-gradient(from 200deg, #0d3478, #065a63, #7a4a0b, #4a1b78, #141c4a, #0d3478)'
+      : 'linear-gradient(160deg, ' + t.sky[0] + ', ' + t.sky[1] + ' 60%, ' + t.sky[2] + ')';
+    sw.append(h('button.swatch.f' + (Settings.theme === id ? '.on' : ''), {
+      title: THEMES[id].name,
+      onclick: () => { Settings.theme = id; saveSettings(); sw.querySelectorAll('.swatch').forEach(s => s.classList.toggle('on', s.title === THEMES[id].name)); }
+    }, h('i', { style: { background: bg } }), h('span', null, THEMES[id].name)));
+  });
+  const calm = h('button.chip.f' + (Settings.calm ? '.on' : ''), { onclick: () => { Settings.calm = !Settings.calm; saveSettings(); calm.classList.toggle('on', Settings.calm); calm.textContent = Settings.calm ? 'On' : 'Off'; } }, Settings.calm ? 'On' : 'Off');
+
+  const where = Host.kind === 'pc'
+    ? 'Play downloads the file to this PC over many connections (through your Windows proxy if one is on) and starts playing as soon as the start is in. Stream plays it straight from Real-Debrid without keeping it.'
+    : Host.kind === 'android' ? 'Play streams the file straight from Real-Debrid. Download keeps it on your phone to watch offline.' : 'Play opens the Real-Debrid link in a new tab.';
+
+  return h('div.view', null, h('div.page', null,
+    h('h1', null, 'Settings'),
+    h('div.section', null, h('h3', null, 'Real-Debrid'), acct,
+      h('div', { style: { marginTop: '12px' } }, RD.hasAuth()
+        ? btn('danger', null, 'Sign out', async () => {
+          if (!await confirmBox('Sign out of Real-Debrid?', 'You can sign in again any time with a new code. Downloads already on ' + Downloads.where() + ' stay.', 'Sign out', true)) return;
+          try { await RD.signOut(); } catch (e) { fail(e); }
+          App.setCat('settings', { force: true });
+        })
+        : btn('primary', 'link', 'Connect Real-Debrid', () => App.setCat('rd')))),
+    stremioSection(),
+    Host.kind !== 'web' ? geminiSection() : null,
+    // phones: Sources lives here, so the bottom bar keeps room for its names
+    h('div.section.phoneonly', null, h('h3', null, 'Sources'),
+      h('div.dimtext', null, 'The add-ons RD Wave asks for films and episodes, like Torrentio.'),
+      h('div', { style: { marginTop: '12px' } }, btn('', 'plug', 'Sources', () => App.setCat('sources')))),
+    Host.kind === 'pc' ? folderSection() : null,
+    h('div.section', null, h('h3', null, 'Theme'), sw),
+    h('div.section', null, h('h3', null, 'Calm mode'), h('div.inline', { style: { gap: '14px' } }, calm, h('span.dimtext', null, 'Holds the light ribbons still and turns off animations.'))),
+    h('div.section', null, h('h3', null, 'Playback'), h('div.dimtext', null, where), playerChoice(),
+      h('div.inline', { style: { gap: '14px', marginTop: '14px' } }, toggle('skipIntro', v => { if (Host.kind === 'pc') Host.pc('prefs', { skipIntro: v ? '1' : '0' }).catch(() => null); }),
+        h('span.dimtext', null, 'Show a "Skip Intro" button while a show\'s opening or recap plays, using the video\'s own chapters or the open IntroDB and TheIntroDB timings.')),
+      h('div.inline', { style: { gap: '14px', marginTop: '14px' } }, toggle('onlineSubs'),
+        h('span.dimtext', null, 'Subtitles from OpenSubtitles in the player\'s Subtitles menu, for every film and episode. When a video has none in your language, the best match is added by itself.'))),
+    Host.kind !== 'web' ? subStyleSection() : null,
+    Host.kind !== 'pc' && Downloads.available() ? h('div.section', null, h('h3', null, 'Downloads'), autoDeleteRow()) : null,
+    h('div.section', null, h('h3', null, 'Sound'),
+      h('div.inline', { style: { gap: '14px' } }, toggle('music', v => Music.setEnabled(v)), h('span.dimtext', null, 'Menu music'), volume()),
+      h('div.inline', { style: { gap: '14px', marginTop: '12px' } }, toggle('sounds'), h('span.dimtext', null, 'Sound effects')),
+      h('div.inline', { style: { gap: '14px', marginTop: '12px' } }, toggle('intro'), h('span.dimtext', null, 'Intro when RD Wave starts'))),
+    aboutSection()));
+}
+
+// ------------------------------------------------------------------ start
+
+// The app plays video in this window: the page fades to black while it does, and back after.
+Host.on('cinema', m => {
+  document.body.classList.toggle('cinema', !!m.on);
+  if (!m.on) { Music.release(); Downloads.poke(); }
+});
+Host.on('toast', m => toast(m.text, m.bad));
+Host.on('quit', async () => {
+  if (await confirmBox('Close RD Wave?', 'A download is still running. It pauses now and picks up where it left off next time you open RD Wave.', 'Close')) Host.pc('quit').catch(() => null);
+});
+document.addEventListener('keydown', e => { if (e.key === 'F11' && Host.kind === 'pc') { e.preventDefault(); Host.post({ type: 'fullscreen' }); } });
+
+function boot() {
+  RD.load();
+  Addons.load();
+  Stremio.load();
+  if (Stremio.on()) Stremio.sync().catch(e => console.warn('Stremio:', e.message));
+  // keep up with what's watched on other devices
+  setInterval(() => { if (Stremio.on() && !document.hidden && !document.body.classList.contains('cinema') && Date.now() - Stremio.syncedAt > 10 * 60e3) Stremio.sync().catch(() => null); }, 60e3);
+  applyTheme();
+  if (Host.kind === 'android') SubStyle.send();
+  App.buildSpine();
+  tickClock();
+  Full.init();
+  setInterval(() => { tickClock(); if (Settings.theme === 'auto') applyTheme(); }, 15000);
+  Waves.start();
+  App.setCat('movies');
+  if (RD.hasAuth()) RD.loadUser().catch(() => null);
+  setTimeout(() => Updates.quietly(), 8000);
+  if (Host.kind === 'pc') {
+    Host.pc('prefs', { skipIntro: Settings.skipIntro !== false ? '1' : '0', autoDelete: Settings.autoDelete ? '1' : '0' }).catch(() => null);
+    SubStyle.send();
+    Host.pc('state').then(st => {
+      RD.pcAuth = !!st.signedIn;
+      if (!RD.pcAuth && (App.cat === 'rd' || App.cat === 'settings')) App.setCat(App.cat, { force: true });
+    }).catch(() => null);
+    Host.post({ type: 'ready' });
+    Store.mirror();
+  }
+  if (Host.android && Host.android.autoDelete) Host.android.autoDelete(!!Settings.autoDelete);
+  if (Downloads.available()) Downloads.load().catch(() => null);
+  Intro.run(() => {
+    Music.start();
+    setTimeout(() => {
+      const first = $('#stage .poster') || $('.cat.on');
+      if (first && innerWidth >= 760) first.focus({ preventScroll: true });
+    }, 300);
+  });
+}
+
+boot();

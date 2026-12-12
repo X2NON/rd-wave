@@ -1,0 +1,585 @@
+package com.rdwave.app;
+
+import android.app.Activity;
+import android.app.DownloadManager;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowManager;
+import android.os.Environment;
+import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Toast;
+
+import org.json.JSONObject;
+
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.Map;
+
+/**
+ * RD Wave for Android: the shared interface in a WebView. Its files are served from the app's
+ * assets at https://app.rdwave/, and /x forwards the page's web requests natively, since
+ * Real-Debrid's API doesn't allow calls from web pages.
+ */
+public class MainActivity extends Activity {
+    static final String HOST = "app.rdwave";
+    static final String HOME = "https://" + HOST + "/index.html";
+
+    WebView web;
+    String pendingMagnet;
+    boolean loaded;
+    /** The open RD Wave page, for the player and the downloader to talk to (null while it's closed). */
+    static volatile MainActivity live;
+
+    /** Runs a line of script in the page (any thread). */
+    void js(final String code) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() { if (web != null && loaded) web.evaluateJavascript(code, null); }
+        });
+    }
+
+    @Override
+    protected void onCreate(Bundle saved) {
+        keepSounds();
+        super.onCreate(saved);
+        live = this;
+        Downloads.get(this).kick();   // downloads the app was closed in the middle of carry on
+        boolean debuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        WebView.setWebContentsDebuggingEnabled(debuggable);
+        Relay.debug = debuggable;
+        if (debuggable) {
+            try { Relay.get(); } catch (IOException ignored) { }   // test builds: up from the start, to measure it
+        }
+
+        web = new WebView(this);
+        // While the player is in front this page is out of sight, and Android freezes an unseen page's renderer:
+        // Next episode, a room's sync and the pop quiz all run here, so it keeps the priority of a visible page.
+        if (Build.VERSION.SDK_INT >= 26) web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+        web.setBackgroundColor(0xFF06122C);
+        setContentView(web);
+        edgeToEdge();
+
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
+        s.setMediaPlaybackRequiresUserGesture(false);   // the menu music and start-up chime play on their own
+        s.setUserAgentString(s.getUserAgentString() + " RDWave/1.0");
+
+        web.addJavascriptInterface(new Bridge(), "AndroidHost");
+        web.setWebViewClient(new Client());
+
+        takeMagnet(getIntent());
+        if (saved != null && web.restoreState(saved) != null) loaded = true;
+        else web.loadUrl(HOME);
+    }
+
+    // The page draws all the way to the screen's edges (sky behind the status bar and the camera);
+    // it is told how much room the bars and the cutout take, and keeps its controls clear of them.
+    String insetJs;
+
+    void edgeToEdge() {
+        Window w = getWindow();
+        w.setStatusBarColor(0);
+        w.setNavigationBarColor(0);
+        if (Build.VERSION.SDK_INT >= 29) {
+            w.setStatusBarContrastEnforced(false);
+            w.setNavigationBarContrastEnforced(false);
+        }
+        if (Build.VERSION.SDK_INT >= 28) {
+            WindowManager.LayoutParams lp = w.getAttributes();
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            w.setAttributes(lp);
+        }
+        if (Build.VERSION.SDK_INT >= 30) w.setDecorFitsSystemWindows(false);
+        else w.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        web.setOnApplyWindowInsetsListener((v, ins) -> {
+            int t, b, l, r;
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets i = ins.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                t = i.top; b = i.bottom; l = i.left; r = i.right;
+            } else {
+                t = ins.getSystemWindowInsetTop(); b = ins.getSystemWindowInsetBottom(); l = ins.getSystemWindowInsetLeft(); r = ins.getSystemWindowInsetRight();
+            }
+            float d = getResources().getDisplayMetrics().density;
+            insetJs = "(function(){var s=document.documentElement.style;s.setProperty('--sat','" + Math.round(t / d) + "px');s.setProperty('--sab','"
+                    + Math.round(b / d) + "px');s.setProperty('--sal','" + Math.round(l / d) + "px');s.setProperty('--sar','" + Math.round(r / d) + "px');})()";
+            applyInsets();
+            return ins;
+        });
+    }
+
+    void applyInsets() {
+        if (insetJs != null) web.evaluateJavascript(insetJs, null);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        takeMagnet(intent);
+        if (loaded) deliverMagnet();
+    }
+
+    // The page fades its menu music out while the app is in the background or a video plays over it.
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (web != null) web.evaluateJavascript("window.onAppPause && window.onAppPause()", null);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (web != null && loaded) web.evaluateJavascript("window.onAppResume && window.onAppResume()", null);
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (live == this) live = null;
+        super.onDestroy();
+    }
+
+    /** Asks once to show download progress in the notifications (Android 13 and later need permission). */
+    void askNotifications() {
+        if (Build.VERSION.SDK_INT < 33) return;
+        if (checkSelfPermission("android.permission.POST_NOTIFICATIONS") == android.content.pm.PackageManager.PERMISSION_GRANTED) return;
+        android.content.SharedPreferences p = getSharedPreferences("wave", MODE_PRIVATE);
+        if (p.getBoolean("askedNotifications", false)) return;
+        p.edit().putBoolean("askedNotifications", true).apply();
+        requestPermissions(new String[] { "android.permission.POST_NOTIFICATIONS" }, 3);
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        web.saveState(out);
+    }
+
+    @Override
+    public void onBackPressed() {
+        // The page decides: close a dialog or title page, go back to Movies, or let the app close.
+        web.evaluateJavascript("(window.onAndroidBack && window.onAndroidBack()) ? 'yes' : 'no'", new ValueCallback<String>() {
+            @Override
+            public void onReceiveValue(String v) {
+                if (v == null || !v.contains("yes")) finish();
+            }
+        });
+    }
+
+    void takeMagnet(Intent i) {
+        if (i != null && Intent.ACTION_VIEW.equals(i.getAction()) && i.getData() != null && "magnet".equals(i.getData().getScheme())) {
+            pendingMagnet = i.getDataString();
+        }
+    }
+
+    void deliverMagnet() {
+        if (pendingMagnet == null) return;
+        String m = JSONObject.quote(pendingMagnet);
+        pendingMagnet = null;
+        web.evaluateJavascript("window.onMagnet && window.onMagnet(" + m + ")", null);
+    }
+
+    // ------------------------------------------------------------------ requests from the page
+
+    class Client extends WebViewClient {
+        @Override
+        public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
+            Uri u = req.getUrl();
+            if (!HOST.equals(u.getHost())) return null;   // posters and other images load normally
+            String path = u.getPath() == null ? "/" : u.getPath();
+            if ("/x".equals(path)) return forward(u);
+            if ("/img".equals(path)) return Images.serve(MainActivity.this, u.getQueryParameter("u"));
+            if (path.startsWith("/pc/")) return Rooms.get(MainActivity.this).handle(path.substring(4), u);   // watch together
+            return asset(path);
+        }
+
+        @Override
+        public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+            Uri u = req.getUrl();
+            if (HOST.equals(u.getHost())) return false;
+            open(u.toString());
+            return true;
+        }
+
+        @Override
+        public void onPageFinished(WebView view, String url) {
+            loaded = true;
+            applyInsets();
+            view.postDelayed(new Runnable() {
+                @Override
+                public void run() { deliverMagnet(); }
+            }, 1200);
+        }
+    }
+
+    /** The menu sounds and music are the owner's own files, left out of published builds: a build that has them
+     *  saves them here, where every later version (published ones included) finds them. */
+    void keepSounds() {
+        new Thread(() -> {
+            try {
+                String[] names = getAssets().list("wave/sound");
+                if (names == null || names.length == 0) return;
+                File dir = new File(getFilesDir(), "sound");
+                dir.mkdirs();
+                for (String n : names) {
+                    File f = new File(dir, n);
+                    if (f.exists()) continue;
+                    File part = new File(dir, n + ".part");
+                    try (InputStream in = getAssets().open("wave/sound/" + n); java.io.OutputStream out = new java.io.FileOutputStream(part)) {
+                        byte[] buf = new byte[1 << 16];
+                        int k;
+                        while ((k = in.read(buf)) > 0) out.write(buf, 0, k);
+                    }
+                    part.renameTo(f);
+                }
+            } catch (IOException e) { android.util.Log.w("RDWave", "sounds: " + e); }
+        }, "rdwave-sounds").start();
+    }
+
+    WebResourceResponse asset(String path) {
+        if (path.equals("/") || path.isEmpty()) path = "/index.html";
+        if (path.contains("..")) return text(404, "Not found");
+        try {
+            File saved = path.startsWith("/sound/") ? new File(new File(getFilesDir(), "sound"), new File(path).getName()) : null;
+            InputStream in = saved != null && saved.exists() ? new java.io.FileInputStream(saved) : getAssets().open("wave" + path);
+            WebResourceResponse r = new WebResourceResponse(mime(path), "utf-8", in);
+            Map<String, String> h = new HashMap<>();
+            h.put("Cache-Control", "no-store");
+            r.setResponseHeaders(h);
+            return r;
+        } catch (IOException e) {
+            return text(404, "Not found");
+        }
+    }
+
+    static String mime(String p) {
+        if (p.endsWith(".html")) return "text/html";
+        if (p.endsWith(".js")) return "application/javascript";
+        if (p.endsWith(".css")) return "text/css";
+        if (p.endsWith(".svg")) return "image/svg+xml";
+        if (p.endsWith(".png")) return "image/png";
+        if (p.endsWith(".flac")) return "audio/flac";
+        if (p.endsWith(".json")) return "application/json";
+        if (p.endsWith(".ico")) return "image/x-icon";
+        return "application/octet-stream";
+    }
+
+    static WebResourceResponse text(int status, String msg) {
+        WebResourceResponse r = new WebResourceResponse("application/json", "utf-8",
+                new ByteArrayInputStream(("{\"ok\":false,\"error\":" + JSONObject.quote(msg) + "}").getBytes(StandardCharsets.UTF_8)));
+        r.setStatusCodeAndReasonPhrase(status, status == 404 ? "Not Found" : "Error");
+        return r;
+    }
+
+    /** Fetches what the page asked for and hands back the answer as it came. Runs off the UI thread. */
+    WebResourceResponse forward(Uri u) {
+        String target = u.getQueryParameter("u");
+        String method = u.getQueryParameter("m");
+        String body = u.getQueryParameter("b");
+        String hs = u.getQueryParameter("h");
+        if (target == null || !(target.startsWith("http://") || target.startsWith("https://"))) return text(400, "Only web addresses can be fetched.");
+        if (method == null) method = "GET";
+        try {
+            Map<String, String> headers = new HashMap<>();
+            String contentType = null;
+            if (hs != null && hs.length() > 0) {
+                JSONObject h = new JSONObject(hs);
+                Iterator<String> keys = h.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    if (k.equalsIgnoreCase("Content-Type")) contentType = h.getString(k);
+                    else headers.put(k, h.getString(k));
+                }
+            }
+            for (int hop = 0; hop < 6; hop++) {
+                URL url = new URL(target);
+                Map<String, String> h = new HashMap<>(headers);
+                byte[] bytes = null;
+                if (body != null) {
+                    bytes = body.getBytes(StandardCharsets.UTF_8);
+                    h.put("Content-Type", contentType != null ? contentType : "application/x-www-form-urlencoded");
+                }
+                Net.Response r = Net.request(method, url, h, bytes, 60000);
+                int code = r.code;
+                if (code >= 300 && code < 400 && r.header("location") != null) {
+                    target = new URL(url, r.header("location")).toString();
+                    if (code == 303 || ((code == 301 || code == 302) && !"GET".equals(method))) { method = "GET"; body = null; }
+                    r.close();
+                    continue;
+                }
+                String ct = r.header("content-type");
+                String mimeType = "application/octet-stream", charset = "utf-8";
+                if (ct != null) {
+                    String[] parts = ct.split(";");
+                    mimeType = parts[0].trim();
+                    for (String p : parts) {
+                        p = p.trim();
+                        if (p.toLowerCase().startsWith("charset=")) charset = p.substring(8).replace("\"", "");
+                    }
+                }
+                WebResourceResponse w = new WebResourceResponse(mimeType, charset, r.body);
+                w.setStatusCodeAndReasonPhrase(code, reason(code));
+                Map<String, String> out = new HashMap<>();
+                out.put("Cache-Control", "no-store");
+                w.setResponseHeaders(out);
+                return w;
+            }
+            return text(502, "Too many redirects.");
+        } catch (Exception e) {
+            String m = e.getMessage();
+            return text(502, e.getClass().getSimpleName() + (m != null ? ": " + m : ""));
+        }
+    }
+
+    static String reason(int code) {
+        if (code == 200) return "OK";
+        if (code == 201) return "Created";
+        if (code == 204) return "No Content";
+        if (code == 400) return "Bad Request";
+        if (code == 401) return "Unauthorized";
+        if (code == 403) return "Forbidden";
+        if (code == 404) return "Not Found";
+        if (code == 429) return "Too Many Requests";
+        if (code >= 500) return "Server Error";
+        return "Status";
+    }
+
+    /** The built-in player; when it's already open (Next episode) it takes the new video over. */
+    void startPlayer(String url, String title, double startSec, double stopSec, String skips, String extra) {
+        Intent i = new Intent(this, PlayerActivity.class);
+        i.putExtra(PlayerActivity.EXTRA_URL, url);
+        i.putExtra(PlayerActivity.EXTRA_TITLE, title);
+        i.putExtra(PlayerActivity.EXTRA_START, startSec);
+        i.putExtra(PlayerActivity.EXTRA_STOP, stopSec);
+        i.putExtra(PlayerActivity.EXTRA_SKIPS, skips == null ? "" : skips);
+        i.putExtra(PlayerActivity.EXTRA_MORE, extra == null ? "" : extra);
+        i.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        startActivity(i);
+    }
+
+    void open(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "No app can open that link.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    // ------------------------------------------------------------------ what the page can ask the phone to do
+
+    class Bridge {
+        /** The room's page has news for the chat and games beside the player. */
+        @JavascriptInterface
+        public void toPanel(final String json) {
+            final PlayerActivity p = PlayerActivity.live;
+            if (p != null && p.social != null) p.runOnUiThread(() -> { if (p.social != null) p.social.toPanel(json); });
+        }
+
+        /** Plays a link in VLC if it's installed, otherwise in whatever video app the user picks. */
+        @JavascriptInterface
+        public void play(final String url, final String title) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    Intent i = new Intent(Intent.ACTION_VIEW);
+                    i.setDataAndType(Uri.parse(url), "video/*");
+                    if (title != null && title.length() > 0) i.putExtra("title", title);
+                    i.setPackage("org.videolan.vlc");
+                    try {
+                        startActivity(i);
+                        return;
+                    } catch (ActivityNotFoundException e) {
+                        i.setPackage(null);
+                    }
+                    try {
+                        startActivity(Intent.createChooser(i, "Play with"));
+                    } catch (ActivityNotFoundException e) {
+                        Toast.makeText(MainActivity.this, "Install a video player such as VLC to play this.", Toast.LENGTH_LONG).show();
+                    }
+                }
+            });
+        }
+
+        /** Plays a link in the built-in player (libVLC). */
+        @JavascriptInterface
+        public void playInternal(final String url, final String title, final double startSec, final double stopSec) {
+            playInternal(url, title, startSec, stopSec, "");
+        }
+
+        /** As above, with the intro and recap times RD Wave found ("off" when Skip Intro is turned off). */
+        @JavascriptInterface
+        public void playInternal(final String url, final String title, final double startSec, final double stopSec, final String skips) {
+            playInternal(url, title, startSec, stopSec, skips, "");
+        }
+
+        /** As above, with {resume, link, file}: where Stremio says you stopped, and what to report back when the player closes. */
+        @JavascriptInterface
+        public void playInternal(final String url, final String title, final double startSec, final double stopSec, final String skips, final String extra) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() { startPlayer(url, title, startSec, stopSec, skips, extra); }
+            });
+        }
+
+        // ---- downloads kept on the phone (Downloads does the work)
+
+        @JavascriptInterface
+        public String downloads() { return Downloads.get(MainActivity.this).list(); }
+
+        /** Starts downloading a Real-Debrid link; the answer is {message} or {error}. */
+        @JavascriptInterface
+        public String download(String url, String name, String link, String title, String skips) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() { askNotifications(); }
+            });
+            return Downloads.get(MainActivity.this).add(url, name, link, title, skips);
+        }
+
+        @JavascriptInterface
+        public void playDownload(String id) { playDownload(id, ""); }
+
+        /** Plays a download: from the phone when it's whole, else streamed from Real-Debrid while it comes down. */
+        @JavascriptInterface
+        public void playDownload(final String id, final String extra) {
+            Downloads d = Downloads.get(MainActivity.this);
+            final Downloads.Item it = d.find(id);
+            if (it == null) return;
+            final String src = d.playable(it);
+            if (src == null) return;
+            JSONObject x;
+            try { x = extra == null || extra.isEmpty() ? new JSONObject() : new JSONObject(extra); } catch (Exception e) { x = new JSONObject(); }
+            try {
+                x.put("link", it.link);
+                x.put("file", it.name);
+                x.put("download", it.id);
+                if (x.optDouble("resume", 0) < 30 && it.resume >= 30) x.put("resume", it.resume);
+            } catch (Exception ignored) { }
+            final String more = x.toString();
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() { startPlayer(src, it.title.isEmpty() ? it.name : it.title, 0, 0, it.skips, more); }
+            });
+        }
+
+        @JavascriptInterface
+        public void pauseDownload(String id) { Downloads.get(MainActivity.this).pause(id); }
+
+        @JavascriptInterface
+        public void resumeDownload(String id, String url) { Downloads.get(MainActivity.this).resume(id, url); }
+
+        @JavascriptInterface
+        public void deleteDownload(String id) { Downloads.get(MainActivity.this).delete(id, false); }
+
+        @JavascriptInterface
+        public void autoDelete(boolean on) { Downloads.get(MainActivity.this).setAutoDelete(on); }
+
+        /** RD Wave's theme, for the player: the accent and the sky's colours. */
+        @JavascriptInterface
+        public void theme(String accent, String sky) {
+            getSharedPreferences("wave", MODE_PRIVATE).edit().putString("accent", accent).putString("sky", sky).apply();
+        }
+
+        /** Settings' "Update": downloads the release's APK, checks it and hands it to Android's installer. */
+        @JavascriptInterface
+        public String update(String url, String sha256, String size, String version) {
+            long n = 0;
+            try { n = Long.parseLong(size); } catch (Exception e) { /* unknown */ }
+            return Updater.start(MainActivity.this, url, sha256, n, version, Relay.debug);
+        }
+
+        @JavascriptInterface
+        public String updateState() { return Updater.state(); }
+
+        /** How subtitles look (Settings), for the player: used from the next video it opens. */
+        @JavascriptInterface
+        public void subStyle(String json) {
+            getSharedPreferences("wave", MODE_PRIVATE).edit().putString("subStyle", json == null ? "" : json).apply();
+        }
+
+        /** How finding the next episode is going (or why it couldn't), for the player's ring. */
+        @JavascriptInterface
+        public void nextNote(final String text, final boolean failed) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    PlayerActivity p = PlayerActivity.live;
+                    if (p != null) p.nextNote(text, failed);
+                }
+            });
+        }
+
+        /** Watch together: a piece of the host's video for this phone's copy (base64). */
+        @JavascriptInterface
+        public void roomWrite(double off, String b64) {
+            try { Rooms.get(MainActivity.this).write(off, b64); } catch (Exception e) { android.util.Log.w(Rooms.TAG, "write: " + e); }
+        }
+
+        /** Torrents played directly, without Real-Debrid (Torrent.java): open, status, select, focus, feed, stop.
+            The answer is JSON; {ok: false, error} when it didn't work. */
+        @JavascriptInterface
+        public String torrent(String cmd, String json) {
+            try {
+                JSONObject p = json == null || json.isEmpty() ? new JSONObject() : new JSONObject(json);
+                if ("feed".equals(cmd)) {
+                    // Watch together: the guest's copy fills from the torrent as well
+                    Torrent t = Torrents.get(p.optString("hash"));
+                    if (t == null) throw new IllegalStateException("That torrent was closed. Open it again.");
+                    t.feed(p.optInt("file", -1), Rooms.get(MainActivity.this).sink());
+                    return Torrents.command(MainActivity.this, "status", p).toString();
+                }
+                return Torrents.command(MainActivity.this, cmd, p).toString();
+            } catch (Exception e) {
+                android.util.Log.w("RDWave.Torrent", cmd + ": " + e);
+                JSONObject o = new JSONObject();
+                try {
+                    o.put("ok", false);
+                    o.put("error", e.getMessage() != null && !e.getMessage().isEmpty() ? e.getMessage() : "Something went wrong with the torrent.");
+                } catch (Exception ignored) { }
+                return o.toString();
+            }
+        }
+
+        /** Watch together: keeps the app going with the screen off while in a room. */
+        @JavascriptInterface
+        public void roomActive(boolean on) { DownloadService.room(MainActivity.this, on); }
+
+        @JavascriptInterface
+        public void openUrl(final String url) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() { open(url); }
+            });
+        }
+
+        @JavascriptInterface
+        public void copy(String text) {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            cm.setPrimaryClip(ClipData.newPlainText("RD Wave", text));
+        }
+    }
+}
