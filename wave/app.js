@@ -3328,6 +3328,7 @@ function viewSettings() {
 // The app plays video in this window: the page fades to black while it does, and back after.
 Host.on('cinema', m => {
   document.body.classList.toggle('cinema', !!m.on);
+  Sound.setCinema(!!m.on);   // the room sidebar beside the video is this page: no menu sounds or music over the film
   if (!m.on) { Music.release(); Downloads.poke(); }
 });
 Host.on('toast', m => toast(m.text, m.bad));

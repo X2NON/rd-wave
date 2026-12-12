@@ -595,6 +595,9 @@ const Room = {
       if (!p || !p.send(m)) slow = true;
     }
     if (m.type === 'cmd' || m.type === 'start' || m.type === 'closed' || (m.type === 'roster' && s.n % 3 === 0)) slow = true;
+    // chat, reactions and drawings also go the relay way: on the direct connection they queue behind the video
+    // (megabytes of it on a home upload), which held them up for half a minute or more. Each guest keeps the first copy.
+    if (m.type === 'soc' && m.k !== 'game') slow = true;
     if (slow) s.sig.send(Object.assign({}, m, except ? { not: except } : {})).catch(() => null);
   },
   /** Guest: to the host. */
@@ -604,7 +607,7 @@ const Room = {
     m.to = s.hostId;
     this.stamp(m);
     const p = s.peers.get(s.hostId);
-    if (!p || !p.send(m) || m.type === 'ev') s.sig.send(m).catch(() => null);
+    if (!p || !p.send(m) || m.type === 'ev' || (m.type === 'soc' && m.k !== 'game')) s.sig.send(m).catch(() => null);   // chat and drawings: both ways, the first wins
   },
 
   // ---------------------------------------------------------------- chat, reactions and games (games.js)
@@ -728,6 +731,12 @@ const Room = {
       s.members.set(m.from, mem);
       toast(mem.name + ' joined the room.', false, 'trophy');
     }
+    if (m.v && mem.v !== m.v) {
+      mem.v = String(m.v).slice(0, 12);
+      this.rlog(mem.name + ' runs RD Wave ' + mem.v + (m.p === 'android' ? ' (Android)' : ''));
+      const mine = CFG.version || '';   // compared only between the same kind of device: a phone's 1.x isn't older than a PC's 3.x
+      if (mine && m.p === Host.kind && typeof Updates !== 'undefined' && Updates.newer(mine, mem.v)) toast(mem.name + ' has an older RD Wave (' + mem.v + '). Ask them to update in Settings → About.', true);
+    }
     mem.seen = Date.now();
     this.mqtt({ type: 'welcome', to: m.from, name: s.name });
     const p = s.peers.get(m.from);
@@ -751,7 +760,7 @@ const Room = {
 
   guestGot(s, m, via) {
     if (!s.hostId) {
-      if (m.type === 'beacon') { this.mqtt({ type: 'hello', to: m.from, name: s.name, rd: RD.hasAuth(), g: 1 }); return; }
+      if (m.type === 'beacon') { this.mqtt({ type: 'hello', to: m.from, name: s.name, rd: RD.hasAuth(), g: 1, v: CFG.version || '', p: Host.kind }); return; }
       if (m.to !== s.id) return;   // another guest's business
       // the first word addressed to us comes from the room's host (only the code's holders can write here)
       s.hostId = m.from;
@@ -765,7 +774,7 @@ const Room = {
       case 'beacon': return;
       case 'welcome': if (m.name) s.hostName = String(m.name).slice(0, 24); break;
       case 'full': toast('That room is full (8 people).', true); this.leave(); return;
-      case 'who': this.mqtt({ type: 'hello', to: m.from, name: s.name, rd: RD.hasAuth(), g: 1 }); return;
+      case 'who': this.mqtt({ type: 'hello', to: m.from, name: s.name, rd: RD.hasAuth(), g: 1, v: CFG.version || '', p: Host.kind }); return;
       case 'sig': {
         let p = s.peers.get(m.from);
         if (m.sdp && m.sdp.type === 'offer') { if (p) p.close(); p = new RoomPeer(m.from, false); s.peers.set(m.from, p); }
@@ -977,7 +986,7 @@ const Room = {
 
   async guestTick(s) {
     if (!s.hostId) {
-      if (s.n % 3 === 1) this.mqtt({ type: 'hello', name: s.name, rd: RD.hasAuth(), g: 1 });
+      if (s.n % 3 === 1) this.mqtt({ type: 'hello', name: s.name, rd: RD.hasAuth(), g: 1, v: CFG.version || '', p: Host.kind });
       if (s.n > 30) s.status = 'notfound';
       this.changed();
       return;

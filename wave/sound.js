@@ -10,6 +10,7 @@ const Sound = (() => {
   const buf = {};
   const last = {};
   let ctx = null, master = null, loading = null, broken = false;
+  let cinema = false;   // a video is playing: the menu page (squeezed beside it as the room sidebar) stays silent
   let focused = true;   // while another window is in front, the app makes no sound at all
 
   function ensure() {
@@ -44,7 +45,7 @@ const Sound = (() => {
     try { return playNow(name, volume); } catch (e) { return null; }   // a sound must never break what asked for it
   }
   function playNow(name, volume) {
-    if (!focused) return null;
+    if (!focused || cinema) return null;
     if (conf().sounds === false && name !== 'coldboot') return null;
     const c = ensure();
     if (!c || !buf[name]) return null;
@@ -88,7 +89,13 @@ const Sound = (() => {
     } catch (e) { /* silent PC */ }
   }
 
-  return { ensure, play, setFocused, get focused() { return focused; }, ready: () => { try { ensure(); } catch (e) { /* silent */ } return loading || Promise.resolve(); } };
+  /** A video opened (true) or closed (false) in this window. */
+  function setCinema(v) {
+    cinema = !!v;
+    try { Music.setCinema(cinema); } catch (e) { /* silent PC */ }
+  }
+
+  return { ensure, play, setFocused, setCinema, get focused() { return focused; }, ready: () => { try { ensure(); } catch (e) { /* silent */ } return loading || Promise.resolve(); } };
 })();
 
 const Music = (() => {
@@ -96,7 +103,7 @@ const Music = (() => {
      Both are decoded once and played through Web Audio, so the intro runs into the loop on the exact
      sample and the loop has no gap. A video or the background pauses it; afterwards it carries on from
      where it was (never from the top), even if the page reloaded in between. */
-  let wanted = false, held = false, away = false, behind = false;
+  let wanted = false, held = false, away = false, behind = false, cinema = false;
   let ctx = null, gain = null, intro = null, loop = null, loading = null;
   let sources = [], playing = false, startedAt = 0, offset = 0, fadeTok = 0, pendingLoop = null;
   const on = () => conf().music !== false;
@@ -171,10 +178,10 @@ const Music = (() => {
   }
 
   async function up(ms) {
-    if (!wanted || !on() || held || away || behind || document.hidden) return;
+    if (!wanted || !on() || held || away || behind || cinema || document.hidden) return;
     const tok = ++fadeTok;
     try { await load(); } catch (e) { return; }
-    if (tok !== fadeTok || !wanted || !on() || held || away || behind || document.hidden) return;
+    if (tok !== fadeTok || !wanted || !on() || held || away || behind || cinema || document.hidden) return;
     if (ctx.state === 'suspended') ctx.resume().catch(() => {});
     if (!playing) playFrom(offset);
     ramp(level(), ms == null ? 1500 : ms);
@@ -195,13 +202,15 @@ const Music = (() => {
 
   // (a stop while a video holds the theme keeps the video's place, so it still carries on afterwards)
   document.addEventListener('visibilitychange', () => { if (document.hidden) down(300, held); else up(900); });
-  addEventListener('focus', () => { if (held) { held = false; up(1200); } });
+  addEventListener('focus', () => { if (held && !cinema) { held = false; up(1200); } });   // not while the sidebar beside a video has the focus
   addEventListener('pagehide', () => { if (playing) remember(held); });
 
   return {
     start() { wanted = true; up(); },
     /** A video is starting: fade out until the menu is back in front. */
     holdForVideo() { held = true; down(500, true); },
+    /** While a video plays the theme stays down, whatever has the focus; closing it lets release() bring it back. */
+    setCinema(v) { cinema = v; if (v) { held = true; down(500, true); } },
     /** Back from a video: carry on where the music was (it is never restarted). */
     release() { if (held) { held = false; up(1200); } },
     get position() { return position(); },
