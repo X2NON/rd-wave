@@ -189,6 +189,14 @@ namespace RdPlayer
             Paths.Log("player set to " + p);
         }
 
+        public void SetGameMode(bool on)
+        {
+            if (store.GameMode == on) return;
+            store.GameMode = on;
+            store.Save();
+            Paths.Log("game mode " + (on ? "on" : "off"));
+        }
+
         public void SetGentle(bool on)
         {
             if (store.Gentle == on) return;
@@ -208,25 +216,40 @@ namespace RdPlayer
         /// The cap is three times the video's own rate (at least 3 MB/s), and comes off again if playback catches up.
         /// A download nobody is watching while something else plays waits its turn at 3 MB/s.
         /// </summary>
+        /// Game mode: while a game runs, every download holds to 3 MB/s, except the one playing, which gets just
+        /// enough to stay ahead of the picture (one and a half times the video's rate).
         async Task Pace(Transfer t)
         {
             long cap = 0;
-            bool playing = store.Gentle && Window != null && Window.IsPlaying && playLen > 60 && (DateTime.UtcNow - playSeen).TotalSeconds < 30;
-            if (playing && t.Total > 0)
+            string why = null;
+            bool playing = Window != null && Window.IsPlaying && playLen > 60 && (DateTime.UtcNow - playSeen).TotalSeconds < 30;
+            bool mine = playing && t.Total > 0 && string.Equals(playPath, t.FilePath, StringComparison.OrdinalIgnoreCase);
+            if (store.Gentle && playing && t.Total > 0)
             {
-                if (string.Equals(playPath, t.FilePath, StringComparison.OrdinalIgnoreCase))
+                if (mine)
                 {
                     double lead = (double)t.Prefix / t.Total * playLen - playSec;
-                    if (lead > 300 || (t.Cap > 0 && lead > 120)) cap = Math.Max(3L << 20, (long)(t.Total / playLen * 3));
+                    if (lead > 300 || (t.Cap > 0 && t.CapWhy == "ahead" && lead > 120)) cap = Math.Max(3L << 20, (long)(t.Total / playLen * 3));
                 }
                 else cap = 3L << 20;
+                if (cap > 0) why = "ahead";
             }
+            string game = store.GameMode ? GameWatch.Current : null;
+            if (game != null)
+            {
+                long g = mine ? Math.Max(3L << 20, (long)(t.Total / playLen * 1.5)) : 3L << 20;
+                if (cap == 0 || g < cap) { cap = g; why = "game"; }
+            }
+            t.Game = why == "game" ? game : null;
             if (cap == t.Cap) return;
             try
             {
                 await aria.Limit(t.Gid, cap);
-                Paths.Log((cap > 0 ? "download gentler (" + Fmt.Size(cap) + "/s, far enough ahead): " : "download at full speed again: ") + t.Name);
+                Paths.Log((cap == 0 ? "download at full speed again: "
+                    : why == "game" ? "game mode: download at " + Fmt.Size(cap) + "/s while " + game + " runs: "
+                    : "download gentler (" + Fmt.Size(cap) + "/s, far enough ahead): ") + t.Name);
                 t.Cap = cap;
+                t.CapWhy = why;
             }
             catch { }
         }
@@ -528,6 +551,7 @@ namespace RdPlayer
                 d["pct"] = want > 0 ? Math.Min(100.0, have * 100.0 / want) : 0;
                 d["state"] = state;
                 d["speed"] = active ? t.Speed : 0;
+                d["game"] = active ? t.Game : null;
                 d["eta"] = active && t.Speed > 0 ? (t.Total - t.Done) / t.Speed : -1;
                 d["part"] = e.Wanted == null ? null : e.PartsText(true);
                 d["message"] = t != null && t.State == "error" ? t.Message : null;

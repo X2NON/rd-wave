@@ -2419,7 +2419,7 @@ window.onMagnet = async m => {
 
 // ------------------------------------------------------------------ settings
 
-const Settings = Object.assign({ theme: 'auto', calm: false, intro: true, music: true, musicVolume: 0.45, sounds: true, sfx: true, sfxVolume: 0.7, gentle: true, skipIntro: true, onlineSubs: true, autoDelete: false },
+const Settings = Object.assign({ theme: 'auto', calm: false, intro: true, music: true, musicVolume: 0.45, sounds: true, sfx: true, sfxVolume: 0.7, gentle: true, gameMode: true, skipIntro: true, onlineSubs: true, autoDelete: false },
   Store.get('wave.settings', {}));
 function saveSettings() { Store.set('wave.settings', Object.assign({}, Settings)); applyTheme(); }
 
@@ -3096,6 +3096,7 @@ function viewDownloads() {
     if (it.state === 'downloading') {
       bits.push(h('span', { style: { color: 'var(--accent)' } }, fmtBytes(it.have) + ' of ' + fmtBytes(it.want)));
       if (it.speed > 0) bits.push(h('span', null, fmtSpeed(it.speed)));
+      if (it.game) bits.push(h('span', { title: 'Game mode: slowed while ' + it.game + ' runs (Settings → Network)' }, 'game mode'));
       if (it.eta > 0) bits.push(h('span', null, eta(it.eta) + ' left'));
       if (it.waiting) bits.push(h('span', null, 'plays once the start is in'));
     } else if (it.state === 'done') bits.push(h('span', null, fmtBytes(it.want)), it.resume > 30 ? h('span', null, 'watched to ' + clock(it.resume)) : null);
@@ -3374,7 +3375,9 @@ function viewSettings() {
     Host.kind !== 'web' ? subStyleSection() : null,
     Host.kind !== 'pc' && Downloads.available() ? h('div.section', null, h('h3', null, 'Downloads'), autoDeleteRow()) : null,
     Host.kind === 'pc' ? h('div.section', null, h('h3', null, 'Network'),
-      h('div.inline', { style: { gap: '14px' } }, toggle('gentle', v => Host.pc('prefs', { gentle: v ? '1' : '0' }).catch(() => null)),
+      h('div.inline', { style: { gap: '14px' } }, toggle('gameMode', v => Host.pc('prefs', { gameMode: v ? '1' : '0' }).catch(() => null)),
+        h('span.dimtext', null, h('b', null, 'Game mode'), ' · while a game is running, downloads slow to 3 MB/s so online games don\'t lag. A video you\'re watching still gets enough to keep playing.')),
+      h('div.inline', { style: { gap: '14px', marginTop: '14px' } }, toggle('gentle', v => Host.pc('prefs', { gentle: v ? '1' : '0' }).catch(() => null)),
         h('span.dimtext', null, 'Leave room for games and calls: once the video you\'re watching has downloaded well ahead of where you are, the rest comes down at a gentler speed.'))) : null,
     h('div.section', null, h('h3', null, 'Sound'),
       h('div.inline', { style: { gap: '14px' } }, toggle('music', v => Music.setEnabled(v)), h('span.dimtext', null, 'Menu music'), volume()),
@@ -3417,7 +3420,7 @@ function boot() {
   if (RD.hasAuth()) RD.loadUser().catch(() => null);
   setTimeout(() => Updates.quietly(), 8000);
   if (Host.kind === 'pc') {
-    Host.pc('prefs', { skipIntro: Settings.skipIntro !== false ? '1' : '0', autoDelete: Settings.autoDelete ? '1' : '0', gentle: Settings.gentle !== false ? '1' : '0' }).catch(() => null);
+    Host.pc('prefs', { skipIntro: Settings.skipIntro !== false ? '1' : '0', autoDelete: Settings.autoDelete ? '1' : '0', gentle: Settings.gentle !== false ? '1' : '0', gameMode: Settings.gameMode !== false ? '1' : '0' }).catch(() => null);
     SubStyle.send();
     Host.pc('state').then(st => {
       RD.pcAuth = !!st.signedIn;

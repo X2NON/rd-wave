@@ -43,7 +43,7 @@ The PC player needs 32-bit VLC 3.0 in `C:\Program Files (x86)\VideoLAN\VLC` and 
 Android (no Gradle: aapt2, javac, d8, apksigner from the Android SDK):
 
 ```powershell
-.\build-android.ps1 -VersionCode 40 -VersionName 1.34
+.\build-android.ps1 -VersionCode 41 -VersionName 1.35
 ```
 
 libVLC for Android 3.7.8 (`org.videolan.android:libvlc-all:3.7.8`, LGPL) is in `android\vendor\libvlc-3.7.8`; the first
@@ -59,7 +59,7 @@ see `anthropic-sdk.LICENSE`), bundled with esbuild so the page needs no build st
 A release's notes carry a hidden line the apps read to update themselves:
 
 ```
-<!-- wave-update {"pc":{"version":"3.25","asset":"RDWave-Setup.exe","sha256":"…","size":…},"android":{"version":"1.34","code":40,"asset":"RDWave.apk","sha256":"…","size":…}} -->
+<!-- wave-update {"pc":{"version":"3.26","asset":"RDWave-Setup.exe","sha256":"…","size":…},"android":{"version":"1.35","code":41,"asset":"RDWave.apk","sha256":"…","size":…}} -->
 ```
 
 Attach `RDWave-Setup.exe` and `RDWave.apk` to the release under exactly those names.

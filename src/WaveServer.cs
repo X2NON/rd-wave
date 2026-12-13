@@ -432,6 +432,8 @@ namespace RdPlayer
                         if (p == "vlc" || p == "builtin") e.SetPlayer(p);
                         string si = Get(q, "skipIntro");
                         if (si == "1" || si == "0") e.SetSkipIntro(si == "1");
+                        string gm = Get(q, "gameMode");
+                        if (gm == "1" || gm == "0") e.SetGameMode(gm == "1");
                         string gd = Get(q, "gentle");
                         if (gd == "1" || gd == "0") e.SetGentle(gd == "1");
                         string ad = Get(q, "autoDelete");
