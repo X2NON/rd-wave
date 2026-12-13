@@ -315,6 +315,7 @@ namespace RdPlayer
                 if (req.StartPaused) userPaused = true;
                 LibVlc.libvlc_media_player_set_hwnd(vlc.Mp, host.Child);
                 LibVlc.libvlc_media_player_play(vlc.Mp);
+                PlayBoost.Start();
                 Paths.Log("player: opened " + (req.Target.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? "<stream link>" : req.Target) +
                           (req.StartSec >= 1 ? " at " + Fmt.Clock(req.StartSec) : ""));
             }
@@ -357,6 +358,7 @@ namespace RdPlayer
             if (req.Room) win.PlayerEvent("closed", atSec, lenSec, watched);
             Action c = Closed;
             if (c != null) c();
+            PlayBoost.Stop();
             Paths.Log("player: closed" + (watched ? " (watched)" : ""));
             if (req.Done != null) try { req.Done(atSec, lenSec, watched); } catch (Exception ex) { Paths.Log("player done: " + ex.Message); }
             // Stopping a stream can take a moment; the window doesn't wait for it.
@@ -398,6 +400,7 @@ namespace RdPlayer
 
         void Update()
         {
+            if (vlc != null) PlayBoost.Frames(vlc.Mp);
             if (vlc == null) return;
             int st = LibVlc.libvlc_media_player_get_state(vlc.Mp);
             long t = LibVlc.libvlc_media_player_get_time(vlc.Mp);

@@ -30,6 +30,18 @@ namespace RdPlayer
         [DllImport(L, CallingConvention = C)] public static extern IntPtr libvlc_media_new_location(IntPtr inst, byte[] mrl);
         [DllImport(L, CallingConvention = C)] public static extern void libvlc_media_add_option(IntPtr md, byte[] option);
         [DllImport(L, CallingConvention = C)] public static extern void libvlc_media_release(IntPtr md);
+        [DllImport(L, CallingConvention = C)] public static extern IntPtr libvlc_media_player_get_media(IntPtr mp);   // a reference: release it
+        [DllImport(L, CallingConvention = C)] public static extern int libvlc_media_get_stats(IntPtr md, out Stats stats);
+        [StructLayout(LayoutKind.Sequential)]
+        public struct Stats
+        {
+            public int i_read_bytes; public float f_input_bitrate;
+            public int i_demux_read_bytes; public float f_demux_bitrate; public int i_demux_corrupted, i_demux_discontinuity;
+            public int i_decoded_video, i_decoded_audio;
+            public int i_displayed_pictures, i_lost_pictures;
+            public int i_played_abuffers, i_lost_abuffers;
+            public int i_sent_packets, i_sent_bytes; public float f_send_bitrate;
+        }
         [DllImport(L, CallingConvention = C)] public static extern int libvlc_media_parse_with_options(IntPtr md, int flags, int timeoutMs);
         [DllImport(L, CallingConvention = C)] public static extern int libvlc_media_get_parsed_status(IntPtr md);
         [DllImport(L, CallingConvention = C)] public static extern long libvlc_media_get_duration(IntPtr md);
