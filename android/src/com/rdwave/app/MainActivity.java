@@ -92,6 +92,7 @@ public class MainActivity extends Activity {
 
         web.addJavascriptInterface(new Bridge(), "AndroidHost");
         web.setWebViewClient(new Client());
+        web.setWebChromeClient(new Chrome());
 
         takeMagnet(getIntent());
         if (saved != null && web.restoreState(saved) != null) loaded = true;
@@ -390,6 +391,36 @@ public class MainActivity extends Activity {
     }
 
     // ------------------------------------------------------------------ what the page can ask the phone to do
+
+    // ------------------------------------------------------------------ the microphone, for voice chat in rooms
+
+    android.webkit.PermissionRequest micAsk;
+
+    /** Only RD Wave's own page, and only the microphone: asks Android first if the phone hasn't said yes yet. */
+    class Chrome extends android.webkit.WebChromeClient {
+        @Override public void onPermissionRequest(android.webkit.PermissionRequest r) {
+            boolean mine = r.getOrigin() != null && HOME.startsWith(r.getOrigin().toString().replaceAll("/$", ""));
+            boolean mic = java.util.Arrays.asList(r.getResources()).contains(android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE);
+            if (!mine || !mic) { r.deny(); return; }
+            if (checkSelfPermission("android.permission.RECORD_AUDIO") == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                r.grant(new String[] { android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE });
+                return;
+            }
+            if (micAsk != null) micAsk.deny();
+            micAsk = r;
+            requestPermissions(new String[] { "android.permission.RECORD_AUDIO" }, 7);
+        }
+        @Override public void onPermissionRequestCanceled(android.webkit.PermissionRequest r) { if (micAsk == r) micAsk = null; }
+    }
+
+    @Override public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
+        super.onRequestPermissionsResult(code, perms, res);
+        if (code != 7 || micAsk == null) return;
+        android.webkit.PermissionRequest r = micAsk;
+        micAsk = null;
+        if (res.length > 0 && res[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) r.grant(new String[] { android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE });
+        else r.deny();
+    }
 
     class Bridge {
         /** The room's page has news for the chat and games beside the player. */

@@ -116,6 +116,7 @@ namespace RdPlayer
             Closing += OnClosing;
             Closed += delegate { WriteStore(); engine.Shutdown(); };
             PreviewKeyDown += OnKey;
+            PreviewKeyUp += (s2, e) => { if (Player != null && !(panelOn && web.IsKeyboardFocusWithin)) Player.OnKeyUp(s2, e); };
             LocationChanged += delegate { if (Player != null) Player.Sync(); };
             SizeChanged += delegate { if (panelOn) LayoutPanel(); if (Player != null) Player.Sync(); };
             StateChanged += delegate { if (Player != null) Player.Sync(); };
@@ -151,6 +152,8 @@ namespace RdPlayer
                               " --disable-background-timer-throttling";   // a room keeps time while the player covers the page
                 string cdp = Paths.TestMode ? Environment.GetEnvironmentVariable("RDPLAYER_TEST_CDP") : null;
                 if (!string.IsNullOrEmpty(cdp)) args += " --remote-debugging-port=" + cdp;
+                // test copies: a made-up microphone (a beeping tone), never the real one
+                if (Paths.TestMode && Environment.GetEnvironmentVariable("RDPLAYER_TEST_FAKEMIC") == "1") args += " --use-fake-device-for-media-stream";
                 CoreWebView2EnvironmentOptions o = new CoreWebView2EnvironmentOptions(args);
                 CoreWebView2Environment env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Paths.DataDir, "WebView"), o);
                 await web.EnsureCoreWebView2Async(env);
@@ -192,7 +195,13 @@ namespace RdPlayer
                     OpenOutside(e.Uri);
                 }
             };
-            cw.PermissionRequested += (o2, e) => { e.State = CoreWebView2PermissionState.Deny; };
+            // only the microphone, only for RD Wave's own page (voice chat in rooms); nothing else
+            cw.PermissionRequested += (o2, e) =>
+            {
+                bool mine = e.Uri != null && e.Uri.StartsWith("http://127.0.0.1:" + server.Port + "/", StringComparison.Ordinal);
+                e.State = mine && e.PermissionKind == CoreWebView2PermissionKind.Microphone ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;
+                if (e.PermissionKind == CoreWebView2PermissionKind.Microphone) Paths.Log("voice: microphone " + (mine ? "allowed" : "refused") + " for the page");
+            };
             cw.ContainsFullScreenElementChanged += delegate { SetFull(cw.ContainsFullScreenElement, false); };
             cw.WebMessageReceived += OnMessage;
             cw.ProcessFailed += (o2, e) =>

@@ -500,6 +500,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
                 if (room && (userPaused || dataWait)) { mp.pause(); playBtn.setShape(Btn.PLAY); break; }   // the room says when
                 playBtn.setShape(Btn.PAUSE);
                 if (playingSince == 0) { playingSince = SystemClock.uptimeMillis(); if (volScale != 1) setVolume(volScale, false); }
+                else if (duck != 1) mp.setVolume(Math.round(volScale * 100 * duck));   // its sound started afresh: still quieter while someone talks
                 sessionState(true);
                 Log.i(TAG, "playing");
                 break;
@@ -846,6 +847,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
                 if (length > 0) seek.set(ms / (float) length);
                 break;
             }
+            case "duck": duck((float) t); return;
             case "rate":
                 mp.setRate((float) Math.max(0.5, Math.min(2, t)));
                 break;
@@ -1163,9 +1165,24 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
 
     // ------------------------------------------------------------------ volume (up to 150 %, as on the PC)
 
+    /** A room: the film quieter while someone talks (f of the volume), gradually (down quickly, back up gently). */
+    float duck = 1, duckTo = 1;
+    final Runnable duckStep = new Runnable() {
+        @Override public void run() {
+            duck = duckTo < duck ? Math.max(duckTo, duck - .07f) : Math.min(duckTo, duck + .035f);
+            if (mp != null && !mp.isReleased()) mp.setVolume(Math.round(volScale * 100 * duck));
+            if (duck != duckTo && !isFinishing()) ui.postDelayed(this, 30);
+        }
+    };
+    void duck(float f) {
+        duckTo = Math.max(.05f, Math.min(1, f));
+        ui.removeCallbacks(duckStep);
+        ui.post(duckStep);
+    }
+
     void setVolume(float v, boolean show) {
         volScale = Math.max(0, Math.min(1.5f, Math.round(v * 20) / 20f));
-        if (mp != null && !mp.isReleased()) mp.setVolume(Math.round(volScale * 100));
+        if (mp != null && !mp.isReleased()) mp.setVolume(Math.round(volScale * 100 * duck));
         if (volBtn != null) volBtn.setShape(volScale <= 0 ? Btn.MUTED : Btn.VOLUME);
         prefs.edit().putInt("volume", Math.round(volScale * 100)).apply();
         if (show) osd(volScale <= 0 ? "Muted" : "Volume " + Math.round(volScale * 100) + " %" + (volScale > 1 ? "  ·  boosted" : ""));

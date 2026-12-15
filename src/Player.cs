@@ -416,6 +416,7 @@ namespace RdPlayer
             }
             if (started && req.SkipIntro && chapterTries < 12) FindSegments();
             if (started && prefTicks < 50) ApplyPrefs();
+            KeepDuck();
             if (started && !onlineAutoTried) AutoOnline();
 
             // A file that is still downloading: don't play past what has arrived.
@@ -607,6 +608,7 @@ namespace RdPlayer
             if (vlc == null) return;
             switch (cmd)
             {
+                case "duck": Duck(t); return;
                 case "play":
                     if (!userPaused) return;
                     userPaused = false;
@@ -697,13 +699,14 @@ namespace RdPlayer
             return d;
         }
 
-        int Vol { get { return vlc == null ? 100 : Math.Max(0, LibVlc.libvlc_audio_get_volume(vlc.Mp)); } }
+        int Vol { get { return vlc == null ? 100 : duckBase >= 0 ? duckBase : Math.Max(0, LibVlc.libvlc_audio_get_volume(vlc.Mp)); } }
 
         void SetVolume(int v, bool show)
         {
             if (vlc == null) return;
             v = Math.Max(0, Math.Min(150, v));
-            LibVlc.libvlc_audio_set_volume(vlc.Mp, v);
+            if (duckBase >= 0) { duckBase = v; LibVlc.libvlc_audio_set_volume(vlc.Mp, (int)Math.Round(v * duck)); }   // while someone talks
+            else LibVlc.libvlc_audio_set_volume(vlc.Mp, v);
             userVol = true;
             if (v > 0 && v != PlayerPrefs.Volume)   // never kept at 0: a video doesn't start silent
             {
@@ -746,6 +749,7 @@ namespace RdPlayer
             lastMove = DateTime.Now;
             Key k = e.Key == Key.System ? e.SystemKey : e.Key;
             bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
+            if (TalkKey(k, true, e.IsRepeat)) { e.Handled = true; return; }   // a room's push-to-talk
             if (menuOpen)
             {
                 switch (k)
@@ -865,7 +869,7 @@ namespace RdPlayer
         void ApplyPrefs()
         {
             prefTicks++;
-            if (!userVol && PlayerPrefs.Volume > 0 && LibVlc.libvlc_audio_get_volume(vlc.Mp) != PlayerPrefs.Volume)
+            if (!userVol && duckBase < 0 && PlayerPrefs.Volume > 0 && LibVlc.libvlc_audio_get_volume(vlc.Mp) != PlayerPrefs.Volume)
             {
                 LibVlc.libvlc_audio_set_volume(vlc.Mp, Math.Min(150, PlayerPrefs.Volume));
                 DrawVolume(Vol, LibVlc.libvlc_audio_get_mute(vlc.Mp) != 0);
@@ -1028,6 +1032,7 @@ namespace RdPlayer
                 SetWindowLong(h, GWL_EXSTYLE, GetWindowLong(h, GWL_EXSTYLE) | WS_EX_NOACTIVATE);
             };
             ov.PreviewKeyDown += OnKey;
+            ov.PreviewKeyUp += OnKeyUp;
             ov.PreviewMouseDown += delegate { if (!win.IsActive) win.Activate(); win.FocusPlayer(); };
             ov.MouseMove += delegate { lastMove = DateTime.Now; };
             ov.MouseWheel += (s, e) => { lastMove = DateTime.Now; if (!menuOpen) SetVolume(Vol + (e.Delta > 0 ? 5 : -5), true); };
@@ -1071,7 +1076,7 @@ namespace RdPlayer
             BuildResume();
             BuildSkip();
             BuildOsd();
-            if (req.Room) BuildSocial();
+            if (req.Room) { BuildSocial(); BuildVoice(); }
 
             ov.Show();
             root.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(380)) { EasingFunction = Out });
@@ -1768,6 +1773,7 @@ namespace RdPlayer
             if (moreGrid != null) { Anim(moreGrid, UIElement.OpacityProperty, show ? 1 : 0, ms, show ? Out : InOut); if (!show) ShowMore(false); }
             foreach (UIElement el in new UIElement[] { topBar, bottomBar, scrimTop, scrimBottom }) Anim(el, UIElement.OpacityProperty, show ? 1 : 0, ms, show ? Out : InOut);
             Anim(topT, TranslateTransform.YProperty, show ? 0 : -12, ms, show ? Out : InOut);
+            VoiceMove(show, ms);
             Anim(bottomT, TranslateTransform.YProperty, show ? 0 : 14, ms, show ? Out : InOut);
             // Skip Intro sits just above the controls, and drops down when they fade
             skipBtn.BeginAnimation(FrameworkElement.MarginProperty, new ThicknessAnimation(new Thickness(0, 0, 40, show ? 148 : 52), TimeSpan.FromMilliseconds(ms)) { EasingFunction = show ? Out : InOut });
@@ -1850,7 +1856,7 @@ namespace RdPlayer
             return "state=" + State + " time=" + Fmt.Clock(TimeMs / 1000.0) + " length=" + Fmt.Clock(length / 1000.0) + " video=" + w + "x" + h +
                    " audio=[" + string.Join(" | ", audio.ConvertAll(x => x.Key + ":" + x.Value).ToArray()) + "] now=" + CurrentTrack(false) +
                    " subs=[" + string.Join(" | ", subs.ConvertAll(x => x.Key + ":" + x.Value).ToArray()) + "] buffering=" + buffering +
-                   " skip=" + (shownSeg == null ? "-" : shownSeg.Kind) + " segments=" + segs.Count + " volume=" + Vol + " full=" + win.IsFull +
+                   " skip=" + (shownSeg == null ? "-" : shownSeg.Kind) + " segments=" + segs.Count + " volume=" + Vol + " vlcvol=" + (vlc == null ? -1 : LibVlc.libvlc_audio_get_volume(vlc.Mp)) + " voice=" + (voiceHud == null ? -1 : voiceHud.Children.Count) + " full=" + win.IsFull +
                    " next=" + HasNext + " subNow=" + CurrentTrack(true) + " file=" + (req.FileName ?? "-") + " drawn=" + (drawLayer == null ? -1 : drawLayer.Children.Count) + " scale=" + scaleMode + " crop=" + cropMode + " subDelay=" + (LibVlc.libvlc_video_get_spu_delay(vlc.Mp) / 1000) + " online=" + (req.OnlineSubs == null ? 0 : req.OnlineSubs.Count);
         }
 
@@ -1878,6 +1884,7 @@ namespace RdPlayer
                 case "pfull": win.ToggleFullFromPlayer(); break;
                 case "pshow": lastMove = DateTime.Now; ShowControls(true); break;
                 case "pdraw": TestDraw(arg); break;
+                case "ptalk": TalkKey(KeyInterop.KeyFromVirtualKey(TalkVk), arg == "1", false); break;   // the push-to-talk key, pressed or let go
                 case "pskip": Skip(); break;
                 case "pvol": SetVolume(int.Parse(arg, CultureInfo.InvariantCulture), true); break;
                 case "pnext": RequestNext(); break;

@@ -2127,7 +2127,10 @@ const ICON = {
   door: '<path d="M14 4H6.5A1.5 1.5 0 0 0 5 5.5v13A1.5 1.5 0 0 0 6.5 20H14"/><path d="M11 12h10m-3.5-3.5L21 12l-3.5 3.5"/>',
   broadcast: '<circle cx="12" cy="12" r="2"/><path d="M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7M5.6 5.6a9 9 0 0 0 0 12.8M18.4 5.6a9 9 0 0 1 0 12.8"/>',
   upload: '<path d="M12 19V8m-5 5 5-5 5 5M5 4h14"/>',
-  find: '<circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/>'
+  find: '<circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/>',
+  mic: '<rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v2.5"/>',
+  micoff: '<path d="M15 9.5V6.5a3 3 0 0 0-5.6-1.5M9 9v2.5a3 3 0 0 0 4.6 2.5M5.5 11.5a6.5 6.5 0 0 0 10.6 5M18.5 11.5a6.4 6.4 0 0 1-.5 2.5M12 18v2.5M4 4l16 16"/>',
+  phone: '<path d="M4 15.5c4.8-4.6 11.2-4.6 16 0l-2.4 2.6-3.1-1.6v-2.4a9.5 9.5 0 0 0-5 0v2.4l-3.1 1.6Z"/>'
 };
 function icon(name, big) {
   return '<svg viewBox="0 0 ' + (big ? 34 : 24) + ' ' + (big ? 34 : 24) + '" aria-hidden="true">' + ICON[name] + '</svg>';
@@ -2419,7 +2422,7 @@ window.onMagnet = async m => {
 
 // ------------------------------------------------------------------ settings
 
-const Settings = Object.assign({ theme: 'auto', calm: false, intro: true, music: true, musicVolume: 0.45, sounds: true, sfx: true, sfxVolume: 0.7, gentle: true, gameMode: true, roomVia: true, shareCap: 70, skipIntro: true, onlineSubs: true, autoDelete: false },
+const Settings = Object.assign({ theme: 'auto', calm: false, intro: true, music: true, musicVolume: 0.45, sounds: true, sfx: true, sfxVolume: 0.7, gentle: true, gameMode: true, roomVia: true, shareCap: 70, voiceMode: 'ptt', voiceDuck: true, voiceHud: true, voiceVolume: 1, voiceSens: 60, skipIntro: true, onlineSubs: true, autoDelete: false },
   Store.get('wave.settings', {}));
 function saveSettings() { Store.set('wave.settings', Object.assign({}, Settings)); applyTheme(); }
 
@@ -3327,6 +3330,90 @@ function shareCap() {
   return h('div.inline', { style: { gap: '14px' } }, r, out);
 }
 
+/** Settings → Voice chat: push-to-talk or an open mic, the key, how loud counts as speaking, what you hear. */
+function voiceSection() {
+  // keys the player already uses (it would give them up in a room)
+  const PLAYER_KEYS = { Space: 'play and pause', KeyA: 'audio tracks', KeyC: 'crop', KeyD: 'drawing', KeyF: 'full screen', KeyG: 'games', KeyH: 'subtitle timing',
+    KeyI: 'info', KeyJ: 'going back', KeyK: 'pausing', KeyL: 'going forward', KeyM: 'mute', KeyN: 'next episode', KeyS: 'subtitles', KeyT: 'chat', KeyV: 'subtitles', KeyZ: 'zoom',
+    Digit1: 'reactions', Digit2: 'reactions', Digit3: 'reactions', Digit4: 'reactions', Escape: 'closing', Enter: 'full screen', Tab: 'the controls', Home: 'the start', F11: 'full screen',
+    ArrowLeft: 'seeking', ArrowRight: 'seeking', ArrowUp: 'volume', ArrowDown: 'volume' };
+  const modeRow = h('div.inline', { style: { gap: '8px' } });
+  const drawMode = () => {
+    modeRow.innerHTML = '';
+    [['ptt', 'Push to talk'], ['open', 'Open mic']].forEach(([id, label]) =>
+      modeRow.append(h('button.chip.f' + (Voice.mode() === id ? '.on' : ''), { onclick: () => { Voice.setMode(id); drawMode(); sensRow.hidden = id !== 'open'; keyRow.hidden = id === 'open'; } }, label)));
+  };
+  const keyBtn = h('button.chip.f.on');
+  const keyNote = h('span.dimtext');
+  const drawKey = () => { keyBtn.textContent = Voice.key().label; keyNote.textContent = 'Hold it to talk, on RD Wave\'s pages and over the video. Mouse side buttons work too.'; };
+  let stopBind = null;
+  keyBtn.onclick = () => {
+    if (stopBind) { stopBind(); return; }
+    keyBtn.textContent = 'Press a key…';
+    keyNote.textContent = 'Press the key or mouse side button to use. Esc cancels.';
+    document.body.classList.add('voice-binding');
+    const done = k => {
+      stopBind();
+      if (k) {
+        const clash = PLAYER_KEYS[k.code];
+        if (clash) { drawKey(); keyNote.textContent = k.label + ' is the player\'s key for ' + clash + '. Pick another one.'; return; }
+        Settings.talkKey = k;
+        saveSettings();
+        Voice.tellPlayer();
+        toast('Push-to-talk key: ' + k.label);
+      }
+      drawKey();
+    };
+    const onKey = e => {
+      e.preventDefault(); e.stopPropagation();
+      if (e.code === 'Escape') done(null);
+      else done(Voice.keyOf(e));
+    };
+    const onMouse = e => { if (e.button === 3 || e.button === 4) { e.preventDefault(); e.stopPropagation(); done(Voice.keyOf(e)); } };
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('mousedown', onMouse, true);
+    window.addEventListener('mouseup', onMouse, true);
+    stopBind = () => {
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('mousedown', onMouse, true);
+      window.removeEventListener('mouseup', onMouse, true);
+      document.body.classList.remove('voice-binding');
+      stopBind = null;
+    };
+  };
+  drawKey();
+  const reset = h('button.btn.quiet.f', { onclick: () => { if (stopBind) stopBind(); Settings.talkKey = null; saveSettings(); Voice.tellPlayer(); drawKey(); } }, 'Use Q');
+  const keyRow = h('div.inline', { style: { gap: '14px', marginTop: '14px' } }, h('span.dimtext', null, h('b', null, 'Push-to-talk key')), keyBtn, reset, keyNote);
+
+  const sens = h('input.range', { type: 'range', min: '0', max: '100', value: String(Settings.voiceSens == null ? 60 : Settings.voiceSens), 'aria-label': 'Open mic sensitivity' });
+  const meter = h('div.vmeter', null, h('i'), h('b'));
+  const drawGate = () => { meter.lastChild.style.left = Math.min(100, Math.sqrt(Voice.gate() / 0.1) * 100) + '%'; };
+  sens.addEventListener('input', () => { Settings.voiceSens = Number(sens.value); drawGate(); });
+  sens.addEventListener('change', () => saveSettings());
+  drawGate();
+  Voice.onLevel = rms => { if (!meter.isConnected) { Voice.onLevel = null; return; } meter.firstChild.style.width = Math.min(100, Math.sqrt(rms / 0.1) * 100) + '%'; meter.classList.toggle('loud', rms > Voice.gate()); };
+  const sensRow = h('div', { style: { marginTop: '14px' } },
+    h('div.dimtext', null, h('b', null, 'Open mic sensitivity'), ' · how quiet a voice still counts as speaking. Only speaking is sent, so the room\'s film stays out of it unless it\'s loud.' + (Voice.on ? ' The bar shows your mic now; the mark is where speaking starts.' : '')),
+    h('div.inline', { style: { gap: '14px', marginTop: '10px' } }, sens, meter));
+  sensRow.hidden = Voice.mode() !== 'open';
+  keyRow.hidden = Voice.mode() === 'open';
+  drawMode();
+
+  const vol = h('input.range', { type: 'range', min: '0', max: '100', value: String(Math.round(Voice.volume() * 100)), 'aria-label': 'Voice volume' });
+  vol.addEventListener('input', () => { Settings.voiceVolume = vol.value / 100; });
+  vol.addEventListener('change', () => saveSettings());
+
+  return h('div.section', null, h('h3', null, 'Voice chat'),
+    h('div.dimtext', null, 'Talk to the others in a room: join voice in the Together tab. Push to talk sends your voice only while you hold the key; an open mic sends it whenever you speak.'),
+    h('div', { style: { marginTop: '14px' } }, modeRow),
+    keyRow, sensRow,
+    h('div.inline', { style: { gap: '14px', marginTop: '14px' } }, toggle('voiceHud', () => { Voice.hudKey = null; Voice.hud(); }),
+      h('span.dimtext', null, h('b', null, 'Who\'s talking, over the video'), ' · everyone in voice, top left of the player; whoever\'s speaking lights up.')),
+    h('div.inline', { style: { gap: '14px', marginTop: '14px' } }, toggle('voiceDuck', () => Voice.duck()),
+      h('span.dimtext', null, 'Play the film quieter while someone talks')),
+    h('div.inline', { style: { gap: '14px', marginTop: '14px' } }, h('span.dimtext', null, 'Voices'), vol));
+}
+
 function volume() {
   const r = h('input.range', { type: 'range', min: '0', max: '100', value: String(Math.round((Settings.musicVolume != null ? Settings.musicVolume : 0.45) * 100)), 'aria-label': 'Music volume' });
   r.addEventListener('input', () => { Settings.musicVolume = r.value / 100; Music.setVolume(); });
@@ -3393,6 +3480,7 @@ function viewSettings() {
       h('div.dimtext', null, 'In a room, whoever is falling behind also gets pieces from people who are ahead (including those using Torrentio or their own Real-Debrid), unless they\'re playing a game with game mode on.'),
       h('div.inline', { style: { gap: '14px', marginTop: '14px' } }, toggle('roomVia'),
         h('span.dimtext', null, h('b', null, 'Pass pieces through the host'), ' · when two people in your room can\'t connect to each other directly, your RD Wave passes the pieces between them while you host. It uses some of your internet both ways, and stops while you\'re in a game with game mode on.'))) : null,
+    Host.kind !== 'web' && typeof Voice !== 'undefined' ? voiceSection() : null,
     h('div.section', null, h('h3', null, 'Sound'),
       h('div.inline', { style: { gap: '14px' } }, toggle('music', v => Music.setEnabled(v)), h('span.dimtext', null, 'Menu music'), volume()),
       h('div.inline', { style: { gap: '14px', marginTop: '12px' } }, toggle('sounds'), h('span.dimtext', null, 'Sound effects')),

@@ -114,11 +114,21 @@ final class Social {
         rail.addView(penBtn);
         rail.addView(railButton(emoji(0x1F4AC), v -> panel(true, "chat", null)));
         rail.addView(railButton(emoji(0x1F3AE), v -> panel(true, "games", null)));
+        buildVoice();
         FrameLayout.LayoutParams rl = new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.CENTER_VERTICAL);
         rl.rightMargin = (int) dp(14);
         draw = new DrawView(a);
         root.addView(draw, new FrameLayout.LayoutParams(-1, -1));   // over the controls' touch area, but it only takes touches while the pen is on
         root.addView(rail, rl);
+        FrameLayout.LayoutParams vl = new FrameLayout.LayoutParams(-2, -2, Gravity.START | Gravity.TOP);
+        vl.leftMargin = (int) dp(18);
+        vl.topMargin = (int) dp(16);
+        root.addView(voiceHud, vl);
+        // the mic: bottom left, for a thumb to hold, above the seek bar (the rail on the right is full on a phone)
+        FrameLayout.LayoutParams mbl = new FrameLayout.LayoutParams((int) dp(56), (int) dp(56), Gravity.START | Gravity.BOTTOM);
+        mbl.leftMargin = (int) dp(18);
+        mbl.bottomMargin = (int) dp(124);
+        root.addView(micBtn, mbl);
         rail.setVisibility(View.GONE);
         FrameLayout.LayoutParams ml = new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.CENTER_VERTICAL);
         ml.rightMargin = (int) dp(14 + 44 + 10);
@@ -208,6 +218,7 @@ final class Social {
         room = on;
         rail.setVisibility(on ? View.VISIBLE : View.GONE);
         rail.setAlpha(a.shown ? 1 : 0);
+        drawVoice();
         if (!on) { panel(false, null, null); dm.removeAllViews(); fx.clear(); pen(false); draw.clear(); showMore(false); }
     }
 
@@ -217,6 +228,7 @@ final class Social {
         if (show) rail.setVisibility(View.VISIBLE);
         if (!show && penOn) return;   // the pen button stays, to stop drawing
         if (!show) showMore(false);
+        if (voiceHud != null) voiceHud.animate().translationY(show ? dp(64) : 0).setDuration(show ? 220 : 450).start();   // (drawVoice sets it too)
         rail.animate().alpha(show ? 1 : 0).setDuration(show ? 220 : 450).withEndAction(() -> { if (!a.shown && room) rail.setVisibility(View.INVISIBLE); }).start();
     }
 
@@ -228,8 +240,153 @@ final class Social {
         if (m != null) m.js("Side.react(" + JSONObject.quote(what) + ")");
     }
 
+    // ------------------------------------------------------------------ voice chat: who's talking, top left; hold the mic to talk
+
+    /** From the page: who's in voice (one line each: name, colour, talking, muted, you; tabs between), and whether it's an open mic. */
+    static volatile String voiceList = "";
+    static volatile boolean talkOpen;
+    LinearLayout voiceHud;
+    TextView micBtn;
+    boolean talkHeld;
+    final HashMap<String, VoiceRow> voiceRows = new HashMap<>();
+
+    final class VoiceRow { LinearLayout el; GradientDrawable av; TextView name; MicOff muted; boolean talking, shown; }
+
+    void buildVoice() {
+        voiceHud = new LinearLayout(a);
+        voiceHud.setOrientation(LinearLayout.VERTICAL);
+        voiceHud.setVisibility(View.GONE);
+        micBtn = (TextView) railButton(emoji(0x1F399), v -> { if (talkOpen) js("Voice.on ? Voice.setMuted(!Voice.muted) : Voice.start()"); });
+        micBtn.setOnTouchListener((v, e) -> {
+            if (talkOpen) return false;   // a tap mutes
+            int act = e.getActionMasked();
+            if (act == MotionEvent.ACTION_DOWN) { a.touch(); talk(true); v.animate().scaleX(1.12f).scaleY(1.12f).setDuration(120).start(); }
+            else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) { talk(false); v.animate().scaleX(1).scaleY(1).setDuration(160).start(); }
+            return true;
+        });
+        micBtn.setVisibility(View.GONE);
+        micBtn.setContentDescription("Hold to talk");
+        micBtn.setTextSize(22);
+    }
+
+    void js(String code) { MainActivity m = MainActivity.live; if (m != null) m.js(code); }
+
+    void talk(boolean on) {
+        if (on == talkHeld) return;
+        talkHeld = on;
+        js("Voice.ptt(" + on + ")");
+        GradientDrawable bg = (GradientDrawable) micBtn.getBackground();
+        bg.setColor(on ? 0xFF2FB866 : 0x99060C1E);
+        bg.setStroke((int) Math.max(1, dp(1)), on ? 0xFF43D17A : 0x33FFFFFF);
+    }
+
+    /** The rows appear, light up and go, without redrawing the rest. */
+    void drawVoice() {
+        if (voiceHud == null) return;
+        java.util.HashSet<String> seen = new java.util.HashSet<>();
+        int at = 0;
+        boolean in = false, myMuted = false;
+        for (String ln : (voiceList == null ? "" : voiceList).split("\n")) {
+            String[] f = ln.split("\t", -1);
+            if (f.length < 5 || f[0].isEmpty()) continue;
+            boolean talking = "1".equals(f[2]), muted = "1".equals(f[3]), me = "1".equals(f[4]);
+            if (me) { in = true; myMuted = muted; }
+            String key = f[0] + "\u0001" + f[1];
+            if (!seen.add(key)) continue;
+            VoiceRow r = voiceRows.get(key);
+            if (r == null) { r = voiceRow(f[0], f[1]); voiceRows.put(key, r); r.el.setAlpha(0); }
+            int i = voiceHud.indexOfChild(r.el);
+            if (i != at) { if (i >= 0) voiceHud.removeViewAt(i); voiceHud.addView(r.el, at); }
+            at++;
+            r.muted.setVisibility(muted ? View.VISIBLE : View.GONE);
+            if (!r.shown || r.talking != talking) {
+                r.shown = true;
+                r.talking = talking;
+                r.el.animate().alpha(talking ? 1 : .62f).setDuration(talking ? 90 : 260).start();
+                r.av.setStroke(talking ? (int) dp(2.5f) : 0, 0xFF43D17A);
+                r.name.setTextColor(talking ? 0xFFFFFFFF : 0xFFDCDEE4);
+            }
+        }
+        for (String key : new ArrayList<>(voiceRows.keySet())) {
+            if (seen.contains(key)) continue;
+            voiceHud.removeView(voiceRows.get(key).el);
+            voiceRows.remove(key);
+        }
+        voiceHud.setVisibility(room && voiceHud.getChildCount() > 0 ? View.VISIBLE : View.GONE);
+        voiceHud.setTranslationY(a.shown ? dp(64) : 0);   // below the title while the controls show
+        micBtn.setVisibility(room && in ? View.VISIBLE : View.GONE);
+        micBtn.setText(talkOpen && myMuted ? emoji(0x1F507) : emoji(0x1F399));
+        if (talkOpen && talkHeld) talk(false);
+    }
+
+    VoiceRow voiceRow(String name, String color) {
+        VoiceRow r = new VoiceRow();
+        int c = 0xFF8FD3FF;
+        try { c = Color.parseColor(color); } catch (Exception ignored) { }
+        FrameLayout av = new FrameLayout(a);
+        TextView letter = new TextView(a);
+        String t = name.trim();
+        letter.setText(t.isEmpty() ? "?" : t.substring(0, 1).toUpperCase());
+        letter.setTextColor(0xFF061026);
+        letter.setTextSize(14);
+        letter.setTypeface(Typeface.DEFAULT_BOLD);
+        letter.setGravity(Gravity.CENTER);
+        r.av = new GradientDrawable();
+        r.av.setShape(GradientDrawable.OVAL);
+        r.av.setColor(c);
+        letter.setBackground(r.av);
+        av.addView(letter, new FrameLayout.LayoutParams((int) dp(32), (int) dp(32)));
+        r.muted = new MicOff(a);
+        FrameLayout.LayoutParams ml = new FrameLayout.LayoutParams((int) dp(15), (int) dp(15), Gravity.END | Gravity.BOTTOM);
+        av.addView(r.muted, ml);
+        r.muted.setVisibility(View.GONE);
+        r.name = new TextView(a);
+        r.name.setText(name);
+        r.name.setTextSize(13);
+        r.name.setTypeface(Typeface.DEFAULT_BOLD);
+        r.name.setTextColor(0xFFDCDEE4);
+        r.name.setSingleLine(true);
+        r.name.setMaxWidth((int) dp(180));
+        r.name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        GradientDrawable pill = new GradientDrawable();
+        pill.setColor(0xB812141C);
+        pill.setCornerRadius(dp(4));
+        r.name.setBackground(pill);
+        r.name.setPadding((int) dp(7), (int) dp(2), (int) dp(8), (int) dp(3));
+        r.el = new LinearLayout(a);
+        r.el.setOrientation(LinearLayout.HORIZONTAL);
+        r.el.setGravity(Gravity.CENTER_VERTICAL);
+        r.el.addView(av, new LinearLayout.LayoutParams((int) dp(34), (int) dp(34)));
+        LinearLayout.LayoutParams nl = new LinearLayout.LayoutParams(-2, -2);
+        nl.leftMargin = (int) dp(8);
+        r.el.addView(r.name, nl);
+        r.el.setPadding(0, 0, 0, (int) dp(6));
+        return r;
+    }
+
+    /** A small crossed-out mic, for someone muted. */
+    final class MicOff extends View {
+        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        MicOff(Context c) { super(c); }
+        @Override protected void onDraw(Canvas cv) {
+            float w = getWidth(), h = getHeight();
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0xFF12141C);
+            cv.drawCircle(w / 2, h / 2, w / 2, p);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(w * .1f);
+            p.setStrokeCap(Paint.Cap.ROUND);
+            p.setColor(0xFFFF6B6B);
+            cv.drawRoundRect(new RectF(w * .4f, h * .22f, w * .6f, h * .58f), w * .1f, w * .1f, p);
+            cv.drawArc(new RectF(w * .3f, h * .35f, w * .7f, h * .7f), 0, 180, false, p);
+            cv.drawLine(w * .5f, h * .7f, w * .5f, h * .8f, p);
+            cv.drawLine(w * .25f, h * .25f, w * .75f, h * .78f, p);
+        }
+    }
+
     /** From the room (or you): a chat line flies across, a reaction plays. */
     void social(String kind, String name, String text, String what, boolean mine, String color) {
+        if ("voice".equals(kind) || "talkmode".equals(kind)) { drawVoice(); return; }
         if (!room) return;
         if ("chat".equals(kind)) { if (danmaku) fly(name, text, mine, color); }
         else if ("react".equals(kind)) react(what, name, color);

@@ -154,7 +154,7 @@ class RoomSignal {
 // ------------------------------------------------------------------ a direct connection between two PCs
 
 class RoomPeer {
-  constructor(id, initiator, game) {
+  constructor(id, initiator, game, voice) {
     this.id = id;
     this.ctl = null;
     this.game = null;   // games' many small updates: unordered, and a late one is dropped rather than waited for
@@ -165,6 +165,7 @@ class RoomPeer {
     const pc = this.pc = new RTCPeerConnection({ iceServers: ROOM_ICE });
     pc.onicecandidate = e => Room.signal(id, { cand: e.candidate ? e.candidate.toJSON() : null });
     pc.onconnectionstatechange = () => { Room.changed(); Room.rlog(Room.nameOf(id) + ': direct connection ' + pc.connectionState); };
+    if (typeof Voice !== 'undefined') Voice.made(this, initiator, voice);   // host–guest: the voice lines, set up with it
     if (initiator) {
       this.wire(pc.createDataChannel('ctl', { ordered: true }));
       this.wire(pc.createDataChannel('data', { ordered: true }));
@@ -197,7 +198,7 @@ class RoomPeer {
     if (ch.bufferedAmount > 48e3) return true;   // backed up: skip this one, the next is newer anyway
     try { ch.send(JSON.stringify(obj)); return true; } catch (e) { return false; }
   }
-  onSignal(m) { return applySignal(this.pc, this.cands, m, sdp => Room.signal(this.id, { sdp })); }
+  onSignal(m) { return applySignal(this.pc, this.cands, m, sdp => Room.signal(this.id, { sdp }), pc => { if (typeof Voice !== 'undefined') Voice.beforeAnswer(pc); }); }
   send(obj) {
     if (!this.open) return false;
     try { this.ctl.send(JSON.stringify(obj)); return true; } catch (e) { return false; }
@@ -265,11 +266,12 @@ class RoomLane {
   close() { try { this.pc.close(); } catch (e) { /* gone */ } }
 }
 
-async function applySignal(pc, pending, m, reply) {
+async function applySignal(pc, pending, m, reply, before) {
   try {
     if (m.sdp) {
       await pc.setRemoteDescription(m.sdp);
       if (m.sdp.type === 'offer') {
+        if (before) before(pc);
         await pc.setLocalDescription(await pc.createAnswer());
         reply(pc.localDescription.toJSON());
       }
@@ -649,6 +651,7 @@ const Room = {
     setTimeout(() => { s.sig.close(); s.peers.forEach(p => p.close()); }, 500);   // let the goodbye go out first
     clearTimeout(s.timer);
     s.members.forEach(m => { if (m.sender) m.sender.stop(); });
+    if (typeof Voice !== 'undefined') Voice.leave();
     if (s.mine.open) Host.pc('room/cmd', { cmd: 'close' }).catch(() => null);
     this.dropTorrent(s);
     if (!s.host) Host.pc('room/leave').catch(() => null);
@@ -661,6 +664,7 @@ const Room = {
       if (this.s !== s) return;
       s.n++;
       try { await (s.host ? this.hostTick(s) : this.guestTick(s)); } catch (e) { console.warn('room', e); }
+      try { if (this.s === s && typeof Voice !== 'undefined') Voice.tick(s); } catch (e) { console.warn('voice', e); }
       if (this.s === s) s.timer = setTimeout(tick, 1000);
     };
     s.timer = setTimeout(tick, 100);
@@ -789,6 +793,8 @@ const Room = {
     } else if (m.k === 'react' && REACT_GLYPH[m.what]) {
       Side.add({ who, react: m.what, color, mine });
       Host.pc('room/social', { kind: 'react', what: m.what, name: who, mine: mine ? 1 : 0, color }).catch(() => null);
+    } else if (m.k === 'talk' && typeof Voice !== 'undefined') {
+      Voice.heard(s, m, who, color);
     } else if (m.k === 'sfx' && typeof SFX_BY !== 'undefined' && SFX_BY[m.what]) {
       Sfx.play(m.what, m.by).then(ok => { if (ok) { Side.add({ who, sfx: m.what, color, mine }); Side.sfxLit(m.what, color); } });
     }
@@ -829,7 +835,7 @@ const Room = {
       m.by = mem.id;
       m.who = mem.name;
       if (m.k === 'game') { Games.hostOp(mem.id, m); return; }
-      if (m.k !== 'chat' && m.k !== 'react' && m.k !== 'draw' && m.k !== 'sfx') return;
+      if (m.k !== 'chat' && m.k !== 'react' && m.k !== 'draw' && m.k !== 'sfx' && m.k !== 'talk') return;
       // passed on to the other guests: without the guest's "to the host" address, or every other guest drops it as not theirs
       const fwd = Object.assign({}, m);
       delete fwd.to; delete fwd.not; delete fwd.via;
@@ -860,6 +866,9 @@ const Room = {
     if (!mem) {
       if (s.members.size >= 7) { this.mqtt({ type: 'full', to: m.from }); return; }
       mem = { id: m.from, name: String(m.name || 'Guest').slice(0, 24), mode: 'relay', stats: {}, seen: Date.now(), joined: Date.now(), no: s.nextNo = (s.nextNo || 0) % 250 + 1 };
+      // a voice line of its own on everyone else's connection (1 is the host's)
+      const used = new Set([...s.members.values()].map(x => x.vslot));
+      for (let v = 2; v < 9; v++) if (!used.has(v)) { mem.vslot = v; break; }
       s.members.set(m.from, mem);
       toast(mem.name + ' joined the room.', false, 'trophy');
     }
@@ -874,7 +883,7 @@ const Room = {
     const p = s.peers.get(m.from);
     if (!p || p.failed || (!p.open && Date.now() - p.made > 15e3)) {
       if (p) p.close();
-      s.peers.set(m.from, new RoomPeer(m.from, true, !!m.g));
+      s.peers.set(m.from, new RoomPeer(m.from, true, !!m.g, true));
     }
     this.sendTo(mem.id, { type: 'roster', roster: this.roster(s) });
     this.changed();
@@ -884,6 +893,7 @@ const Room = {
     s.members.delete(mem.id);
     Games.left(mem.id);
     if (mem.sender) mem.sender.stop();
+    if (typeof Voice !== 'undefined') Voice.dropPeer(mem.id);
     const p = s.peers.get(mem.id);
     if (p) { p.close(); s.peers.delete(mem.id); }
     if (note) toast(note);
@@ -1112,10 +1122,10 @@ const Room = {
   },
 
   roster(s) {
-    const me = { id: s.id, name: s.name, host: true, stats: this.myStats(s), online: true, link: 'host', no: 0 };
+    const me = { id: s.id, name: s.name, host: true, stats: this.myStats(s), online: true, link: 'host', no: 0, vslot: 1 };
     const others = [...s.members.values()].map(m => {
       const p = s.peers.get(m.id);
-      return { id: m.id, name: m.name, stats: Object.assign({}, m.stats), online: !m.offline, link: p && p.open ? 'direct' : 'relay', no: m.no };
+      return { id: m.id, name: m.name, stats: Object.assign({}, m.stats), online: !m.offline, link: p && p.open ? 'direct' : 'relay', no: m.no, vslot: m.vslot };
     });
     const queue = (s.queue || []).map(q => ({ n: q.n, title: q.title, label: q.label || null, name: q.name, size: q.size, state: q.state }));
     return { members: [me, ...others], video: this.publicVideo(s), phase: s.phase, play: s.play, at: s.playAt || 0, lastT: s.lastT, queue,
@@ -2149,6 +2159,7 @@ const Room = {
     }
     // for sharing between guests: which file this is (its size), what of it is here, whether a game holds us back
     st.gaming = !!s.gaming;
+    if (typeof Voice !== 'undefined' && Voice.on && Voice.reachable(s)) st.mic = Voice.mode() === 'open' && Voice.muted ? 'muted' : true;
     if (s.host) { if (v && v.size) { st.fid = String(v.size); st.ranges = this.fewRanges(s.ranges || []); } }
     else {
       const c = this.myCopy(s);
@@ -2341,6 +2352,9 @@ const Room = {
     }
     if (s.host && !s.members.size) grid.append(h('div.panel.member.invite', null, h('div.tile', { html: icon('group') }), h('div', null, h('div.nm', null, 'Waiting for friends'), h('div.role', null, 'Send them the code ' + this.pretty(s.code) + '. They open RD Wave, go to Together and type it in.'))));
     page.append(grid);
+    // voice chat (filled in by update)
+    this.voiceEl = typeof Voice !== 'undefined' && Host.kind !== 'web' ? h('div.panel.voicebar') : null;
+    if (this.voiceEl) page.append(this.voiceEl);
     // who sends whom pieces (filled in by update)
     this.shareEl = h('div.share-note', { style: { display: 'none' } });
     this.shareKey = '';
@@ -2407,7 +2421,7 @@ const Room = {
     const ring = h('div.health');
     const down = h('span.n'), up = h('span.n'), amount = h('span'), state = h('span.hl'), role = h('div.role'), bar = h('div.bar', null, h('i'));
     const el = h('div.panel.member' + (m.id === s.id ? '.me' : ''), null,
-      h('div.avatar', { style: { '--h': hue } }, (m.name || '?').trim().charAt(0).toUpperCase()),
+      h('div.avatar', { style: { '--h': hue } }, (m.name || '?').trim().charAt(0).toUpperCase(), h('span.vmic', { html: icon('mic') })),
       h('div.who', null, h('div.nm', null, m.name + (m.id === s.id ? ' (you)' : '')), role),
       ring,
       h('div.speeds', null,
@@ -2473,6 +2487,12 @@ const Room = {
       const gameText = st.gaming && m.id !== s.id ? (m.host ? ' · game mode: only sends their own copy' : ' · game mode: not sending to others') : '';
       c.role.textContent = (m.online === false ? 'Not responding · ' : '') + modeText + linkText + (st.player ? (st.waiting ? ' · waiting' : st.ready ? ' · in the player' : ' · opening') : '') + gameText;
       c.el.classList.toggle('off', m.online === false);
+      if (typeof Voice !== 'undefined') {   // in voice: a mic by the name; talking: a green ring round the letter
+        const mic = m.id === s.id ? (Voice.on ? (Voice.mode() === 'open' && Voice.muted ? 'muted' : true) : false) : m.online === false ? false : st.mic;
+        c.el.classList.toggle('invoice', !!mic);
+        c.el.classList.toggle('muted', mic === 'muted');
+        c.el.classList.toggle('talking', Voice.talkers.has(m.id) || (m.id === s.id && Voice.talking));
+      }
       c.down.textContent = st.down > 0 ? fmtSpeed(st.down) : '—';
       c.up.textContent = st.up > 0 ? fmtSpeed(st.up) : '—';
       const size = st.size || (v && v.size) || 0;
@@ -2485,6 +2505,7 @@ const Room = {
       if (v && (worst == null || order[hl.lvl] > order[worst.hl.lvl])) worst = { hl, name: m.id === s.id ? 'You' : m.name };
     }
     this.drawShare(s, r);
+    if (typeof Voice !== 'undefined') Voice.drawBar(s, this.voiceEl);
     // the live line and the summary next to Start
     const pill = this.root && this.root.querySelector('.pill .txt');
     if (pill) {

@@ -242,6 +242,8 @@ final class Rooms {
                 case "room/social": {
                     final String kind = u.getQueryParameter("kind");
                     if ("danmaku".equals(kind)) Social.danmaku = !"0".equals(u.getQueryParameter("on"));
+                    if ("voice".equals(kind)) Social.voiceList = u.getQueryParameter("text") == null ? "" : u.getQueryParameter("text");
+                    if ("talkmode".equals(kind)) Social.talkOpen = "1".equals(u.getQueryParameter("on"));
                     if ("me".equals(kind)) { if (u.getQueryParameter("color") != null) Social.myColor = u.getQueryParameter("color"); Social.iAmHost = "1".equals(u.getQueryParameter("on")); }
                     final PlayerActivity p = PlayerActivity.live;
                     JSONObject o = new JSONObject();
