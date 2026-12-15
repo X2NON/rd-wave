@@ -51,7 +51,13 @@ namespace RdPlayer
         // programs in those folders that aren't games
         static readonly string[] NotGames = { "wallpaper_engine", "wallpaper32", "wallpaper64", "steamvr", "vrmonitor", "launcher.exe", "battle.net.exe",
             "epicgameslauncher", "galaxyclient", "eadesktop", "upc.exe", "crashreport", "unitycrashhandler", "easyanticheat", "steamwebhelper",
-            "\\windowsapps\\microsoft.", "\\windowsapps\\microsoftwindows", "\\windowsapps\\microsoftcorporation" };
+            "\\windowsapps\\microsoft.", "\\windowsapps\\microsoftwindows", "\\windowsapps\\microsoftcorporation", "\\windowsapps\\claude",
+            "\\claude.exe" };
+
+        /// <summary>Apps that fill the screen without being games (a browser in full screen, video players, the Claude app).</summary>
+        static readonly string[] NotFullScreenGames = { "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe", "brave.exe", "vivaldi.exe",
+            "claude.exe", "code.exe", "explorer.exe", "rdwave.exe", "vlc.exe", "mpc-hc64.exe", "mpv.exe", "potplayermini64.exe", "applicationframehost.exe",
+            "parsecd.exe", "obs64.exe", "discord.exe", "steamwebhelper.exe", "teams.exe", "ms-teams.exe", "zoom.exe" };
 
         static string Look()
         {
@@ -98,7 +104,7 @@ namespace RdPlayer
                 {
                     string path = PathOf(fgPid);
                     string exe = path == null ? "" : Path.GetFileName(path).ToLowerInvariant();
-                    if (exe != "explorer.exe" && exe != "rdwave.exe" && exe != "vlc.exe" && exe != "")
+                    if (exe != "" && Array.IndexOf(NotFullScreenGames, exe) < 0)
                     {
                         try { string pn = FileVersionInfo.GetVersionInfo(path).ProductName; if (!string.IsNullOrWhiteSpace(pn)) return pn.Trim() + " (full screen)"; } catch { }
                         return Path.GetFileNameWithoutExtension(path) + " (full screen)";
@@ -108,8 +114,13 @@ namespace RdPlayer
             return null;
         }
 
+        /// <summary>A borderless window covering its whole screen, the way games run full screen. A maximized window,
+        /// or one with a title bar, is an ordinary app (a maximized window also reaches past the screen's edges).</summary>
         static bool FillsScreen(IntPtr h)
         {
+            if (IsZoomed(h)) return false;
+            long style = GetWindowLong(h, -16).ToInt64();   // GWL_STYLE
+            if ((style & 0x00C00000L) == 0x00C00000L) return false;   // WS_CAPTION
             RECT r;
             if (!GetWindowRect(h, out r)) return false;
             IntPtr mon = MonitorFromWindow(h, 2);
@@ -137,6 +148,8 @@ namespace RdPlayer
         [StructLayout(LayoutKind.Sequential)] struct MONITORINFO { public int cbSize; public RECT rcMonitor, rcWork; public uint dwFlags; }
         [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
         [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+        [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
+        [DllImport("user32.dll", EntryPoint = "GetWindowLong")] static extern IntPtr GetWindowLong(IntPtr h, int i);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextLength(IntPtr h);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);

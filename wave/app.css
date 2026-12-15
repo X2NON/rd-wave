@@ -1351,3 +1351,8 @@ body.side::after { display: none; }
 @keyframes sfx-lit { 0% { opacity: .55; transform: scaleX(0); } 35% { opacity: .45; transform: scaleX(1); } 100% { opacity: 0; transform: scaleX(1); } }
 @keyframes sfx-bump { 40% { transform: scale(1.08); } }
 .side-sfx { color: var(--faint, rgba(244, 248, 255, .7)); font-style: italic; }
+/* room: who sends whom pieces */
+.share-note { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; color: var(--dim); font-size: 13.5px; line-height: 1.45; }
+.share-note .line { display: flex; align-items: center; gap: 8px; }
+.share-note .sn-ic { display: inline-flex; width: 16px; height: 16px; flex: none; }
+.share-note .sn-ic svg { width: 16px; height: 16px; fill: none; stroke: #c9a8ff; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; filter: drop-shadow(0 0 4px #c9a8ff); }

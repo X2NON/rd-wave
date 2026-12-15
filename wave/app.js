@@ -2419,7 +2419,7 @@ window.onMagnet = async m => {
 
 // ------------------------------------------------------------------ settings
 
-const Settings = Object.assign({ theme: 'auto', calm: false, intro: true, music: true, musicVolume: 0.45, sounds: true, sfx: true, sfxVolume: 0.7, gentle: true, gameMode: true, skipIntro: true, onlineSubs: true, autoDelete: false },
+const Settings = Object.assign({ theme: 'auto', calm: false, intro: true, music: true, musicVolume: 0.45, sounds: true, sfx: true, sfxVolume: 0.7, gentle: true, gameMode: true, roomVia: true, shareCap: 70, skipIntro: true, onlineSubs: true, autoDelete: false },
   Store.get('wave.settings', {}));
 function saveSettings() { Store.set('wave.settings', Object.assign({}, Settings)); applyTheme(); }
 
@@ -3317,6 +3317,16 @@ function sfxVolume() {
   return r;
 }
 
+/** Settings → Advanced: how much of this device's upload helping others in a room may use. */
+function shareCap() {
+  const v = () => Math.max(30, Math.min(100, Number(Settings.shareCap) || 70));
+  const out = h('b', null, v() + '%');
+  const r = h('input.range', { type: 'range', min: '30', max: '100', step: '5', value: String(v()), 'aria-label': 'Upload limit for helping others' });
+  r.addEventListener('input', () => { Settings.shareCap = Number(r.value); out.textContent = r.value + '%'; });
+  r.addEventListener('change', () => saveSettings());
+  return h('div.inline', { style: { gap: '14px' } }, r, out);
+}
+
 function volume() {
   const r = h('input.range', { type: 'range', min: '0', max: '100', value: String(Math.round((Settings.musicVolume != null ? Settings.musicVolume : 0.45) * 100)), 'aria-label': 'Music volume' });
   r.addEventListener('input', () => { Settings.musicVolume = r.value / 100; Music.setVolume(); });
@@ -3379,11 +3389,18 @@ function viewSettings() {
         h('span.dimtext', null, h('b', null, 'Game mode'), ' · while a game is running, downloads slow to 3 MB/s so online games don\'t lag. A video you\'re watching still gets enough to keep playing.')),
       h('div.inline', { style: { gap: '14px', marginTop: '14px' } }, toggle('gentle', v => Host.pc('prefs', { gentle: v ? '1' : '0' }).catch(() => null)),
         h('span.dimtext', null, 'Leave room for games and calls: once the video you\'re watching has downloaded well ahead of where you are, the rest comes down at a gentler speed.'))) : null,
+    Host.kind !== 'web' ? h('div.section', null, h('h3', null, 'Watch together'),
+      h('div.dimtext', null, 'In a room, whoever is falling behind also gets pieces from people who are ahead (including those using Torrentio or their own Real-Debrid), unless they\'re playing a game with game mode on.'),
+      h('div.inline', { style: { gap: '14px', marginTop: '14px' } }, toggle('roomVia'),
+        h('span.dimtext', null, h('b', null, 'Pass pieces through the host'), ' · when two people in your room can\'t connect to each other directly, your RD Wave passes the pieces between them while you host. It uses some of your internet both ways, and stops while you\'re in a game with game mode on.'))) : null,
     h('div.section', null, h('h3', null, 'Sound'),
       h('div.inline', { style: { gap: '14px' } }, toggle('music', v => Music.setEnabled(v)), h('span.dimtext', null, 'Menu music'), volume()),
       h('div.inline', { style: { gap: '14px', marginTop: '12px' } }, toggle('sounds'), h('span.dimtext', null, 'Sound effects')),
       h('div.inline', { style: { gap: '14px', marginTop: '12px' } }, toggle('sfx'), h('span.dimtext', null, 'Soundboard in rooms (what others press plays here)'), sfxVolume()),
       h('div.inline', { style: { gap: '14px', marginTop: '12px' } }, toggle('intro'), h('span.dimtext', null, 'Intro when RD Wave starts'))),
+    Host.kind !== 'web' ? h('div.section', null, h('h3', null, 'Advanced'),
+      h('div.dimtext', null, h('b', null, 'Upload limit for helping others in rooms'), ' · RD Wave measures how fast your connection can send during the first seconds of sending, then uses at most this much of it, so your browsing and calls stay smooth.'),
+      h('div', { style: { marginTop: '12px' } }, shareCap())) : null,
     aboutSection()));
 }
 

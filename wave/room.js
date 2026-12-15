@@ -25,6 +25,8 @@ const ROOM_LANES = CFG.roomLanes || 4;
 const LANE_BLOCK = 256 * 1024;
 const ROOM_SLOT = 2 ** 45;          // a piece of a coming episode: its position plus slot × this (a slot per queued episode)   // sent whole on one connection
 const LANE_CAP = 2 << 20;        // queued per connection, at most
+const SHARE_FWD = 0xFFFFFFFF;    // a piece one guest sends another through the host: starts with this (a NaN as an offset)
+const ALT_SLOT = 255;            // a piece of another release: a guest who switched to a faster guest's copy
 
 // ------------------------------------------------------------------ a small MQTT 3.1.1 client over WebSocket
 
@@ -182,7 +184,7 @@ class RoomPeer {
     } else {
       this.data = ch;
       ch.bufferedAmountLowThreshold = LANE_CAP >> 2;
-      ch.onmessage = e => Room.onData(e.data, 0);
+      ch.onmessage = e => Room.onData(e.data, this.id + ':0');
     }
     ch.onopen = ch.onclose = () => Room.changed();
   }
@@ -200,11 +202,11 @@ class RoomPeer {
     if (!this.open) return false;
     try { this.ctl.send(JSON.stringify(obj)); return true; } catch (e) { return false; }
   }
-  /** Host: the extra connections for the video (lane 0 is this connection's own data channel). */
-  keepLanes() {
+  /** The extra connections for the video (lane 0 is this connection's own data channel), from the side that sends. */
+  keepLanes(n) {
     if (!this.data || this.data.readyState !== 'open') return;
     const now = Date.now();
-    for (let i = 1; i < ROOM_LANES; i++) {
+    for (let i = 1; i < (n || ROOM_LANES); i++) {
       const l = this.lanes[i];
       if (l && (l.open || (!l.failed && now - l.made < 20e3))) continue;   // working, or still connecting
       if (l && l.tries >= 3 && now - l.made < 120e3) continue;              // keeps failing: again in a while
@@ -254,7 +256,7 @@ class RoomLane {
   wire(ch) {
     ch.binaryType = 'arraybuffer';
     ch.bufferedAmountLowThreshold = LANE_CAP >> 2;
-    ch.onmessage = e => Room.onData(e.data, this.i);
+    ch.onmessage = e => Room.onData(e.data, this.peerId + ':' + this.i);
     this.ch = ch;
   }
   get open() { return !!(this.ch && this.ch.readyState === 'open'); }
@@ -279,11 +281,15 @@ async function applySignal(pc, pending, m, reply) {
   } catch (e) { console.warn('room signal', e); }
 }
 
-/** The host sending its copy to one guest: what the guest is missing (most needed first), of what the host has.
-    The host's download fills in 16 MB stretches side by side, so it sends whatever is finished, not only the start. */
+/** Sending a copy to one person: what they're missing (most needed first), of what is here.
+    The host sends its copy to each guest. A guest who is ahead (help) sends theirs to someone slower, straight to
+    them, or through the host's RD Wave when the two can't connect. The host's download fills in 16 MB stretches
+    side by side, so it sends whatever is finished, not only the start. */
 class RoomSender {
-  constructor(mem) {
+  constructor(mem, help) {
     this.mem = mem;
+    this.help = help || null;   // a guest helping someone slower: {to}
+    this.room = Room.s;
     this.gaps = [];
     this.onWay = [];   // {a, b, ch, mark, left}: sent, maybe not arrived yet when the guest last said what it's missing
     this.queued = new WeakMap();   // connection -> bytes handed to it so far
@@ -292,12 +298,18 @@ class RoomSender {
     this.counted = 0;
     this.speed = 0;
     this.stopped = false;
+    this.fid = '';
+    // test copies: a slow line to one guest, to try sharing between guests
+    const t = CFG.testSlowTo;
+    this.cap = !help && t && t.name === mem.name ? t.rate : 0;
+    this.bucket = { tokens: 0, at: Date.now() };
     this.run();
   }
-  /** f: a coming episode's slot (0: the room's video now). */
-  want(gaps, f) {
+  /** f: a coming episode's slot (0: the room's video now). fid: which file the helper should send (its size). */
+  want(gaps, f, fid) {
     f = f | 0;
     if (f !== (this.f | 0)) { this.f = f; this.onWay = []; }
+    if (fid != null && String(fid) !== this.fid) { this.fid = String(fid); this.onWay = []; }
     this.gaps = Array.isArray(gaps) ? gaps.filter(g => Array.isArray(g) && g[1] > g[0]) : [];
     this.settle();
     this.gen++;
@@ -331,24 +343,75 @@ class RoomSender {
   }
   nap(ms) { return new Promise(r => { this.wake = r; setTimeout(r, ms); }); }
   stop() { this.stopped = true; if (this.wake) this.wake(); }
+  /** What to send from: {path, ranges, slot}. */
+  source(s) {
+    if (this.help) {
+      const c = Room.myCopy(s);
+      return c && c.fid === this.fid ? c : null;
+    }
+    const v = s.video;
+    // the room's video, or (once the guest has all of it) the coming episode it asked for
+    const q = this.f ? (s.queue || []).find(x => x.n === this.f && x.state === 'ready' && x.path) : null;
+    const path = this.f ? q && q.path : v && v.path;
+    return path ? { path, ranges: this.f ? (q.ranges || []) : (s.ranges || []), slot: this.f | 0 } : null;
+  }
+  /** Which connections to send on: straight to them, or (a helper who can't reach them) through the host. */
+  way(s) {
+    const p = s.peers.get(this.mem.id);
+    const direct = p && p.open ? p.paths() : [];
+    if (direct.length || !this.help) return { chs: direct, via: 'direct' };
+    const no = Room.noOf(s, this.mem.id);
+    const hp = s.peers.get(s.hostId);
+    if (s.roster && s.roster.fwd && no != null && hp && hp.open) return { chs: hp.paths(), via: 'host', no };
+    return { chs: [], via: 'none' };
+  }
+  /** Through the host: what it can pass on. Cut back when it says it's dropping pieces, raised again while it isn't. */
+  ease() {
+    const now = Date.now();
+    if (now - (this.easedAt || 0) < 400) return;
+    this.easedAt = now;
+    this.hostCap = Math.max(256 << 10, (this.hostCap || this.speed || (4 << 20)) * 0.7);
+  }
+  async gate(n, via) {
+    if (this.help && via === 'host' && this.hostCap) {
+      const now = Date.now();
+      if (now - (this.easedAt || 0) > 1000) {   // a second without complaint: a little faster
+        this.hostCap *= 1 + 0.08 * Math.min(5, (now - Math.max(this.easedAt || 0, this.grewAt || 0)) / 1000);
+        this.grewAt = now;
+        if (this.hostCap > (200 << 20)) this.hostCap = 0;
+      }
+      if (this.hostCap) {
+        const b = this.hostBucket || (this.hostBucket = { tokens: 0, at: now });
+        b.tokens = Math.min(this.hostCap / 4, b.tokens + (now - b.at) / 1000 * this.hostCap);
+        b.at = now;
+        b.tokens -= n;
+        if (b.tokens < 0) await sleep(-b.tokens / this.hostCap * 1000);
+      }
+    }
+    if (this.help) return Share.take(n);
+    if (!this.cap) return;
+    const b = this.bucket, now = Date.now();
+    b.tokens = Math.min(this.cap, b.tokens + (now - b.at) / 1000 * this.cap);
+    b.at = now;
+    b.tokens -= n;
+    if (b.tokens < 0) await sleep(-b.tokens / this.cap * 1000);
+  }
   async run() {
     while (!this.stopped) {
       const s = Room.s;
-      const p = s && s.peers.get(this.mem.id);
-      const v = s && s.video;
+      if (s !== this.room) return;
       this.settle();
-      // the room's video, or (once the guest has all of it) the coming episode it asked for
-      const q = this.f && s ? (s.queue || []).find(x => x.n === this.f && x.state === 'ready' && x.path) : null;
-      const path = this.f ? q && q.path : v && v.path;
-      const slot = this.f ? this.f * ROOM_SLOT : 0;
-      const seg = path && p && p.paths().length ? this.next(this.f ? (q.ranges || []) : (s.ranges || [])) : null;
+      const src = this.source(s);
+      const w = src ? this.way(s) : null;
+      this.via = w ? w.via : this.via;
+      const seg = w && w.chs.length ? this.next(src.ranges || []) : null;
       if (!seg) { await this.nap(400); continue; }
       const gen = this.gen;
       const off = seg[0];
       const len = Math.min(2 << 20, seg[1] - seg[0]);
       let buf;
       try {
-        const r = await fetch('/pc/room/read?path=' + enc(path) + '&off=' + off + '&len=' + len + '&k=' + enc(Host.key));
+        const r = await fetch('/pc/room/read?path=' + enc(src.path) + '&off=' + off + '&len=' + len + '&k=' + enc(Host.key));
         if (!r.ok) throw new Error('read ' + r.status);
         buf = await r.arrayBuffer();
       } catch (e) { await this.nap(1000); continue; }
@@ -356,19 +419,26 @@ class RoomSender {
       // in blocks, each whole on whichever connection has the least waiting to go
       for (let i = 0; i < buf.byteLength;) {
         if (this.gen !== gen || this.stopped) break;   // the guest's needs changed: pick again
-        const paths = p.paths();
+        const way = this.way(s);
+        const paths = way.chs;
         if (!paths.length) break;
         let ch = paths[0];
         for (const c of paths) if (c.bufferedAmount < ch.bufferedAmount) ch = c;
         if (ch.bufferedAmount > LANE_CAP) { await this.drained(paths); continue; }
         const end = Math.min(buf.byteLength, i + LANE_BLOCK);
+        await this.gate(end - i, way.via);
+        if (this.stopped) break;   // (a change in what they need waits for the next block: this one is paid for)
+        const fwd = way.via === 'host';
+        const H = fwd ? 16 : 8;
         let j = i;
         try {
           while (j < end) {
             const n = Math.min(ROOM_CHUNK, end - j);
-            const msg = new Uint8Array(8 + n);
-            new DataView(msg.buffer).setFloat64(0, slot + off + j);
-            msg.set(new Uint8Array(buf, j, n), 8);
+            const msg = new Uint8Array(H + n);
+            const dv = new DataView(msg.buffer);
+            if (fwd) { dv.setUint32(0, SHARE_FWD); dv.setUint8(4, way.no); dv.setUint8(5, src.slot); dv.setFloat64(8, off + j); }
+            else dv.setFloat64(0, src.slot * ROOM_SLOT + off + j);
+            msg.set(new Uint8Array(buf, j, n), H);
             ch.send(msg);
             this.queued.set(ch, (this.queued.get(ch) || 0) + msg.byteLength);
             j += n;
@@ -392,6 +462,42 @@ class RoomSender {
     });
   }
 }
+
+/** How much of this device's upload helping others may use: the first seconds of sending go unlimited to see what
+    the line can do; after that, the share set in Settings → Advanced (70% unless changed). Measured again every few
+    minutes, and sooner when the limit is what holds the sending back. */
+const Share = {
+  sent: 0, peak: 0, probePeak: 0, probeUntil: 0, nextProbe: 0, tokens: 0, at: 0, atCap: 0, busy: 0,
+  pct() { const v = Settings.shareCap != null ? Number(Settings.shareCap) : 70; return Math.max(30, Math.min(100, v || 70)) / 100; },
+  limit() { return Date.now() < this.probeUntil || !this.peak || this.pct() >= 1 ? 0 : this.peak * this.pct(); },
+  /** Once a second, while helping someone. */
+  tick(active) {
+    const now = Date.now();
+    const rate = this.sent;
+    this.sent = 0;
+    if (!active) return;
+    if (now < this.probeUntil) { this.probePeak = Math.max(this.probePeak, rate); return; }
+    if (this.probeUntil && this.probePeak) { this.peak = this.probePeak; this.probePeak = 0; this.probeUntil = 0; Room.rlog('helping others: upload measured at ' + fmtSpeed(this.peak) + ', sending at most ' + fmtSpeed(this.limit())); }
+    const lim = this.limit();
+    this.atCap = lim && rate >= lim * 0.92 ? this.atCap + 1 : 0;
+    if (now >= this.nextProbe || this.atCap >= 8) {   // the limit is what holds it back: maybe the line can do more now
+      this.probeUntil = now + 10e3;
+      this.nextProbe = now + 300e3;
+      this.probePeak = 0;
+      this.atCap = 0;
+    }
+  },
+  async take(n) {
+    this.sent += n;
+    const lim = this.limit();
+    if (!lim) return;
+    const now = Date.now();
+    this.tokens = Math.min(lim / 2, this.tokens + (now - (this.at || now)) / 1000 * lim);
+    this.at = now;
+    this.tokens -= n;
+    if (this.tokens < 0) await sleep(-this.tokens / lim * 1000);
+  }
+};
 
 // ------------------------------------------------------------------ byte ranges ([from, to) pairs, sorted)
 
@@ -576,7 +682,9 @@ const Room = {
     if (!s) return 'someone';
     if (id === s.hostId) return s.hostName || 'the host';
     const m = s.members && s.members.get(id);
-    return m ? m.name : 'someone';
+    if (m) return m.name;
+    const r = s.roster && (s.roster.members || []).find(x => x.id === id);   // a guest, to another guest
+    return r ? r.name : 'someone';
   },
   /** Closes this device's room player on the room's say (not something the viewer did). */
   closeMine(s) { s.closingMine = Date.now(); return Host.pc('room/cmd', { cmd: 'close' }).catch(() => null); },
@@ -588,7 +696,8 @@ const Room = {
     if (!s) return;
     const m = Object.assign({ type: 'lane' }, payload);
     if (s.host) this.sendTo(id, m);
-    else this.sendHost(m);
+    else if (id === s.hostId) this.sendHost(m);
+    else this.sendPeer(id, m);
   },
 
   /** Host: to one guest, directly when connected, else through the meeting place. */
@@ -641,7 +750,7 @@ const Room = {
     else this.sendHost(m);
     this.gotSoc(s, Object.assign({}, m, { by: s.id }));
   },
-  /** Host: a game's news for everyone; fast ones (a snake's every step) only over direct connections. */
+  /** Host: a game's news for everyone; fast ones only over direct connections. */
   socAll(m, fast) {
     const s = this.s;
     if (!s || !s.host) return;
@@ -654,7 +763,7 @@ const Room = {
     if (slow && (this.slowN = (this.slowN || 0) + 1) % 3 === 0) s.sig.send(m).catch(() => null);
   },
   socTo(id, m) { m.type = 'soc'; this.sendTo(id, m); },
-  /** Host: a line in everyone's chat ("Ana started Snake."). */
+  /** Host: a line in everyone's chat ("Ana started Chess."). */
   note(text) {
     const s = this.s;
     if (!s || !s.host) return;
@@ -750,7 +859,7 @@ const Room = {
     let mem = s.members.get(m.from);
     if (!mem) {
       if (s.members.size >= 7) { this.mqtt({ type: 'full', to: m.from }); return; }
-      mem = { id: m.from, name: String(m.name || 'Guest').slice(0, 24), mode: 'relay', stats: {}, seen: Date.now(), joined: Date.now() };
+      mem = { id: m.from, name: String(m.name || 'Guest').slice(0, 24), mode: 'relay', stats: {}, seen: Date.now(), joined: Date.now(), no: s.nextNo = (s.nextNo || 0) % 250 + 1 };
       s.members.set(m.from, mem);
       toast(mem.name + ' joined the room.', false, 'trophy');
     }
@@ -791,7 +900,7 @@ const Room = {
       s.status = 'in';
       Sound.play('trophy');
     }
-    if (m.from !== s.hostId) return;   // only the host speaks to guests
+    if (m.from !== s.hostId) { this.peerGot(s, m); return; }   // other guests: only to help each other with the video
     s.lastHost = Date.now();
     switch (m.type) {
       case 'beacon': return;
@@ -813,6 +922,9 @@ const Room = {
       case 'start': s.selfClosed = false; this.openMine(s); break;
       case 'cmd': this.onCmd(s, m); break;
       case 'soc': this.gotSoc(s, m); return;
+      case 'ease':   // the host couldn't pass on all we send someone through it: slower for a while
+        if (s.help) for (const hp of s.help.values()) if (hp.sender && this.noOf(s, hp.to) === m.no) hp.sender.ease();
+        return;
       case 'nextfail': if (this.nextId) Next.say(this.nextId, String(m.text || '').slice(0, 200), true); break;
       case 'pong': {
         s.rtt = Math.max(20, Math.min(3000, performance.now() - m.at));
@@ -826,6 +938,41 @@ const Room = {
       }
     }
     this.changed();
+  },
+
+  /** Guest: another guest, setting up a connection to send us pieces, or asking us for some. */
+  peerGot(s, m) {
+    if (!s.roster || !(s.roster.members || []).some(x => x.id === m.from)) return;
+    switch (m.type) {
+      case 'sig': {
+        let p = s.peers.get(m.from);
+        if (m.sdp && m.sdp.type === 'offer') {
+          if (CFG.testNoMesh) return;   // test copies: as if the two couldn't reach each other
+          if (p) p.close();
+          p = new RoomPeer(m.from, false);
+          s.peers.set(m.from, p);
+        }
+        if (p) p.onSignal(m);
+        return;
+      }
+      case 'lane': { const p = s.peers.get(m.from); if (p) p.onLane(m); return; }
+      case 'want': {
+        const hp = s.help && s.help.get(m.from);
+        if (!hp) return;   // only people the host paired us with
+        if (!hp.sender) hp.sender = new RoomSender({ id: m.from }, hp);
+        hp.sender.want(m.gaps, 0, m.fid);
+        return;
+      }
+    }
+  },
+  /** Guest: to another guest, directly when connected, else through the meeting place. */
+  sendPeer(id, m) {
+    const s = this.s;
+    if (!s) return;
+    m.to = id;
+    this.stamp(m);
+    const p = s.peers.get(id);
+    if (!p || !p.send(m)) s.sig.send(m).catch(() => null);
   },
 
   // ---------------------------------------------------------------- host
@@ -866,18 +1013,113 @@ const Room = {
       }
       this.autoWait(s);
     }
+    await this.busy(s);
+    s.fwd = Settings.roomVia !== false && !s.gaming;
+    this.planShare(s);
     this.toAll({ type: 'roster', roster: this.roster(s) });
     this.changed();
   },
 
+  /** Whether game mode holds this device back now (PC: a game runs and the setting is on). Checked every 5 s. */
+  async busy(s) {
+    if (Host.kind !== 'pc' || s.n % 5 !== 1) return;
+    const b = await Host.pc('room/busy').catch(() => null);
+    const g = !!(b && b.gaming);
+    if (g !== !!s.gaming) this.rlog(g ? 'game mode: not helping others while a game runs' : 'game mode off: can help others again');
+    s.gaming = g;
+  },
+
+  /** Host: who falls behind (their copy won't stay ahead of the video) and who could send them pieces: anyone
+      ahead with the same file (from the host, Torrentio or their own Real-Debrid), not in a game. Starts after a
+      few seconds behind, ends once they've kept up for 20 s. With nobody on the same file, someone much faster on
+      another release of the same video: the slow one switches to that (once per video). */
+  planShare(s) {
+    const v = s.video;
+    if (!v || !v.size || !v.duration || s.phase === 'starting') { s.share = []; return; }
+    const vid = v.name + '|' + v.size + '|' + (v.at || 0);
+    if (s.shareFor !== vid) { s.shareFor = vid; s.share = []; s.members.forEach(m => { m.switched = m.helped = false; m.slowSince = m.okSince = 0; }); }
+    const ref = this.myStats(s);
+    const now = Date.now();
+    const need = v.size / v.duration;
+    const mems = [...s.members.values()].filter(m => !m.offline && m.stats && m.stats.fid);
+    for (const m of mems) {
+      const st = m.stats;
+      const recv = st.mode === 'relay' || st.mode === 'torrent';
+      // judged on what comes without any help: once that's enough (what's here lasts), the help ends
+      const hl = this.health(st.base != null ? Object.assign({}, st, { down: st.base }) : st, v, ref);
+      if (recv && hl.slow) { m.okSince = 0; m.slowSince = m.slowSince || now; }
+      else { m.slowSince = 0; m.okSince = m.okSince || now; }
+      if (!recv || (st.have || 0) >= (st.size || v.size)) m.helped = false;   // everything's here: nothing more to send
+      else if (m.slowSince && now - m.slowSince > 5e3) m.helped = true;
+      else if (m.okSince && now - m.okSince > 20e3) m.helped = false;
+    }
+    const can = c => !c.offline && c.stats && c.stats.fid && !c.stats.gaming && c.stats.share !== false;
+    const missingOf = st => Spans.missing(st.ranges || [], st.pos || 0, st.size || v.size);
+    const useful = (c, gaps) => {
+      let t = 0;
+      for (const g of gaps) for (const x of c.stats.ranges || []) { const lo = Math.max(x[0], g[0]), hi = Math.min(x[1], g[1]); if (hi > lo) t += hi - lo; }
+      return t;
+    };
+    const fast = c => (c.stats.down || 0) >= need * 1.2 || (c.stats.have || 0) >= (c.stats.size || 1) * 0.98;
+    const load = new Map();
+    const out = [];
+    const keep = (s.share || []).filter(p => {
+      const to = s.members.get(p.to), from = s.members.get(p.from);
+      return to && from && to.helped && can(from) && from.stats.fid === p.fid && (to.stats.fid === p.fid || p.sw);
+    });
+    for (const p of keep) { out.push(p); load.set(p.from, (load.get(p.from) || 0) + 1); }
+    const receivers = mems.filter(m => m.helped).sort((a, b) => (a.stats.have || 0) / (a.stats.size || 1) - (b.stats.have || 0) / (b.stats.size || 1));
+    for (const m of receivers) {
+      const st = m.stats;
+      const gaps = missingOf(st);
+      let mine = out.filter(p => p.to === m.id);
+      if (mine.some(p => p.sw)) continue;
+      const cands = [];
+      for (const c of mems) {
+        if (c === m || !can(c) || (load.get(c.id) || 0) >= 2 || mine.some(p => p.from === c.id)) continue;
+        if (c.stats.fid !== st.fid) continue;
+        const u = useful(c, gaps);
+        if (u < (8 << 20) && !fast(c)) continue;
+        cands.push({ c, score: u + (c.stats.down || 0) * 30 });
+      }
+      cands.sort((a, b) => b.score - a.score);
+      for (const x of cands) {
+        if (mine.length >= 3) break;
+        const p = { from: x.c.id, to: m.id, fid: st.fid };
+        out.push(p);
+        mine.push(p);
+        load.set(x.c.id, (load.get(x.c.id) || 0) + 1);
+        this.rlog('sharing: ' + x.c.name + ' starts sending to ' + m.name);
+      }
+      // nobody on the same file: another release, if that's much faster and little is here yet
+      if (!mine.length && !m.switched && this.health(st, v, ref).lvl === 'bad' && (st.have || 0) < (st.size || v.size) * 0.5) {
+        const alt = mems.filter(c => c !== m && can(c) && c.stats.fid !== st.fid && (load.get(c.id) || 0) < 2 &&
+          ((c.stats.down || 0) >= need * 1.5 || (c.stats.have || 0) >= (c.stats.size || 1) * 0.9))
+          .sort((a, b) => (b.stats.have || 0) - (a.stats.have || 0))[0];
+        if (alt) {
+          m.switched = true;
+          out.push({ from: alt.id, to: m.id, fid: alt.stats.fid, sw: true });
+          load.set(alt.id, (load.get(alt.id) || 0) + 1);
+          this.rlog('sharing: ' + m.name + ' switches to ' + alt.name + '\'s release to get it from them');
+        }
+      }
+    }
+    for (const p of s.share || []) if (!out.some(q => q.from === p.from && q.to === p.to)) {
+      const a = s.members.get(p.from), b = s.members.get(p.to);
+      this.rlog('sharing: ' + (a ? a.name : '?') + ' stops sending to ' + (b ? b.name : '?'));
+    }
+    s.share = out;
+  },
+
   roster(s) {
-    const me = { id: s.id, name: s.name, host: true, stats: this.myStats(s), online: true, link: 'host' };
+    const me = { id: s.id, name: s.name, host: true, stats: this.myStats(s), online: true, link: 'host', no: 0 };
     const others = [...s.members.values()].map(m => {
       const p = s.peers.get(m.id);
-      return { id: m.id, name: m.name, stats: Object.assign({}, m.stats), online: !m.offline, link: p && p.open ? 'direct' : 'relay' };
+      return { id: m.id, name: m.name, stats: Object.assign({}, m.stats), online: !m.offline, link: p && p.open ? 'direct' : 'relay', no: m.no };
     });
     const queue = (s.queue || []).map(q => ({ n: q.n, title: q.title, label: q.label || null, name: q.name, size: q.size, state: q.state }));
-    return { members: [me, ...others], video: this.publicVideo(s), phase: s.phase, play: s.play, at: s.playAt || 0, lastT: s.lastT, queue };
+    return { members: [me, ...others], video: this.publicVideo(s), phase: s.phase, play: s.play, at: s.playAt || 0, lastT: s.lastT, queue,
+      share: s.share || [], fwd: !!s.fwd };
   },
   publicVideo(s) {
     if (!s.video) return null;
@@ -1184,6 +1426,8 @@ const Room = {
       if (s.mode !== 'own') await this.relayTick(s);
       else await this.ownTick(s);
     }
+    await this.busy(s);
+    this.shareTick(s);
     await this.pollMine(s);
     if (s.phase === 'playing' && s.video && !s.mine.open && !s.opening && !s.selfClosed && Date.now() - (s.openTried || 0) > 15e3) {
       s.openTried = Date.now();
@@ -1252,9 +1496,13 @@ const Room = {
     try {
       const r = await Host.pc('room/open', { name: v.name, size: v.size });
       if (this.s !== s || s.video !== v) return;
-      s.recv = { path: r.path, size: v.size, ranges: [], bytes: 0, counted: 0, rate: 0, have: 0, prefix: 0, pos: 0,
-        lastGaps: null, lastWantAt: 0, batches: new Map(), queue: [], writing: false, flushT: 0 };
+      s.recv = this.newRecv(r.path, v.size);
     } catch (e) { fail(e); }
+  },
+
+  newRecv(path, size) {
+    return { path, size, ranges: [], bytes: 0, counted: 0, rate: 0, have: 0, prefix: 0, pos: 0,
+      batches: new Map(), queue: [], writing: false, flushT: 0, src: {}, srcCounted: {}, srcRate: {}, wants: {} };
   },
 
   /** Guest: the same file from the torrent's own peers too (Torrentio), into the copy the host also fills.
@@ -1306,28 +1554,73 @@ const Room = {
     if (bt && bt.hash) Torrent.call('stop', { hash: bt.hash }).catch(() => null);
   },
 
-  /** Guest: a piece of the host's copy arrived. */
-  onData(buf, lane) {
+  /** Guest: a piece of the video arrived (from the host, or from a guest helping). The host: a piece one guest
+      sends another through it, to pass on. key: which connection ("<peer id>:<lane>"). */
+  onData(buf, key) {
     const s = this.s;
     if (!s || !(buf instanceof ArrayBuffer) || buf.byteLength <= 8) return;
-    let off = new DataView(buf).getFloat64(0);
+    const dv = new DataView(buf);
+    let src = String(key).split(':')[0];
+    let off, H = 8;
+    if (dv.getUint32(0) === SHARE_FWD) {
+      if (buf.byteLength <= 16) return;
+      if (s.host) { this.passOn(s, buf, src); return; }
+      const no = dv.getUint8(4);
+      src = this.idOfNo(s, no) || 'no' + no;
+      key = 'via:' + no;
+      off = dv.getUint8(5) * ROOM_SLOT + dv.getFloat64(8);
+      H = 16;
+    } else off = dv.getFloat64(0);
     let r = s.recv;
-    if (off >= ROOM_SLOT) {   // a coming episode's
-      const n = Math.floor(off / ROOM_SLOT);
-      off -= n * ROOM_SLOT;
-      r = s.pre && s.pre.n === n ? s.pre : null;
-    }
+    const slot = Math.floor(off / ROOM_SLOT);
+    off -= slot * ROOM_SLOT;
+    if (slot === ALT_SLOT) { if (!r || !r.alt) return; }      // the faster guest's release: only into a copy of it
+    else if (slot) r = s.pre && s.pre.n === slot ? s.pre : null;   // a coming episode's
+    else if (r && r.alt) return;                              // the host's release, but this copy switched away from it
     if (!r) return;
-    const body = new Uint8Array(buf, 8);
+    const body = new Uint8Array(buf, H);
     const n = body.length;
     r.bytes += n;
+    if (r.src) r.src[src] = (r.src[src] || 0) + n;
     // each connection brings its own run of the file: gathered separately, so they stay in one piece
-    const k = lane | 0;
+    const k = String(key);
     let b = r.batches.get(k);
     if (b && b.end === off && b.len + n <= (4 << 20)) { b.parts.push(body); b.len += n; b.end += n; }
     else { if (b) this.flushOne(r, k); b = { off, end: off + n, len: n, parts: [body] }; r.batches.set(k, b); }
     if (b.len >= (4 << 20)) this.flushOne(r, k);
     else if (!r.flushT) r.flushT = setTimeout(() => { r.flushT = 0; this.flush(r); }, 150);
+  },
+
+  /** Host: a guest's piece for another guest, who it can't reach directly. Dropped when the way on is full
+      (the guest asks for it again) or the host is in a game. */
+  passOn(s, buf, fromId) {
+    if (!s.fwd) return;
+    const from = s.members.get(fromId);
+    const dv = new DataView(buf);
+    const no = dv.getUint8(4);
+    const to = [...s.members.values()].find(m => m.no === no);
+    if (!from || !to || to === from) return;
+    const p = s.peers.get(to.id);
+    const paths = p && p.open ? p.paths() : [];
+    if (!paths.length) return;
+    let ch = paths[0];
+    for (const c of paths) if (c.bufferedAmount < ch.bufferedAmount) ch = c;
+    if (ch.bufferedAmount > LANE_CAP) {
+      s.fwdDropped = (s.fwdDropped || 0) + buf.byteLength;
+      const now = Date.now();   // tell the sender to ease off (at most twice a second)
+      if (now - (from.fullAt || 0) > 500) { from.fullAt = now; this.sendTo(from.id, { type: 'ease', no: to.no }); }
+      return;
+    }
+    dv.setUint8(4, from.no);   // now: who it's from
+    try { ch.send(buf); s.fwdSent = (s.fwdSent || 0) + buf.byteLength; } catch (e) { /* closed just now */ }
+  },
+  noOf(s, id) {
+    const m = s.roster && (s.roster.members || []).find(x => x.id === id);
+    return m && m.no != null ? m.no : null;
+  },
+  idOfNo(s, no) {
+    const m = s.roster && (s.roster.members || []).find(x => x.no === no);
+    return m ? m.id : null;
   },
   flush(r) { for (const k of [...r.batches.keys()]) this.flushOne(r, k); },
   flushOne(r, k) {
@@ -1395,17 +1688,156 @@ const Room = {
       if (x && s.bt) { s.bt.peers = x.peers || 0; s.bt.speed = r.have >= r.size ? 0 : x.speed || 0; }
     }
     // all of it is here: the host's spare upload fills the coming episodes ahead (PC guests getting it from the host)
-    if (r.have >= r.size && Host.kind === 'pc' && s.mode === 'relay' && !s.bt) { await this.preTick(s); return; }
-    if (s.pre) { s.pre = null; r.lastGaps = null; }
-    // what's missing, most needed first: from where the player is to the end, then what's before it
-    const gaps = Spans.missing(ranges, r.pos, r.size).concat(Spans.missing(ranges, 0, r.pos)).slice(0, 24);
-    const key = JSON.stringify(gaps);
-    const now = Date.now();
-    if (key !== r.lastGaps || now - r.lastWantAt > 3000) {
-      r.lastGaps = key;
-      r.lastWantAt = now;
-      this.sendHost({ type: 'want', gaps });
+    if (r.have >= r.size) {   // nothing more wanted from the guests helping
+      for (const id of Object.keys(r.wants)) if (id !== s.hostId) { this.sendPeer(id, { type: 'want', gaps: [], fid: String(r.size) }); delete r.wants[id]; }
     }
+    if (r.have >= r.size && Host.kind === 'pc' && s.mode === 'relay' && !s.bt && !r.alt) { await this.preTick(s); return; }
+    if (s.pre) { s.pre = null; delete r.wants[s.hostId]; }
+    // what's missing, most needed first: from where the player is to the end, then what's before it
+    this.askFor(s, r, Spans.missing(ranges, r.pos, r.size).concat(Spans.missing(ranges, 0, r.pos)));
+  },
+
+  /** Guest: says what's missing to whoever sends it: the host, and the guests helping (when the host paired some
+      with us). Each stretch goes to one of them: whoever has it and would get it here soonest. */
+  askFor(s, r, all) {
+    const now = Date.now();
+    for (const id of Object.keys(r.src)) {
+      const d = r.src[id] - (r.srcCounted[id] || 0);
+      r.srcCounted[id] = r.src[id];
+      r.srcRate[id] = r.srcRate[id] != null ? r.srcRate[id] * 0.6 + d * 0.4 : d;
+    }
+    const roster = s.roster || {};
+    const mem = id => (roster.members || []).find(x => x.id === id);
+    const fid = String(r.size);
+    const sources = [];
+    if (!r.alt) { const hm = mem(s.hostId); sources.push({ id: s.hostId, host: true, ranges: (hm && hm.stats && hm.stats.ranges) || [] }); }
+    for (const p of roster.share || []) {
+      const m = p.to === s.id && p.fid === fid && mem(p.from);
+      if (m && m.stats) sources.push({ id: m.id, ranges: m.stats.ranges || [] });
+    }
+    const want = {};
+    if (sources.length === 1 && sources[0].host) want[s.hostId] = all.slice(0, 24);
+    else if (sources.length) {
+      const rate = x => Math.max(256 << 10, r.srcRate[x.id] || 0);
+      const B = 4 << 20;
+      const blocks = [], rest = [];
+      for (const g of all) {
+        for (let a = g[0]; a < g[1]; a += B) {
+          if (blocks.length >= 64) { rest.push([a, g[1]]); break; }
+          blocks.push([a, Math.min(g[1], a + B)]);
+        }
+      }
+      const load = {};
+      for (const x of sources) { load[x.id] = 0; want[x.id] = []; }
+      const left = [];
+      for (const b of blocks) {
+        let best = null, bestT = Infinity, bestEnd = 0;
+        for (const x of sources) {
+          const e = Math.min(b[1], Spans.end(x.ranges, b[0]));
+          if (e <= b[0]) continue;
+          const t = (load[x.id] + (e - b[0])) / rate(x);
+          if (t < bestT) { bestT = t; best = x; bestEnd = e; }
+        }
+        if (!best) { left.push(b); continue; }
+        want[best.id].push([b[0], bestEnd]);
+        load[best.id] += bestEnd - b[0];
+        if (bestEnd < b[1]) left.push([bestEnd, b[1]]);
+      }
+      // what nobody says they have: the host (it may have it by now), or the quickest helper
+      const back = sources.find(x => x.host) || sources.slice().sort((a, b) => rate(b) - rate(a))[0];
+      want[back.id] = want[back.id].concat(left, rest);
+      const order = a => a >= r.pos ? a - r.pos : a + r.size;
+      for (const id of Object.keys(want)) {
+        const out = [];
+        for (const g of want[id].sort((a, b) => order(a[0]) - order(b[0]))) {
+          const l = out[out.length - 1];
+          if (l && l[1] === g[0]) l[1] = g[1]; else out.push([g[0], g[1]]);
+        }
+        want[id] = out.slice(0, 24);
+      }
+    }
+    const send = (id, gaps) => { if (id === s.hostId) this.sendHost({ type: 'want', gaps }); else this.sendPeer(id, { type: 'want', gaps, fid }); };
+    for (const id of Object.keys(want)) {
+      const key = JSON.stringify(want[id]);
+      const w = r.wants[id] || (r.wants[id] = { key: '', at: 0 });
+      if (key !== w.key || now - w.at > 3000) { w.key = key; w.at = now; send(id, want[id]); }
+    }
+    for (const id of Object.keys(r.wants)) if (!want[id]) { send(id, []); delete r.wants[id]; }
+  },
+
+  /** Guest: what this device has of the room's video, to send on: {path, ranges, fid (its size), slot, name}. */
+  myCopy(s) {
+    const v = s.video;
+    if (!v || s.host) return null;
+    if (s.mode === 'own') {
+      const o = s.own;
+      if (!o || !o.path || !o.size) return null;
+      const fid = String(o.size);
+      return { path: o.path, ranges: o.ranges || [], fid, slot: fid === String(v.size) ? 0 : ALT_SLOT, name: o.path.split(/[\\/]/).pop() };
+    }
+    const r = s.recv;
+    if (!r || !r.path) return null;
+    return { path: r.path, ranges: r.ranges || [], fid: String(r.size), slot: r.alt ? ALT_SLOT : 0, name: r.name || v.name };
+  },
+
+  /** Guest: helping the people the host paired us with, and the connections that takes. */
+  shareTick(s) {
+    const pairs = (s.roster && s.roster.share) || [];
+    s.help = s.help || new Map();
+    const mine = s.gaming ? [] : pairs.filter(p => p.from === s.id);
+    for (const [id, hp] of s.help) if (!mine.some(p => p.to === id)) {
+      if (hp.sender) hp.sender.stop();
+      s.help.delete(id);
+      this.rlog('sharing: stopped sending to ' + this.nameOf(id));
+    }
+    const now = Date.now();
+    for (const p of mine) {
+      let hp = s.help.get(p.to);
+      if (!hp) { hp = { to: p.to, tries: 0, lastTry: 0, rate: 0, via: 'none' }; s.help.set(p.to, hp); this.rlog('sharing: sending to ' + this.nameOf(p.to)); }
+      let peer = s.peers.get(p.to);
+      const stale = !peer || peer.failed || (!peer.open && now - peer.made > 20e3);
+      if (!CFG.testNoMesh && stale && now - hp.lastTry > (hp.tries < 3 ? 25e3 : 120e3)) {
+        if (peer) peer.close();
+        peer = new RoomPeer(p.to, true, false);
+        s.peers.set(p.to, peer);
+        hp.tries++;
+        hp.lastTry = now;
+      }
+      if (peer && peer.open) peer.keepLanes(3);
+      hp.rate = hp.sender ? hp.sender.rate() : 0;
+      const via = hp.sender && hp.sender.via || 'none';
+      if (via !== hp.via && via !== 'none') this.rlog('sharing: to ' + this.nameOf(p.to) + (via === 'host' ? ' through the host' : ' directly'));
+      hp.via = via;
+    }
+    Share.tick(mine.length > 0);
+    // connections to other guests that nobody needs any more
+    const keep = new Set([s.hostId]);
+    for (const p of pairs) { if (p.from === s.id) keep.add(p.to); if (p.to === s.id) keep.add(p.from); }
+    for (const [id, peer] of [...s.peers]) if (!keep.has(id) && now - peer.made > 15e3) { peer.close(); s.peers.delete(id); }
+    // the host found someone much faster with another release of this video: switch to theirs
+    const sw = pairs.find(p => p.to === s.id && p.sw);
+    if (sw && s.recv && !s.recv.alt && String(s.recv.size) !== sw.fid && !s.switching && s.mode !== 'own') this.switchCopy(s, sw);
+  },
+
+  async switchCopy(s, sw) {
+    const m = (s.roster.members || []).find(x => x.id === sw.from);
+    const size = Number(sw.fid);
+    if (!m || !m.stats || !(size > 0)) return;
+    s.switching = true;
+    try {
+      this.sendHost({ type: 'want', gaps: [] });
+      this.dropTorrent(s);
+      if (s.mine.open) this.closeMine(s);
+      const name = m.stats.fname || s.video.name;
+      const r = await Host.pc('room/open', { name, size });
+      if (this.s !== s) return;
+      s.recv = this.newRecv(r.path, size);
+      s.recv.alt = true;
+      s.recv.name = name;
+      s.selfClosed = false;
+      toast('Getting the video from ' + m.name + ' now: their copy comes faster. It\'s another release of the same video.');
+      this.rlog('switched to ' + m.name + '\'s release (' + fmtBytes(size) + ')');
+    } catch (e) { fail(e); } finally { s.switching = false; this.changed(); }
   },
 
   /** Guest: fills the first coming episode that isn't whole here yet, from the host. */
@@ -1543,7 +1975,7 @@ const Room = {
     const o = s.own;
     if (!o || !o.path) return;
     const a = await Host.pc('room/avail', { path: o.path }).catch(() => null);
-    if (a) Object.assign(o, { down: a.speed, have: a.have, size: a.size, prefix: a.avail });
+    if (a) Object.assign(o, { down: a.speed, have: a.have, size: a.size, prefix: a.avail, ranges: (a.ranges || []).map(x => [x[0], x[1]]) });
   },
 
   /** Guest: keeps their player with the host's (the host's time comes with every roster). */
@@ -1709,8 +2141,27 @@ const Room = {
       st.have = r.have || 0;
       st.prefix = r.prefix || 0;
       st.pos = r.pos || 0;
+      if (r.size) st.size = r.size;
+      if (r.alt) st.alt = true;
+      // what comes without the guests helping: to tell when the help can stop
+      const helped = Object.keys(r.wants || {}).some(id => id !== s.hostId);
+      st.base = r.alt ? 0 : helped ? Math.round(((r.srcRate || {})[s.hostId] || 0) + (s.bt ? s.bt.speed || 0 : 0)) : st.down;
+    }
+    // for sharing between guests: which file this is (its size), what of it is here, whether a game holds us back
+    st.gaming = !!s.gaming;
+    if (s.host) { if (v && v.size) { st.fid = String(v.size); st.ranges = this.fewRanges(s.ranges || []); } }
+    else {
+      const c = this.myCopy(s);
+      if (c) { st.fid = c.fid; st.fname = c.name; st.ranges = this.fewRanges(c.ranges); }
+      st.helping = s.help ? [...s.help.values()].map(hp => ({ to: hp.to, rate: hp.rate || 0, via: hp.via })) : [];
+      st.up = st.helping.reduce((a, x) => a + x.rate, 0);
     }
     return st;
+  },
+  /** The biggest stretches only (the roster goes out every second): fewer than there are, never more. */
+  fewRanges(list) {
+    if (list.length <= 32) return list.map(x => [x[0], x[1]]);
+    return list.slice().sort((a, b) => (b[1] - b[0]) - (a[1] - a[0])).slice(0, 32).sort((a, b) => a[0] - b[0]).map(x => [x[0], x[1]]);
   },
 
   /** Whether a copy arrives fast enough to play through without stopping, and if not, how long until it would.
@@ -1724,9 +2175,9 @@ const Room = {
     if (!v.duration) return { lvl: 'idle', text: st.down > 0 ? 'Checking the video\'s length…' : 'Starting…', ratio: 0 };
     const need = size / v.duration;   // bytes a second the video plays through
     let speed = st.down || 0;
-    const caughtUp = ref && (st.mode === 'relay' || st.mode === 'torrent') && (st.have || 0) >= (ref.whole || 0) - (2 << 20);
+    const caughtUp = ref && !st.alt && (st.mode === 'relay' || st.mode === 'torrent') && (st.have || 0) >= (ref.whole || 0) - (2 << 20);
     if (caughtUp) speed = Math.max(speed, ref.down || 0);
-    if (speed <= 0) return { lvl: st.have > 0 ? 'bad' : 'idle', text: st.have > 0 ? 'Not coming in right now' : 'Starting…', ratio: 0 };
+    if (speed <= 0) return { lvl: st.have > 0 ? 'bad' : 'idle', text: st.have > 0 ? 'Not coming in right now' : 'Starting…', ratio: 0, slow: st.have > 0 };
     const ratio = Math.min(1, speed / need);
     const pos = st.pos || 0;
     const ahead = Math.max(0, st.prefix - pos);
@@ -1739,9 +2190,9 @@ const Room = {
     const left = Math.max(0, size - st.prefix);
     const wait = (left * (need - speed) - ahead * speed) / (speed * need);
     if (wait <= 0 && ahead >= startNeed) return { lvl: 'good', text: 'Enough is here to play through', ratio: 1 };
-    if (wait > 4 * 3600) return { lvl: 'bad', text: 'Too slow to keep up', ratio };
+    if (wait > 4 * 3600) return { lvl: 'bad', text: 'Too slow to keep up', ratio, slow: true };
     const mins = wait < 90 ? Math.max(1, Math.round(wait / 10) * 10) + ' s' : Math.round(wait / 60) + ' min';
-    return wait <= 180 ? { lvl: 'warn', text: 'Smooth in about ' + mins, ratio } : { lvl: 'bad', text: 'Too slow: smooth in about ' + mins, ratio };
+    return wait <= 180 ? { lvl: 'warn', text: 'Smooth in about ' + mins, ratio, slow: true } : { lvl: 'bad', text: 'Too slow: smooth in about ' + mins, ratio, slow: true };
   },
 
   // ---------------------------------------------------------------- the page
@@ -1890,6 +2341,10 @@ const Room = {
     }
     if (s.host && !s.members.size) grid.append(h('div.panel.member.invite', null, h('div.tile', { html: icon('group') }), h('div', null, h('div.nm', null, 'Waiting for friends'), h('div.role', null, 'Send them the code ' + this.pretty(s.code) + '. They open RD Wave, go to Together and type it in.'))));
     page.append(grid);
+    // who sends whom pieces (filled in by update)
+    this.shareEl = h('div.share-note', { style: { display: 'none' } });
+    this.shareKey = '';
+    page.append(this.shareEl);
 
     this.startEls = { bar, text: h('div.summary') };
     if (s.video) {
@@ -2014,7 +2469,9 @@ const Room = {
       const hl = this.health(st, v, m.host ? null : ref);
       const modeText = m.host ? 'Host' + (st.down > 0 && st.have < (st.size || 1) ? ' · downloading' : '') : st.mode === 'own' ? 'Own Real-Debrid' : st.mode === 'torrent' ? 'Torrentio + ' + (s.host ? 'you' : (s.hostName || 'the host')) : 'From ' + (s.host ? 'you' : (s.hostName || 'the host'));
       const linkText = m.id !== s.id && !m.host && m.link === 'relay' && st.mode !== 'own' ? ' · connecting…' : '';
-      c.role.textContent = (m.online === false ? 'Not responding · ' : '') + modeText + linkText + (st.player ? (st.waiting ? ' · waiting' : st.ready ? ' · in the player' : ' · opening') : '');
+      // game mode holds someone back from sending others pieces: everyone else sees it on their row
+      const gameText = st.gaming && m.id !== s.id ? (m.host ? ' · game mode: only sends their own copy' : ' · game mode: not sending to others') : '';
+      c.role.textContent = (m.online === false ? 'Not responding · ' : '') + modeText + linkText + (st.player ? (st.waiting ? ' · waiting' : st.ready ? ' · in the player' : ' · opening') : '') + gameText;
       c.el.classList.toggle('off', m.online === false);
       c.down.textContent = st.down > 0 ? fmtSpeed(st.down) : '—';
       c.up.textContent = st.up > 0 ? fmtSpeed(st.up) : '—';
@@ -2027,6 +2484,7 @@ const Room = {
       this.drawRing(c.ring, hl);
       if (v && (worst == null || order[hl.lvl] > order[worst.hl.lvl])) worst = { hl, name: m.id === s.id ? 'You' : m.name };
     }
+    this.drawShare(s, r);
     // the live line and the summary next to Start
     const pill = this.root && this.root.querySelector('.pill .txt');
     if (pill) {
@@ -2048,6 +2506,27 @@ const Room = {
       else if (s.autoPaused) t = 'Paused while someone catches up.';
       this.startEls.text.textContent = t;
     }
+  },
+
+  /** "Ana is sending to Bo · 3.1 MB/s": the guests helping someone slower, as the host paired them. */
+  drawShare(s, r) {
+    const el = this.shareEl;
+    if (!el) return;
+    const all = r.members || [];
+    const nm = id => id === s.id ? 'You' : (all.find(x => x.id === id) || {}).name || 'Someone';
+    const lines = (r.share || []).map(p => {
+      const st = p.from === s.id ? this.myStats(s) : ((all.find(x => x.id === p.from) || {}).stats || {});
+      const hp = (st.helping || []).find(x => x.to === p.to) || {};
+      const from = nm(p.from), to = p.to === s.id ? 'you' : nm(p.to);
+      const via = hp.via === 'host' ? ' through ' + (s.host ? 'you' : (s.hostName || 'the host')) : '';
+      const sw = p.sw ? ' (' + (p.to === s.id ? 'you' : to) + ' switched to ' + (p.from === s.id ? 'your' : from + '\'s') + ' release of it)' : '';
+      return from + (from === 'You' ? ' are' : ' is') + ' sending to ' + to + via + (hp.rate ? ' · ' + fmtSpeed(hp.rate) : '') + sw;
+    });
+    const key = lines.join('\n');
+    if (key === this.shareKey) return;
+    this.shareKey = key;
+    el.style.display = lines.length ? '' : 'none';
+    el.replaceChildren(...lines.map(t => h('div.line', null, h('span.sn-ic', { html: icon('upload') }), h('span', null, t))));
   },
 
   drawRing(el, hl) {

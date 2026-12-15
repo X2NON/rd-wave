@@ -339,6 +339,8 @@ final class Rooms {
 
     /** Up to len bytes at off of a download, only from what has arrived (the host sending to a guest). */
     WebResourceResponse read(String path, double offD, int len) throws Exception {
+        RoomFile rf = room;
+        if (rf != null && path != null && path.equals(rf.file.getAbsolutePath())) return readCopy(rf, (long) offD, len);
         Downloads d = Downloads.get(app);
         Downloads.Item it = item(path);
         long off = (long) offD;
@@ -361,6 +363,29 @@ final class Rooms {
             long at = off;
             while (bb.hasRemaining()) {
                 int r = ch.read(bb, at);
+                if (r <= 0) break;
+                at += r;
+            }
+            if (bb.position() < n) buf = java.util.Arrays.copyOf(buf, bb.position());
+        }
+        WebResourceResponse r = new WebResourceResponse("application/octet-stream", null, new ByteArrayInputStream(buf));
+        Map<String, String> h = new HashMap<>();
+        h.put("Cache-Control", "no-store");
+        r.setResponseHeaders(h);
+        return r;
+    }
+
+    /** A guest's own copy, for sending on to someone slower in the room: only what has arrived. */
+    WebResourceResponse readCopy(RoomFile rf, long off, int len) throws Exception {
+        long end = rf.runEnd(off);
+        byte[] buf = new byte[0];
+        if (off >= 0 && end > off && len > 0) {
+            int n = (int) Math.min(Math.min(len, 4 << 20), end - off);
+            buf = new byte[n];
+            ByteBuffer bb = ByteBuffer.wrap(buf);
+            long at = off;
+            while (bb.hasRemaining()) {
+                int r = rf.reader.read(bb, at);
                 if (r <= 0) break;
                 at += r;
             }

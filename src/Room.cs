@@ -145,6 +145,12 @@ namespace RdPlayer
         {
             long end = await OnUi<long>(() =>
             {
+                RoomFile rf = room;   // a guest's copy: sent on to someone slower in the room
+                if (rf != null && string.Equals(rf.FilePath, path, StringComparison.OrdinalIgnoreCase))
+                {
+                    foreach (long[] x in rf.Ranges) if (x[0] <= off && off < x[1]) return x[1];
+                    return 0L;
+                }
                 LocalEntry e = store.ByPath(path);
                 if (e == null) return 0L;
                 if (e.Complete) return e.Bytes;
@@ -320,6 +326,14 @@ namespace RdPlayer
         public void RoomHasNext(bool on) { Player.RoomNext = on; }
 
         /// <summary>The guest's copy: how much has come, and where the player needs it next.</summary>
+        /// <summary>Whether game mode holds this PC back right now (a game runs and the setting is on): it then sends nobody else's pieces.</summary>
+        public object RoomBusy()
+        {
+            Dictionary<string, object> d = new Dictionary<string, object>();
+            d["gaming"] = store.GameMode && GameWatch.Current != null;
+            return d;
+        }
+
         public object RoomState()
         {
             RoomFile r = room;
