@@ -133,6 +133,20 @@ namespace RdPlayer
             catch { return Color.FromRgb(2, 6, 15); }
         }
 
+        AppAudioMeter meter;
+
+        /// <summary>The waves behind the page move with what RD Wave plays, while the page wants that.</summary>
+        void Viz(bool on)
+        {
+            if (meter == null) meter = new AppAudioMeter(b =>
+            {
+                Dictionary<string, object> v = Msg("viz");
+                v["b"] = b;
+                Post(v);
+            });
+            if (on) meter.Start(); else meter.Stop();
+        }
+
         static Dictionary<string, object> Msg(string type)
         {
             Dictionary<string, object> d = new Dictionary<string, object>();
@@ -276,6 +290,7 @@ namespace RdPlayer
                 Post(fs);
             }
             else if (type == "fullscreen") SetFull(!full, false);
+            else if (type == "viz") Viz(Json.S(m, "on") == "True" || Json.S(m, "on") == "true" || Json.S(m, "on") == "1");
             else if (type == "quit") Quit();
             else if (type == "store") SaveStore(Json.S(m, "data"));
             else if (type == "emoji")

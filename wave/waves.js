@@ -6,19 +6,87 @@
    Everything is added as light (alpha 0, premultiplied) over the page's themed sky,
    so posters and colours show through. Returns null when WebGL isn't available. */
 
+/* The music, for the waves. The PC hears RD Wave's own sound (AppAudioMeter.cs); a phone hears everything it
+   plays (Android's Visualizer), or only the theme when it may not. Each sends four bands in dB, about 20–30 times
+   a second; here they become 0–1 levels that follow the song's own loudness, beats (a sudden rise in the bass),
+   and ripples that run along the silk, one per beat. */
+window.WaveViz = (function () {
+  const raw = [0, 0, 0, 0], sm = [0, 0, 0, 0], peak = [-40, -40, -40, -40];
+  let at = 0, bassAvg = 0, lastBeat = 0, kick = 0;
+  const rips = [];   // {t0, a}
+  function feed(db) {
+    if (!db || db.length < 4) return;
+    const now = performance.now();
+    const dt = at ? Math.min(0.2, (now - at) / 1000) : 0.033;
+    at = now;
+    for (let i = 0; i < 4; i++) {
+      const d = +db[i];
+      if (!(d > -78)) { raw[i] = 0; continue; }   // silence
+      // the loudest lately sets the top; it sinks slowly, so quiet songs still move the waves
+      peak[i] = Math.max(d, peak[i] - dt * 4, -45);
+      raw[i] = Math.max(0, Math.min(1, (d - (peak[i] - 32)) / 32));
+    }
+    const b = raw[0];
+    if (b > bassAvg * 1.22 + 0.1 && b > 0.35 && now - lastBeat > 240) {
+      lastBeat = now;
+      kick = Math.min(1, 0.5 + b * 0.6);
+      rips.push({ t0: now, a: 0.55 + b * 0.45 });
+      if (rips.length > 3) rips.shift();
+    }
+    bassAvg += (b - bassAvg) * Math.min(1, dt * 4);
+  }
+  const out = { bass: 0, low: 0, mid: 0, high: 0, level: 0, kick: 0, ripX: [9, 9, 9], ripA: [0, 0, 0] };
+  /** Each frame: smoothed levels (quick up, slower down), or null while nothing has been heard for a while. */
+  function frame(ms, dt) {
+    const fresh = at && performance.now() - at < 400;
+    let any = false;
+    for (let i = 0; i < 4; i++) {
+      const target = fresh ? raw[i] : 0;
+      const k = target > sm[i] ? 1 - Math.exp(-dt * 22) : 1 - Math.exp(-dt * 5);
+      sm[i] += (target - sm[i]) * k;
+      if (sm[i] > 0.003) any = true;
+    }
+    kick *= Math.exp(-dt * 5.5);
+    const now = performance.now();
+    while (rips.length && now - rips[0].t0 > 2600) rips.shift();
+    if (!any && kick < 0.01 && !rips.length) return null;
+    out.bass = sm[0]; out.low = sm[1]; out.mid = sm[2]; out.high = sm[3];
+    out.level = (sm[0] * 1.2 + sm[1] + sm[2] * 0.8 + sm[3] * 0.5) / 3.5;
+    out.kick = kick;
+    for (let i = 0; i < 3; i++) {
+      const r = rips[rips.length - 1 - i];
+      if (!r) { out.ripX[i] = 9; out.ripA[i] = 0; continue; }
+      const s = (now - r.t0) / 1000;
+      out.ripX[i] = -2.3 + s * 2.1;                    // left to right across the screen
+      out.ripA[i] = r.a * Math.exp(-s * 0.9) * Math.min(1, s * 8);
+    }
+    return out;
+  }
+  return { feed, frame, get live() { return !!at && performance.now() - at < 400 && (raw[0] + raw[1] + raw[2] + raw[3]) > 0; } };
+})();
+
 window.WaveGL = (function () {
   const WAVE_FN = `
     uniform float uTime;
     uniform float uAmp;
     uniform float uPhase;
     uniform float uWidth;
+    uniform vec3 uRipX;   // music: up to three ripples running along the silk (one per beat), where they are
+    uniform vec3 uRipA;   // and how strong
+    uniform float uShimmer;   // the high middle: fine fast folds
+    float ripple(float x, float at, float a) {
+      float d = x - at;
+      return a * exp(-d * d * 4.5) * cos(d * 7.0);
+    }
     float waveY(vec2 p) {
       float t = uTime;
       float y = sin(p.x * 1.55 + t * 0.21 + uPhase) * 0.30
               + sin(p.x * 2.90 - t * 0.33 + p.y * 2.6 + uPhase * 1.7) * 0.12
               + sin(p.x * 0.75 + t * 0.13 + p.y * 5.0 + uPhase * 0.6) * 0.10
-              + cos(p.y * 7.0 + p.x * 1.7 - t * 0.27) * 0.05;
-      return y * uAmp;
+              + cos(p.y * 7.0 + p.x * 1.7 - t * 0.27) * 0.05
+              + sin(p.x * 9.0 - t * 2.3 + p.y * 3.0 + uPhase) * 0.035 * uShimmer;
+      float r = ripple(p.x, uRipX.x, uRipA.x) + ripple(p.x, uRipX.y, uRipA.y) + ripple(p.x, uRipX.z, uRipA.z);
+      return y * uAmp + r * 0.32 * (0.6 + 0.4 * cos(p.y * 3.0 + uPhase));
     }
     vec3 surface(vec2 g) {
       vec2 p = vec2(mix(-1.9, 1.9, g.x), (g.y - 0.5) * uWidth);
@@ -60,6 +128,7 @@ window.WaveGL = (function () {
     varying vec2 vG;
     uniform vec3 uTint;
     uniform float uAlpha;
+    uniform float uGlow;   // music: brighter on the beat
     void main() {
       vec3 n = normalize(vN);
       vec3 v = normalize(vec3(0.0, 0.42, 1.0));
@@ -69,7 +138,7 @@ window.WaveGL = (function () {
       float spec = pow(abs(dot(n, h)), 80.0);
       float across = smoothstep(0.0, 0.22, vG.y) * smoothstep(1.0, 0.78, vG.y);
       float along = smoothstep(0.0, 0.16, vG.x) * smoothstep(1.0, 0.84, vG.x);
-      float light = (0.045 + fres * 0.85 + spec * 0.5) * across * along * uAlpha;
+      float light = (0.045 + fres * 0.85 * (1.0 + uGlow * 0.9) + spec * 0.5 * (1.0 + uGlow * 2.0)) * across * along * uAlpha;
       gl_FragColor = vec4(uTint * light, 0.0);
     }`;
 
@@ -79,9 +148,10 @@ window.WaveGL = (function () {
     varying vec2 vG;
     uniform vec3 uTint;
     uniform float uAlpha;
+    uniform float uGlow;
     void main() {
       float along = smoothstep(0.0, 0.2, vG.x) * smoothstep(1.0, 0.8, vG.x);
-      gl_FragColor = vec4(uTint * along * uAlpha, 0.0);
+      gl_FragColor = vec4(uTint * along * uAlpha * (1.0 + uGlow * 2.2), 0.0);
     }`;
 
   const VS_SPARK = `
@@ -89,16 +159,17 @@ window.WaveGL = (function () {
     ${WAVE_FN}
     ${PROJECT}
     uniform float uDpr;
+    uniform float uHigh;   // music: the treble makes the sparkles flare and lift off the silk
     varying float vA;
     void main() {
       float gx = fract(aSeed.x + uTime * 0.004 * (0.4 + aSeed.z));
       vec2 g = vec2(gx, 0.15 + aSeed.y * 0.7);
       vec3 s = surface(g);
-      s.y += (aSeed.z - 0.5) * 0.10;
+      s.y += (aSeed.z - 0.5) * 0.10 * (1.0 + uHigh * 2.5);
       gl_Position = project(s);
-      float tw = sin(uTime * (0.6 + aSeed.z * 1.6) + aSeed.x * 60.0);
-      vA = (0.15 + 0.85 * tw * tw) * smoothstep(0.0, 0.1, gx) * smoothstep(1.0, 0.9, gx);
-      gl_PointSize = (1.4 + aSeed.z * 2.6) * uDpr;
+      float tw = sin(uTime * (0.6 + aSeed.z * 1.6) * (1.0 + uHigh * 2.0) + aSeed.x * 60.0);
+      vA = (0.15 + 0.85 * tw * tw) * smoothstep(0.0, 0.1, gx) * smoothstep(1.0, 0.9, gx) * (1.0 + uHigh * 1.6);
+      gl_PointSize = (1.4 + aSeed.z * 2.6) * (1.0 + uHigh * 1.3 * aSeed.y) * uDpr;
     }`;
 
   const FS_SPARK = `
@@ -167,7 +238,7 @@ window.WaveGL = (function () {
     const lineBuf = gl.createBuffer();
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, lineBuf);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(lines), gl.STATIC_DRAW);
-    const NS = 90;
+    const NS = 160;
     const seeds = new Float32Array(NS * 3);
     for (let i = 0; i < seeds.length; i++) seeds[i] = Math.random();
     const seedBuf = gl.createBuffer();
@@ -176,13 +247,14 @@ window.WaveGL = (function () {
 
     // two sheets: a broad main ribbon and a thinner one drifting against it
     const SHEETS = [
-      { amp: 1.15, phase: 0.0, width: 0.92, alpha: 1.0, y: -0.17, lineAlpha: 0.20 },
-      { amp: 0.85, phase: 2.4, width: 0.46, alpha: 0.6, y: -0.24, lineAlpha: 0.12 },
-      { amp: 0.62, phase: 4.1, width: 1.30, alpha: 0.32, y: -0.11, lineAlpha: 0.06 }
+      { amp: 1.15, phase: 0.0, width: 0.92, alpha: 1.0, y: -0.17, lineAlpha: 0.20, rip: 1.0, glow: 1.0, color: 0.55 },
+      { amp: 0.85, phase: 2.4, width: 0.46, alpha: 0.6, y: -0.24, lineAlpha: 0.12, rip: 0.75, glow: 1.3, color: 1.0 },
+      { amp: 0.62, phase: 4.1, width: 1.30, alpha: 0.32, y: -0.11, lineAlpha: 0.06, rip: 0.5, glow: 1.6, color: 0.8 }
     ];
-    let tint = [1, 1, 1];
+    let tint = [1, 1, 1], accent = [1, 1, 1];
     let w = 0, h = 0, dpr = 1, raf = 0, calm = false, last = 0;
-    const t0 = performance.now() - 40000;
+    let tt = 40, lastMs = 0;   // the waves' own clock: runs faster while the music is loud
+    const V = window.WaveViz;
 
     function size() {
       dpr = Math.min(phone() ? 1.5 : 2, window.devicePixelRatio || 1);
@@ -191,20 +263,36 @@ window.WaveGL = (function () {
       gl.viewport(0, 0, w, h);
     }
 
+    let m = null;   // this frame's music (WaveViz.frame), or null
     function common(prog, sh, t) {
       const portrait = h > w;
       gl.uniform1f(prog.u.uTime, t);
-      gl.uniform1f(prog.u.uAmp, sh.amp);
+      gl.uniform1f(prog.u.uAmp, sh.amp * (m ? 1 + m.bass * 0.42 + m.kick * 0.18 : 1));
+      if (prog.u.uRipX) {
+        gl.uniform3fv(prog.u.uRipX, m ? m.ripX : [9, 9, 9]);
+        gl.uniform3fv(prog.u.uRipA, m ? m.ripA.map(a => a * sh.rip) : [0, 0, 0]);
+        gl.uniform1f(prog.u.uShimmer, m ? m.mid : 0);
+      }
+      if (prog.u.uGlow) gl.uniform1f(prog.u.uGlow, m ? (m.kick * 0.8 + m.low * 0.35) * sh.glow : 0);
+      if (prog.u.uHigh) gl.uniform1f(prog.u.uHigh, m ? m.high : 0);
       gl.uniform1f(prog.u.uPhase, sh.phase);
       gl.uniform1f(prog.u.uWidth, sh.width);
       gl.uniform1f(prog.u.uYOff, portrait ? sh.y + 0.02 : sh.y);
       gl.uniform1f(prog.u.uYScale, portrait ? 0.36 : 0.5);
       gl.uniform1f(prog.u.uXScale, portrait ? 0.95 : 0.6);
-      if (prog.u.uTint) gl.uniform3fv(prog.u.uTint, tint);
+      if (prog.u.uTint) {
+        // on a beat the light leans toward the theme's colour (the thinner ribbons more)
+        const k = m ? Math.min(1, (m.kick * 0.7 + m.low * 0.25) * sh.color) : 0;
+        gl.uniform3fv(prog.u.uTint, k ? tint.map((v, i) => v + (accent[i] - v) * k) : tint);
+      }
     }
 
     function draw(ms) {
-      const t = (ms - t0) / 1000;
+      const dt = lastMs ? Math.min(0.1, (ms - lastMs) / 1000) : 0;
+      lastMs = ms;
+      m = V ? V.frame(ms, dt) : null;
+      tt += dt * (m ? 1 + m.level * 1.6 : 1);
+      const t = tt;
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
       gl.enable(gl.BLEND);
@@ -238,7 +326,7 @@ window.WaveGL = (function () {
       gl.vertexAttribPointer(sl, 3, gl.FLOAT, false, 0, 0);
       common(spark, SHEETS[0], t);
       gl.uniform1f(spark.u.uDpr, dpr);
-      gl.drawArrays(gl.POINTS, 0, phone() ? 50 : NS);
+      gl.drawArrays(gl.POINTS, 0, Math.round((phone() ? 50 : 90) + (m ? m.high * (phone() ? 40 : 70) : 0)));
     }
 
     let idle = false;   // behind another window or under a video: hold still (a game in front wants the graphics card)
@@ -259,12 +347,16 @@ window.WaveGL = (function () {
       start() { draw(performance.now()); kick(); },
       setCalm(v) { calm = v; if (v) draw(performance.now()); else kick(); },
       setIdle(v) { idle = !!v; if (!idle) kick(); },
+      get idle() { return idle || calm || document.hidden; },
       setTint(hex) {
         const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex || '');
         if (!m) { tint = [1, 1, 1]; return; }
         // mostly white light, warmed a little toward the theme's accent
         const c = [1, 2, 3].map(i => parseInt(m[i], 16) / 255);
         tint = c.map(v => 0.72 + 0.28 * v);
+        // the beat's colour: the accent itself, lifted so dark accents still glow
+        const top = Math.max(...c, 0.01);
+        accent = c.map(v => 0.25 + 0.95 * v / top);
       }
     };
   }

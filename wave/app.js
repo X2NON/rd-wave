@@ -2255,6 +2255,38 @@ const Waves = (() => {
   };
 })();
 
+/* The waves move with the music (Settings → Look: "Waves move with the music"). The PC hears RD Wave's own sound
+   (room music, the theme, voices); a phone hears what it plays once it may use the microphone (Android treats
+   listening to the phone's sound that way), or else just the theme. */
+const WaveMusic = {
+  on: null, themeT: 0, phoneAt: 0,
+  want() { return Settings.vizMusic !== false && !Settings.calm && !document.hidden && !(Waves.idle); },
+  tick() {
+    const on = this.want();
+    if (on === this.on) return;
+    this.on = on;
+    if (Host.kind === 'pc') Host.post({ type: 'viz', on });
+    else if (Host.android && Host.android.viz) try { Host.android.viz(on); } catch (e) { /* an older app */ }
+    clearInterval(this.themeT);
+    this.themeT = 0;
+    // a phone that can't listen to its own sound (not allowed, or not working): the theme, from the page itself
+    if (on && Host.kind !== 'pc') this.themeT = setInterval(() => {
+      if (Date.now() - this.phoneAt < 1000) return;
+      const b = Music.bands && Music.bands();
+      if (b) WaveViz.feed(b);
+    }, 40);
+  },
+  init() {
+    if (!window.WaveViz) return;
+    Host.on('viz', m => WaveViz.feed(m.b));
+    window.onViz = b => { if (b.some(x => x > -78)) this.phoneAt = Date.now(); WaveViz.feed(b); };   // the Android app
+    window.onVizAllowed = () => { this.on = null; this.tick(); if (App.cat === 'settings') App.setCat('settings', { force: true }); };
+    setInterval(() => this.tick(), 800);
+    document.addEventListener('visibilitychange', () => this.tick());
+    this.tick();
+  }
+};
+
 // ------------------------------------------------------------------ toast, dialogs
 
 let toastTimer = 0;
@@ -2425,7 +2457,7 @@ window.onMagnet = async m => {
 
 // ------------------------------------------------------------------ settings
 
-const Settings = Object.assign({ theme: 'auto', calm: false, intro: true, music: true, musicVolume: 0.45, sounds: true, sfx: true, sfxVolume: 0.7, gentle: true, gameMode: true, roomVia: true, shareCap: 70, voiceMode: 'ptt', voiceDuck: true, voiceHud: true, voiceVolume: 1, voiceSens: 60, skipIntro: true, onlineSubs: true, autoDelete: false },
+const Settings = Object.assign({ theme: 'auto', calm: false, vizMusic: true, intro: true, music: true, musicVolume: 0.45, sounds: true, sfx: true, sfxVolume: 0.7, gentle: true, gameMode: true, roomVia: true, shareCap: 70, voiceMode: 'ptt', voiceHud: true, voiceVolume: 1, voiceSens: 60, skipIntro: true, onlineSubs: true, autoDelete: false },
   Store.get('wave.settings', {}));
 function saveSettings() { Store.set('wave.settings', Object.assign({}, Settings)); applyTheme(); }
 
@@ -3490,8 +3522,6 @@ function voiceSection() {
     keyRow, phoneRow, sensRow, devices,
     h('div.inline', { style: { gap: '14px', marginTop: '14px' } }, toggle('voiceHud', () => { Voice.hudKey = null; Voice.hud(); }),
       h('span.dimtext', null, h('b', null, 'Who\'s talking, over the video'), ' · everyone in voice, top left of the player; whoever\'s speaking lights up.')),
-    h('div.inline', { style: { gap: '14px', marginTop: '14px' } }, toggle('voiceDuck', () => Voice.duck()),
-      h('span.dimtext', null, 'Play the film quieter while someone talks')),
     h('div.inline', { style: { gap: '14px', marginTop: '14px' } }, h('span.dimtext', null, 'Voices'), vol));
 }
 
@@ -3570,6 +3600,16 @@ function viewSettings() {
     ['look', 'Look & sound', () => [
       h('div.section', null, h('h3', null, 'Theme'), sw),
       h('div.section', null, h('h3', null, 'Calm mode'), h('div.inline', { style: { gap: '14px' } }, calm, h('span.dimtext', null, 'Holds the light ribbons still and turns off animations.'))),
+      h('div.section', null, h('h3', null, 'Waves and music'),
+        h('div.inline', { style: { gap: '14px' } }, toggle('vizMusic', () => WaveMusic.tick()),
+          h('span.dimtext', null, Host.kind === 'pc'
+            ? 'The light ribbons move with what RD Wave plays: room music, the theme, voices. Only RD Wave\'s own sound, nothing else on the PC.'
+            : 'The light ribbons move with the music.')),
+        Host.kind === 'android' && Host.android && Host.android.vizAsk && !(Host.android.vizCan && Host.android.vizCan())
+          ? h('div.inline', { style: { gap: '14px', marginTop: '12px' } },
+              h('button.btn.f', { onclick: () => Host.android.vizAsk() }, 'Let them hear room music'),
+              h('span.dimtext', null, 'For now they hear only the theme. Android counts listening to the phone\'s own sound as using the microphone, so it asks first. Nothing is recorded or sent.'))
+          : null),
       h('div.section', null, h('h3', null, 'Sound'),
         h('div.inline', { style: { gap: '14px' } }, toggle('music', v => Music.setEnabled(v)), h('span.dimtext', null, 'Menu music'), volume()),
         h('div.inline', { style: { gap: '14px', marginTop: '12px' } }, toggle('sounds'), h('span.dimtext', null, 'Sound effects')),
@@ -3629,6 +3669,7 @@ function boot() {
   Full.init();
   setInterval(() => { tickClock(); if (Settings.theme === 'auto') applyTheme(); }, 15000);
   Waves.start();
+  WaveMusic.init();
   App.setCat('movies');
   if (RD.hasAuth()) RD.loadUser().catch(() => null);
   setTimeout(() => Updates.quietly(), 8000);

@@ -151,17 +151,20 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         if (web != null) web.evaluateJavascript("window.onAppPause && window.onAppPause()", null);
+        vizStop();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         if (web != null && loaded) web.evaluateJavascript("window.onAppResume && window.onAppResume()", null);
+        if (vizWanted) vizStart();
     }
 
     @Override
     protected void onDestroy() {
         if (live == this) live = null;
+        vizStop();
         super.onDestroy();
     }
 
@@ -437,6 +440,10 @@ public class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
         super.onRequestPermissionsResult(code, perms, res);
+        if (code == 8) {   // for the waves
+            if (web != null) web.evaluateJavascript("window.onVizAllowed && onVizAllowed()", null);
+            return;
+        }
         if (code != 7 || micAsk == null) return;
         android.webkit.PermissionRequest r = micAsk;
         micAsk = null;
@@ -444,7 +451,73 @@ public class MainActivity extends Activity {
         else r.deny();
     }
 
+    // ------------------------------------------------------------------ the waves move with the music
+
+    /** Android's Visualizer on everything the phone plays (room music in the page, the theme, voices). Android
+        allows it only with the microphone permission; nothing is recorded: four loudness levels go to the page. */
+    android.media.audiofx.Visualizer viz;
+    boolean vizWanted;   // the page wants it (it stops while RD Wave is in the background)
+
+    boolean vizCan() { return checkSelfPermission("android.permission.RECORD_AUDIO") == android.content.pm.PackageManager.PERMISSION_GRANTED; }
+
+    void vizStart() {
+        if (viz != null || !vizCan()) return;
+        try {
+            android.media.audiofx.Visualizer v = new android.media.audiofx.Visualizer(0);
+            int[] range = android.media.audiofx.Visualizer.getCaptureSizeRange();
+            v.setCaptureSize(Math.max(range[0], Math.min(range[1], 1024)));
+            v.setDataCaptureListener(new android.media.audiofx.Visualizer.OnDataCaptureListener() {
+                @Override public void onWaveFormDataCapture(android.media.audiofx.Visualizer x, byte[] w, int rate) { }
+                @Override public void onFftDataCapture(android.media.audiofx.Visualizer x, byte[] fft, int rate) { vizSend(fft, rate); }
+            }, android.media.audiofx.Visualizer.getMaxCaptureRate(), false, true);
+            v.setEnabled(true);
+            viz = v;
+            Wlog.i("RDWave", "waves: listening to what the phone plays");
+        } catch (Throwable e) {
+            Wlog.w("RDWave", "waves: can't listen here: " + e);
+            viz = null;
+        }
+    }
+
+    void vizStop() {
+        if (viz == null) return;
+        try { viz.setEnabled(false); } catch (Throwable e) { /* gone */ }
+        try { viz.release(); } catch (Throwable e) { /* gone */ }
+        viz = null;
+    }
+
+    static final double[] VIZ_EDGES = { 30, 160, 600, 3000, 12000 };
+
+    /** The FFT (real and imaginary bytes, bin k at 2k and 2k+1) in four bands, in dB, to the page. */
+    void vizSend(byte[] fft, int rateMilliHz) {
+        if (web == null || !loaded || fft == null || fft.length < 8) return;
+        int n = fft.length;
+        double bin = rateMilliHz / 1000.0 / n;
+        StringBuilder sb = new StringBuilder("window.onViz&&onViz([");
+        for (int b = 0; b < 4; b++) {
+            int lo = Math.max(1, (int) (VIZ_EDGES[b] / bin)), hi = Math.min(n / 2 - 1, (int) (VIZ_EDGES[b + 1] / bin));
+            double sum = 0;
+            for (int k = lo; k <= hi; k++) { double re = fft[2 * k], im = fft[2 * k + 1]; sum += re * re + im * im; }
+            double amp = Math.sqrt(sum / Math.max(1, hi - lo + 1)) / 128.0;
+            if (b > 0) sb.append(',');
+            sb.append(Math.round(20 * Math.log10(amp + 1e-9) * 10) / 10.0);
+        }
+        web.evaluateJavascript(sb.append("])").toString(), null);
+    }
+
     class Bridge {
+        /** The waves want to hear the music (or not any more). */
+        @JavascriptInterface
+        public boolean viz(final boolean on) {
+            runOnUiThread(() -> { vizWanted = on; if (on) vizStart(); else vizStop(); });
+            return on && vizCan();
+        }
+        @JavascriptInterface
+        public boolean vizCan() { return MainActivity.this.vizCan(); }
+        /** "Let them hear room music" in Settings: Android asks. */
+        @JavascriptInterface
+        public void vizAsk() { runOnUiThread(() -> requestPermissions(new String[] { "android.permission.RECORD_AUDIO" }, 8)); }
+
         /** The room's page has news for the chat and games beside the player. */
         @JavascriptInterface
         public void toPanel(final String json) {

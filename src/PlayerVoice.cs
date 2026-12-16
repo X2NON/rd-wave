@@ -12,8 +12,8 @@ using System.Windows.Threading;
 namespace RdPlayer
 {
     /// <summary>Voice chat in a room, over the video: who's in voice in the top left corner (whoever's speaking
-    /// lights up), push-to-talk on the room's key or a mouse side button, a mic button on the rail, and the film
-    /// playing quieter while someone talks. The voices themselves play in the page (voice.js).</summary>
+    /// lights up), push-to-talk on the room's key or a mouse side button, and a mic button on the rail.
+    /// The voices themselves play in the page (voice.js).</summary>
     public partial class Player
     {
         /// <summary>The push-to-talk key (a Windows virtual-key code; -4 and -5 are the mouse back and forward
@@ -235,46 +235,6 @@ namespace RdPlayer
                 try { y = Math.Max(0, topBar.TranslatePoint(new Point(0, topBar.ActualHeight), root).Y - 14); } catch { y = 90; }
             }
             Anim(voiceT, TranslateTransform.YProperty, y, ms, show ? Out : InOut);
-        }
-
-        // ------------------------------------------------------------------ the film quieter while someone talks
-
-        double duck = 1, duckTo = 1;
-        int duckBase = -1;
-        DispatcherTimer duckTimer;
-
-        /// <summary>Each tick: VLC has the volume meant (it starts its sound afresh after waiting or seeking).</summary>
-        void KeepDuck()
-        {
-            if (duckBase < 0 || vlc == null || (duckTimer != null && duckTimer.IsEnabled)) return;
-            int want = (int)Math.Round(duckBase * duck), now = LibVlc.libvlc_audio_get_volume(vlc.Mp);
-            if (now >= 0 && now != want) LibVlc.libvlc_audio_set_volume(vlc.Mp, want);
-        }
-
-        /// <summary>From the room: f of the volume (1 = all of it), reached gradually (down quickly, back up gently).</summary>
-        public void Duck(double f)
-        {
-            if (vlc == null || closed) return;
-            f = Math.Max(.05, Math.Min(1, f));
-            if (duckBase < 0 && f < 1)
-            {
-                // from now on this player keeps your volume itself (VLC can forget a lowered one when its sound restarts)
-                int v = LibVlc.libvlc_audio_get_volume(vlc.Mp);
-                duckBase = v >= 0 ? v : PlayerPrefs.Volume > 0 ? Math.Min(150, PlayerPrefs.Volume) : 100;
-            }
-            duckTo = f;
-            if (duckTimer == null)
-            {
-                duckTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
-                duckTimer.Tick += delegate
-                {
-                    if (vlc == null || closed) { duckTimer.Stop(); return; }
-                    duck = duckTo < duck ? Math.Max(duckTo, duck - .07) : Math.Min(duckTo, duck + .035);
-                    if (duckBase >= 0) LibVlc.libvlc_audio_set_volume(vlc.Mp, (int)Math.Round(duckBase * duck));
-                    if (duck == duckTo) duckTimer.Stop();
-                };
-            }
-            duckTimer.Start();
         }
     }
 }

@@ -8,7 +8,7 @@
 
    Two ways to talk (Settings → Voice chat, or the Together tab): hold a key (Q unless changed, or a mouse side
    button), here or over the video; or an open microphone, where speaking is noticed by its loudness and only then
-   sent. While someone else talks, the film plays quieter (unless turned off in Settings). */
+   sent. */
 
 const VOICE_SLOTS = 9;
 
@@ -25,7 +25,6 @@ const Voice = {
   talkers: new Map(), // member id -> {until, who, color}
   players: new Map(), // "<peer id>:<line>" -> <audio>
   sent: new WeakMap(),// RTCRtpSender -> the track last put on it
-  ducked: 1,
   muted: false,       // open mic, turned off for a moment
 
   /** Open mic: how loud counts as speaking (Settings: sensitivity 0–100, higher hears quieter voices). */
@@ -201,7 +200,7 @@ const Voice = {
     Room.changed();
   },
 
-  /** Tells the room whether we're talking (for the glow by our name, and so the film plays quieter). */
+  /** Tells the room whether we're talking (for the glow by our name). */
   setTalk(on) {
     on = !!on;
     if (on === this.talking) return;
@@ -246,7 +245,6 @@ const Voice = {
   heard(s, m, who, color) {
     if (m.on) this.talkers.set(m.by, { until: Date.now() + 9000, who, color });
     else this.talkers.delete(m.by);
-    this.duck();
     this.hud();
     Room.changed();
   },
@@ -269,22 +267,9 @@ const Voice = {
     // one line each: name, colour, talking, muted, you (tabs between)
     const key = list.map(x => [String(x.n || '').replace(/[\t\n]/g, ' ').slice(0, 24), x.c, x.t, x.m, x.me].join('\t')).join('\n');
     if (key === this.hudKey && open === this.hudOpen) return;
-    // a player that just opened starts at full volume: tell it if someone is talking
-    if (open && !this.hudOpen && this.ducked !== 1) Host.pc('room/cmd', { cmd: 'duck', t: this.ducked }).catch(() => null);
     this.hudKey = key;
     this.hudOpen = open;
     Host.pc('room/social', { kind: 'voice', text: key }).catch(() => null);
-  },
-
-  /** The film quieter while anyone talks (back up a moment after the last one stops). */
-  duck() {
-    const s = Room.s;
-    // someone else talking (your own voice doesn't lower your film)
-    const any = !!s && Settings.voiceDuck !== false && [...this.talkers.keys()].some(id => id !== s.id);
-    clearTimeout(this.duckT);
-    const set = v => { if (v !== this.ducked) { this.ducked = v; Host.pc('room/cmd', { cmd: 'duck', t: v }).catch(() => null); } };
-    if (any) set(0.3);
-    else this.duckT = setTimeout(() => set(1), 700);
   },
 
   // ---------------------------------------------------------------- the audio lines
@@ -346,7 +331,7 @@ const Voice = {
     if (!s) return false;
     if (s.host) return true;
     const p = s.peers.get(s.hostId);
-    return !!(p && p.open && this.lines(p).length >= VOICE_SLOTS);
+    return !!(p && p.open && this.lines(p).length >= VOICE_SLOTS) || (VoiceRelay.ok && s.status === 'in' && !!s.hostId);   // else through the relay
   },
 
   tick(s) {
@@ -354,23 +339,23 @@ const Voice = {
     if (this.talking && now - this.talkSent > 4000) { this.talkSent = now; Room.social({ k: 'talk', on: 1 }); }   // still talking
     let gone = false;
     for (const [id, t] of this.talkers) if (t.until < now) { this.talkers.delete(id); gone = true; }
-    if (gone) { this.duck(); Room.changed(); }
+    if (gone) Room.changed();
     for (const a of this.players.values()) a.volume = this.volume();
     this.wire(s);
+    try { VoiceRelay.tick(s); } catch (e) { console.warn('voice relay', e); }
     this.hud();
     if (!this.toldPlayer) { this.toldPlayer = true; this.tellPlayer(); }
   },
   dropPeer(id) {
     for (const [k, a] of [...this.players]) if (k.startsWith(id + ':')) { a.srcObject = null; this.players.delete(k); }
-    if (this.talkers.delete(id)) this.duck();
+    this.talkers.delete(id);
   },
   leave() {
     for (const a of this.players.values()) a.srcObject = null;
     this.players.clear();
     this.talkers.clear();
+    VoiceRelay.stopAll();
     this.stop();
-    clearTimeout(this.duckT);
-    this.ducked = 1;
     this.hudKey = null;
     this.toldPlayer = false;
   },
@@ -382,13 +367,14 @@ const Voice = {
     if (!el || !el.isConnected) return;
     const reach = this.reachable(s);
     const open = this.mode() === 'open';
-    const k = [this.on, open, this.muted, reach, this.key().label, !!this.asking, this.talkers.size].join('|');
+    const k = [this.on, open, this.muted, reach, this.key().label, !!this.asking, this.talkers.size, VoiceRelay.mine(s)].join('|');
     if (k === el.dataset.k) { this.lit(el); return; }
     el.dataset.k = k;
     el.innerHTML = '';
     const keyName = this.key().label;
     let t;
     if (!reach) t = 'Voice goes through a direct connection to ' + (s.hostName || 'the host') + ', which isn\'t there yet. Still trying…';
+    else if (!s.host && VoiceRelay.mine(s) && this.on) t = 'No direct connection to ' + (s.hostName || 'the host') + ', so voice goes the slower way: a moment late, but it works. ' + (open ? (this.muted ? 'You\'re muted.' : 'Your mic is open.') : 'Hold ' + keyName + ' or the button to talk.');
     else if (!this.on) t = open ? 'Join to talk to everyone here. Your mic will be open: they hear you whenever you speak.' : 'Join to talk to everyone here. Hold ' + keyName + ' (or the button) to talk.';
     else if (open) t = this.muted ? 'You\'re muted. The others can\'t hear you.' : 'Your mic is open: the others hear you whenever you speak. Headphones keep the film out of it.';
     else t = 'Hold ' + keyName + ' to talk, here or over the video, or hold the button. Change the key in Settings.';
@@ -471,3 +457,165 @@ const Voice = {
     else if (m.kind === 'mute') { if (!Voice.on) Voice.start(); else Voice.setMuted(!Voice.muted); }
   });
 })();
+
+/* Voice without a direct connection. Some networks never let two RD Waves connect directly; the room still works
+   through the relay (the meeting place), and so does voice now: the voice is coded small (Opus, about 24 kbit/s)
+   and sent in packets of about a sixth of a second as room messages.
+   - A guest with no direct connection to the host sends its voice to the host this way, and the host passes it on
+     to everyone (with the room's other messages).
+   - The host codes what that guest should hear (its own voice and the other guests') and sends it the same way.
+   Only while someone is talking; everything else about voice (push to talk, open mic, who's talking) is the same. */
+
+function voxB64(u8) { let s = ''; for (let i = 0; i < u8.length; i++) s += String.fromCharCode(u8[i]); return btoa(s); }
+function voxBytes(b64) { const s = atob(b64); const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; }
+
+/** Codes one voice (a microphone, or a voice heard over a direct line) into packets, while talking() says so. */
+class VoxEnc {
+  constructor(track, talking, send) {
+    this.track = track; this.talking = talking; this.send = send;
+    this.frames = []; this.q = 0; this.enc = null; this.closed = false; this.was = false;
+    this.reader = new MediaStreamTrackProcessor({ track }).readable.getReader();
+    this.loop();
+  }
+  async loop() {
+    while (!this.closed) {
+      let r;
+      try { r = await this.reader.read(); } catch (e) { break; }
+      if (r.done) break;
+      const ad = r.value;
+      try {
+        const on = this.talking();
+        if (on) {
+          if (!this.enc || this.sr !== ad.sampleRate || this.ch !== ad.numberOfChannels) this.make(ad.sampleRate, ad.numberOfChannels);
+          this.enc.encode(ad);
+        } else if (this.was) { this.enc && this.enc.flush().then(() => this.flush()).catch(() => null); }
+        this.was = on;
+      } catch (e) { console.warn('voice relay: coding', e); this.enc = null; }
+      ad.close();
+    }
+  }
+  make(sr, ch) {
+    try { if (this.enc) this.enc.close(); } catch (e) { /* gone */ }
+    this.sr = sr; this.ch = ch;
+    this.enc = new AudioEncoder({
+      output: c => { const b = new Uint8Array(c.byteLength); c.copyTo(b); this.frames.push(b); if (this.frames.length >= 8) this.flush(); },   // 0.16 s a packet
+      error: e => { console.warn('voice relay: coder', e); this.enc = null; }
+    });
+    this.enc.configure({ codec: 'opus', sampleRate: sr, numberOfChannels: ch, bitrate: 24000 });
+  }
+  flush() {
+    if (!this.frames.length) return;
+    const f = this.frames.map(voxB64);
+    this.frames = [];
+    this.send({ sr: this.sr, ch: this.ch, q: this.q++, f });
+  }
+  close() {
+    this.closed = true;
+    try { this.reader.cancel(); } catch (e) { /* gone */ }
+    try { if (this.enc) this.enc.close(); } catch (e) { /* gone */ }
+  }
+}
+
+/** Plays one person's packets: decoded, and lined up a quarter of a second ahead so small delays don't break it up. */
+class VoxDec {
+  constructor(ctx, out) { this.ctx = ctx; this.out = out; this.dec = null; this.next = 0; this.ts = 0; this.lastQ = -1; }
+  push(m) {
+    if (typeof m.q === 'number') { if (m.q <= this.lastQ && this.lastQ - m.q < 1000) return; this.lastQ = m.q; }
+    if (!this.dec || this.sr !== m.sr || this.ch !== m.ch) {
+      try { if (this.dec) this.dec.close(); } catch (e) { /* gone */ }
+      this.sr = m.sr; this.ch = m.ch;
+      this.dec = new AudioDecoder({ output: ad => this.play(ad), error: e => { console.warn('voice relay: decoder', e); this.dec = null; } });
+      this.dec.configure({ codec: 'opus', sampleRate: m.sr, numberOfChannels: m.ch });
+    }
+    for (const f of m.f || []) {
+      try { this.dec.decode(new EncodedAudioChunk({ type: 'key', timestamp: this.ts, data: voxBytes(f) })); } catch (e) { return; }
+      this.ts += 20000;
+    }
+  }
+  play(ad) {
+    try {
+      const buf = this.ctx.createBuffer(ad.numberOfChannels, ad.numberOfFrames, ad.sampleRate);
+      for (let c = 0; c < ad.numberOfChannels; c++) ad.copyTo(buf.getChannelData(c), { planeIndex: c, format: 'f32-planar' });
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(this.out);
+      const now = this.ctx.currentTime;
+      if (this.next < now + 0.02 || this.next > now + 1.4) this.next = now + 0.35;   // a gap (or too far behind): start a little ahead
+      src.start(this.next);
+      this.next += buf.duration;
+    } catch (e) { console.warn('voice relay: play', e); }
+    ad.close();
+  }
+  close() { try { if (this.dec) this.dec.close(); } catch (e) { /* gone */ } }
+}
+
+const VoiceRelay = {
+  ok: typeof AudioEncoder === 'function' && typeof AudioDecoder === 'function' && typeof MediaStreamTrackProcessor === 'function' && typeof EncodedAudioChunk === 'function',
+  encs: new Map(),   // whose voice -> VoxEnc
+  decs: new Map(),   // whose voice -> VoxDec
+  sent: 0,
+
+  /** A direct connection with its voice lines, between this guest and the host (or the host and guest mem). */
+  linked(s, id) { const p = s.peers.get(id); return !!(p && p.open && Voice.lines(p).length >= VOICE_SLOTS); },
+  /** This guest's voice goes the relay way. */
+  mine(s) { return !!(s && !s.host && this.ok && s.status === 'in' && s.hostId && !this.linked(s, s.hostId)); },
+
+  /** Once a second (Voice.tick): which voices to code, and for whom. */
+  tick(s) {
+    if (!this.ok || !s) return;
+    const want = new Map();   // id -> { track, talking }
+    if (s.host) {
+      // everyone without a direct line hears the room's voices this way (as the others hear them over theirs)
+      this.listeners = [...s.members.values()].filter(m => !m.offline && !this.linked(s, m.id)).map(m => m.id);
+      if (this.listeners.length) {
+        if (Voice.on && Voice.out) want.set(s.id, { track: Voice.out, talking: () => Voice.talking });
+        for (const x of s.members.values()) {
+          if (!this.linked(s, x.id) || !(x.stats && x.stats.mic)) continue;
+          const t = Voice.lines(s.peers.get(x.id))[0].receiver.track;
+          if (t) want.set(x.id, { track: t, talking: () => Voice.talkers.has(x.id) });
+        }
+      }
+    } else if (Voice.on && Voice.out && this.mine(s)) want.set(s.id, { track: Voice.out, talking: () => Voice.talking });
+    for (const [id, e] of [...this.encs]) if (!want.has(id) || want.get(id).track !== e.track) { e.close(); this.encs.delete(id); }
+    for (const [id, w] of want) {
+      if (this.encs.has(id)) continue;
+      try { this.encs.set(id, new VoxEnc(w.track, w.talking, pk => this.send(id, pk))); } catch (e) { console.warn('voice relay', e); }
+    }
+    if (this.encs.size && !this.said) { this.said = true; Room.rlog('voice: through the relay (' + (s.host ? 'for ' + this.listeners.map(id => Room.nameOf(id)).join(', ') : 'no direct connection to the host') + ')'); }
+    if (!this.encs.size) this.said = false;
+    for (const d of this.decs.values()) d.out.gain.value = Voice.volume();
+  },
+  /** A packet of id's voice: from a guest to the host; from the host to each guest that has no direct line. */
+  send(id, pk) {
+    const s = Room.s;
+    if (!s) return;
+    this.sent++;
+    if (!s.host) { Room.sendHost(Object.assign({ type: 'soc', k: 'vox' }, pk)); return; }
+    // one message through the relay for all of them (one each was more than the public relays let through)
+    const m = Object.assign({ type: 'soc', k: 'vox', by: id, for: this.listeners || [] }, pk);
+    Room.stamp(m);
+    s.sig.send(m).catch(() => null);
+  },
+  /** A packet arrived (every device). */
+  got(s, m) {
+    if (!this.ok || !m.by || m.by === s.id || !Array.isArray(m.f)) return;
+    if (Array.isArray(m.for) && !m.for.includes(s.id)) return;   // for those without a direct line (the others hear it over theirs)
+    let d = this.decs.get(m.by);
+    if (!d) {
+      const ctx = this.ctx || (this.ctx = new AudioContext({ latencyHint: 'interactive' }));
+      if (ctx.state === 'suspended') ctx.resume().catch(() => null);
+      if (ctx.setSinkId && Voice.speakerId() && this.sink !== Voice.speakerId()) { this.sink = Voice.speakerId(); ctx.setSinkId(this.sink).catch(() => null); }
+      const g = ctx.createGain();
+      g.gain.value = Voice.volume();
+      g.connect(ctx.destination);
+      d = new VoxDec(ctx, g);
+      this.decs.set(m.by, d);
+    }
+    d.push(m);
+  },
+  stopAll() {
+    for (const e of this.encs.values()) e.close();
+    for (const d of this.decs.values()) d.close();
+    this.encs.clear(); this.decs.clear(); this.said = false;
+  }
+};

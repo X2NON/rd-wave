@@ -104,7 +104,7 @@ const Music = (() => {
      sample and the loop has no gap. A video or the background pauses it; afterwards it carries on from
      where it was (never from the top), even if the page reloaded in between. */
   let wanted = false, held = false, away = false, behind = false, cinema = false, other = false;
-  let ctx = null, gain = null, intro = null, loop = null, loading = null;
+  let ctx = null, gain = null, intro = null, loop = null, loading = null, tap = null;
   let sources = [], playing = false, startedAt = 0, offset = 0, fadeTok = 0, pendingLoop = null;
   const on = () => conf().music !== false;
   const level = () => (conf().musicVolume != null ? conf().musicVolume : 0.45);
@@ -127,6 +127,7 @@ const Music = (() => {
       gain.gain.value = 0;
       gain.connect(ctx.destination);
     } catch (e) { ctx = null; gain = null; return (loading = Promise.reject(e)); }
+    try { tap = ctx.createAnalyser(); tap.fftSize = 1024; tap.smoothingTimeConstant = 0.5; gain.connect(tap); } catch (e) { tap = null; }   // for the waves
     const get = name => fetch('sound/' + name).then(r => r.arrayBuffer()).then(a => new Promise((ok, bad) => ctx.decodeAudioData(a, ok, bad)));
     const i = get('menu-intro.flac').then(b => { intro = b; }).catch(() => { intro = null; });
     get('menu.flac').then(b => { loop = b; if (pendingLoop) { const p = pendingLoop; pendingLoop = null; startLoop(p.when); } }).catch(() => { /* quiet */ });
@@ -223,6 +224,20 @@ const Music = (() => {
     /** Another window came in front (false) or this one is back (true); called by Sound.setFocused. */
     setFocused(v) { behind = !v; if (v) up(700); else down(250, held); },
     get playing() { return playing; },
+    /** The theme's sound in four bands (dB), for the waves; null while it isn't playing. */
+    bands() {
+      if (!playing || !tap || !ctx) return null;
+      const d = this.fd || (this.fd = new Float32Array(tap.frequencyBinCount));
+      tap.getFloatFrequencyData(d);
+      const bin = ctx.sampleRate / tap.fftSize, edges = [30, 160, 600, 3000, 12000], r = [];
+      for (let b = 0; b < 4; b++) {
+        const lo = Math.max(1, Math.floor(edges[b] / bin)), hi = Math.min(d.length - 1, Math.floor(edges[b + 1] / bin));
+        let sum = 0;
+        for (let k = lo; k <= hi; k++) sum += Math.pow(10, d[k] / 10);
+        r.push(10 * Math.log10(sum / (hi - lo + 1) + 1e-12));
+      }
+      return r;
+    },
     setVolume() { if (playing) ramp(level(), 150); },
     unlock() { if (ctx && ctx.state === 'suspended') ctx.resume().then(() => up(800)).catch(() => {}); }
   };

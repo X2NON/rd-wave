@@ -416,7 +416,6 @@ namespace RdPlayer
             }
             if (started && req.SkipIntro && chapterTries < 12) FindSegments();
             if (started && prefTicks < 50) ApplyPrefs();
-            KeepDuck();
             if (started && !onlineAutoTried) AutoOnline();
 
             // A file that is still downloading: don't play past what has arrived.
@@ -608,7 +607,7 @@ namespace RdPlayer
             if (vlc == null) return;
             switch (cmd)
             {
-                case "duck": Duck(t); return;
+                case "duck": return;   // older RD Waves asked for the film quieter while someone talks: not any more
                 case "play":
                     if (!userPaused) return;
                     userPaused = false;
@@ -699,14 +698,13 @@ namespace RdPlayer
             return d;
         }
 
-        int Vol { get { return vlc == null ? 100 : duckBase >= 0 ? duckBase : Math.Max(0, LibVlc.libvlc_audio_get_volume(vlc.Mp)); } }
+        int Vol { get { return vlc == null ? 100 : Math.Max(0, LibVlc.libvlc_audio_get_volume(vlc.Mp)); } }
 
         void SetVolume(int v, bool show)
         {
             if (vlc == null) return;
             v = Math.Max(0, Math.Min(150, v));
-            if (duckBase >= 0) { duckBase = v; LibVlc.libvlc_audio_set_volume(vlc.Mp, (int)Math.Round(v * duck)); }   // while someone talks
-            else LibVlc.libvlc_audio_set_volume(vlc.Mp, v);
+            LibVlc.libvlc_audio_set_volume(vlc.Mp, v);
             userVol = true;
             if (v > 0 && v != PlayerPrefs.Volume)   // never kept at 0: a video doesn't start silent
             {
@@ -869,7 +867,7 @@ namespace RdPlayer
         void ApplyPrefs()
         {
             prefTicks++;
-            if (!userVol && duckBase < 0 && PlayerPrefs.Volume > 0 && LibVlc.libvlc_audio_get_volume(vlc.Mp) != PlayerPrefs.Volume)
+            if (!userVol && PlayerPrefs.Volume > 0 && LibVlc.libvlc_audio_get_volume(vlc.Mp) != PlayerPrefs.Volume)
             {
                 LibVlc.libvlc_audio_set_volume(vlc.Mp, Math.Min(150, PlayerPrefs.Volume));
                 DrawVolume(Vol, LibVlc.libvlc_audio_get_mute(vlc.Mp) != 0);

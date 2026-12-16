@@ -163,7 +163,7 @@ class RoomPeer {
     this.lanes = [];
     this.made = Date.now();
     const pc = this.pc = new RTCPeerConnection({ iceServers: ROOM_ICE });
-    pc.onicecandidate = e => Room.signal(id, { cand: e.candidate ? e.candidate.toJSON() : null });
+    pc.onicecandidate = e => { if (!CFG.testNoDirect) Room.signal(id, { cand: e.candidate ? e.candidate.toJSON() : null }); };   // test copies: no direct connection
     pc.onconnectionstatechange = () => { Room.changed(); Room.rlog(Room.nameOf(id) + ': direct connection ' + pc.connectionState); };
     if (typeof Voice !== 'undefined') Voice.made(this, initiator, voice);   // host–guest: the voice lines, set up with it
     if (initiator) {
@@ -198,7 +198,10 @@ class RoomPeer {
     if (ch.bufferedAmount > 48e3) return true;   // backed up: skip this one, the next is newer anyway
     try { ch.send(JSON.stringify(obj)); return true; } catch (e) { return false; }
   }
-  onSignal(m) { return applySignal(this.pc, this.cands, m, sdp => Room.signal(this.id, { sdp }), pc => { if (typeof Voice !== 'undefined') Voice.beforeAnswer(pc); }); }
+  onSignal(m) {
+    if (CFG.testNoDirect && m.cand) return;   // test copies: a network where no direct connection gets through
+    return applySignal(this.pc, this.cands, m, sdp => Room.signal(this.id, { sdp }), pc => { if (typeof Voice !== 'undefined') Voice.beforeAnswer(pc); });
+  }
   send(obj) {
     if (!this.open) return false;
     try { this.ctl.send(JSON.stringify(obj)); return true; } catch (e) { return false; }
@@ -552,6 +555,14 @@ const Room = {
   hosting() { return !!(this.s && this.s.host); },
   members() { return this.s ? (this.s.host ? this.s.members.size + 1 : ((this.s.roster && this.s.roster.members) || []).length) : 0; },
 
+  /** This RD Wave's own id, kept across rooms: someone who leaves and comes back (or whose app restarted) is the
+      same person to the host, not a second copy of them. */
+  device() {
+    let d = Store.get('wave.deviceId', '');
+    if (!/^[a-z0-9]{12}$/.test(d)) { d = [...crypto.getRandomValues(new Uint8Array(12))].map(x => 'abcdefghijklmnopqrstuvwxyz0123456789'[x % 36]).join(''); Store.set('wave.deviceId', d); }
+    return d;
+  },
+
   newCode() {
     const r = crypto.getRandomValues(new Uint8Array(6));
     return [...r].map(x => ROOM_ALPHABET[x % ROOM_ALPHABET.length]).join('');
@@ -730,7 +741,8 @@ const Room = {
     // chat, reactions and drawings also go the relay way: on the direct connection they queue behind the video
     // (megabytes of it on a home upload), which held them up for half a minute or more. Each guest keeps the first copy.
     // turn-based games the same: a move held up behind the video looked like a game that wouldn't go on
-    if (m.type === 'soc' && ((m.k !== 'game' && m.k !== 'music') || m.relay !== false)) slow = true;   // the music's regular repeat: the relay now and then
+    // (the music's regular repeat: the relay only now and then; voice packets only for whoever has no direct connection)
+    if (m.type === 'soc' && m.k !== 'vox' && ((m.k !== 'game' && m.k !== 'music') || m.relay !== false)) slow = true;
     if (slow) s.sig.send(Object.assign({}, m, except ? { not: except } : {})).catch(() => null);
   },
   /** Guest: to the host. */
@@ -779,6 +791,7 @@ const Room = {
   gotSoc(s, m) {
     if (m.k === 'game') { Games.client(m); return; }
     if (m.k === 'music') { if (typeof Tunes !== 'undefined' && !s.host) Tunes.got(m); return; }
+    if (m.k === 'vox') { if (typeof VoiceRelay !== 'undefined') VoiceRelay.got(s, m); return; }
     if (m.k === 'note') { Side.add({ note: String(m.text || '').slice(0, 160) }); return; }
     const mine = m.by === s.id;
     const who = mine ? s.name : String(m.who || 'Someone').slice(0, 24);
@@ -839,7 +852,7 @@ const Room = {
       m.who = mem.name;
       if (m.k === 'game') { Games.hostOp(mem.id, m); return; }
       if (m.k === 'music') { if (typeof Tunes !== 'undefined') Tunes.hostOp(mem.id, m); return; }
-      if (m.k !== 'chat' && m.k !== 'react' && m.k !== 'draw' && m.k !== 'sfx' && m.k !== 'talk') return;
+      if (m.k !== 'chat' && m.k !== 'react' && m.k !== 'draw' && m.k !== 'sfx' && m.k !== 'talk' && m.k !== 'vox') return;
       // passed on to the other guests: without the guest's "to the host" address, or every other guest drops it as not theirs
       const fwd = Object.assign({}, m);
       delete fwd.to; delete fwd.not; delete fwd.via;
@@ -867,14 +880,20 @@ const Room = {
 
   onHello(s, m) {
     let mem = s.members.get(m.from);
+    let back = false;
+    const dev = /^[a-z0-9]{12}$/.test(m.dev || '') ? m.dev : '';
+    if (!mem && dev) {   // the same device again (left and came back, or its app restarted): the old copy goes
+      for (const old of [...s.members.values()]) if (old.dev === dev) { back = true; this.rlog(old.name + ' rejoined'); this.drop(s, old, null); }
+    }
     if (!mem) {
       if (s.members.size >= 7) { this.mqtt({ type: 'full', to: m.from }); return; }
       mem = { id: m.from, name: String(m.name || 'Guest').slice(0, 24), mode: 'relay', stats: {}, seen: Date.now(), joined: Date.now(), no: s.nextNo = (s.nextNo || 0) % 250 + 1 };
       // a voice line of its own on everyone else's connection (1 is the host's)
       const used = new Set([...s.members.values()].map(x => x.vslot));
       for (let v = 2; v < 9; v++) if (!used.has(v)) { mem.vslot = v; break; }
+      mem.dev = dev;
       s.members.set(m.from, mem);
-      toast(mem.name + ' joined the room.', false, 'trophy');
+      toast(mem.name + (back ? ' is back in the room.' : ' joined the room.'), false, 'trophy');
     }
     if (m.v && mem.v !== m.v) {
       mem.v = String(m.v).slice(0, 12);
@@ -906,7 +925,7 @@ const Room = {
 
   guestGot(s, m, via) {
     if (!s.hostId) {
-      if (m.type === 'beacon') { this.mqtt({ type: 'hello', to: m.from, name: s.name, rd: RD.hasAuth(), g: 1, v: CFG.version || '', p: Host.kind }); return; }
+      if (m.type === 'beacon') { this.mqtt({ type: 'hello', to: m.from, name: s.name, rd: RD.hasAuth(), g: 1, v: CFG.version || '', p: Host.kind, dev: this.device() }); return; }
       if (m.to !== s.id) return;   // another guest's business
       // the first word addressed to us comes from the room's host (only the code's holders can write here)
       s.hostId = m.from;
@@ -920,7 +939,7 @@ const Room = {
       case 'beacon': return;
       case 'welcome': if (m.name) s.hostName = String(m.name).slice(0, 24); break;
       case 'full': toast('That room is full (8 people).', true); this.leave(); return;
-      case 'who': this.mqtt({ type: 'hello', to: m.from, name: s.name, rd: RD.hasAuth(), g: 1, v: CFG.version || '', p: Host.kind }); return;
+      case 'who': this.mqtt({ type: 'hello', to: m.from, name: s.name, rd: RD.hasAuth(), g: 1, v: CFG.version || '', p: Host.kind, dev: this.device() }); return;
       case 'sig': {
         let p = s.peers.get(m.from);
         if (m.sdp && m.sdp.type === 'offer') { if (p) p.close(); p = new RoomPeer(m.from, false); s.peers.set(m.from, p); }
@@ -1429,13 +1448,13 @@ const Room = {
 
   async guestTick(s) {
     if (!s.hostId) {
-      if (s.n % 3 === 1) this.mqtt({ type: 'hello', name: s.name, rd: RD.hasAuth(), g: 1, v: CFG.version || '', p: Host.kind });
+      if (s.n % 3 === 1) this.mqtt({ type: 'hello', name: s.name, rd: RD.hasAuth(), g: 1, v: CFG.version || '', p: Host.kind, dev: this.device() });
       if (s.n > 30) s.status = 'notfound';
       this.changed();
       return;
     }
     const p = s.peers.get(s.hostId);
-    if ((!p || p.failed || (!p.open && Date.now() - p.made > 20e3)) && s.n % 6 === 0) this.mqtt({ type: 'hello', to: s.hostId, name: s.name, rd: RD.hasAuth(), g: 1 });
+    if ((!p || p.failed || (!p.open && Date.now() - p.made > 20e3)) && s.n % 6 === 0) this.mqtt({ type: 'hello', to: s.hostId, name: s.name, rd: RD.hasAuth(), g: 1, dev: this.device() });
     if (s.video) {
       if (s.mode !== 'own') await this.relayTick(s);
       else await this.ownTick(s);
