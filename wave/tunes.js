@@ -475,7 +475,8 @@ const Tunes = {
       }
     }
     d.classList.toggle('mini', !at);
-    d.classList.toggle('away', document.body.classList.contains('layered') || !this.list.length);
+    // hidden (still playing) under a layer, with nothing queued, or as the corner player when that's turned off in Settings
+    d.classList.toggle('away', document.body.classList.contains('layered') || !this.list.length || (!at && Settings.musicPopout === false));
     const want = at ? [at.x + 'px', at.y + 'px', slot.offsetWidth + 'px', slot.offsetHeight + 'px'] : ['', '', '', ''];
     const key = want.join(',');
     if (key === this.placed) return;

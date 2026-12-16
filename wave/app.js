@@ -2453,7 +2453,7 @@ window.onMagnet = async m => {
 
 // ------------------------------------------------------------------ settings
 
-const Settings = Object.assign({ theme: 'auto', calm: false, vizMusic: true, intro: true, music: true, musicVolume: 0.45, sounds: true, sfx: true, sfxVolume: 0.7, gentle: true, gameMode: true, roomVia: true, shareCap: 70, voiceMode: 'ptt', voiceHud: true, voiceVolume: 1, voiceSens: 60, skipIntro: true, onlineSubs: true, autoDelete: false },
+const Settings = Object.assign({ theme: 'auto', calm: false, vizMusic: true, musicPopout: true, intro: true, music: true, musicVolume: 0.45, sounds: true, sfx: true, sfxVolume: 0.7, gentle: true, gameMode: true, roomVia: true, shareCap: 70, voiceMode: 'ptt', voiceHud: true, voiceVolume: 1, voiceSens: 60, skipIntro: true, onlineSubs: true, autoDelete: false },
   Store.get('wave.settings', {}));
 function saveSettings() { Store.set('wave.settings', Object.assign({}, Settings)); applyTheme(); }
 
@@ -3587,6 +3587,9 @@ function viewSettings() {
           h('span.dimtext', null, 'Leave room for games and calls: once the video you\'re watching has downloaded well ahead of where you are, the rest comes down at a gentler speed.'))) : null]],
     ['together', 'Watch together', () => [
       T !== 'web' && typeof Voice !== 'undefined' ? voiceSection() : null,
+      typeof Tunes !== 'undefined' ? h('div.section', null, h('h3', null, 'Room music'),
+        h('div.inline', { style: { gap: '14px' } }, toggle('musicPopout', () => Tunes.place()),
+          h('span.dimtext', null, h('b', null, 'Small player in the corner'), ' · when you leave the Together page while a song plays. Off: the music keeps playing without it; the player is on the Together page.'))) : null,
       T !== 'web' ? h('div.section', null, h('h3', null, 'Sharing in rooms'),
         h('div.dimtext', null, 'In a room, whoever is falling behind also gets pieces from people who are ahead (including those using Torrentio or their own Real-Debrid), unless they\'re playing a game with game mode on.'),
         h('div.inline', { style: { gap: '14px', marginTop: '14px' } }, toggle('roomVia'),
