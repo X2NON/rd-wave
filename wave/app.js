@@ -2279,6 +2279,7 @@ const WaveMusic = {
   },
   init() {
     if (!window.WaveViz) return;
+    if (Host.kind !== 'pc') WaveViz.tune(0.8, 3);   // a phone reports less often (each rise covers more time)
     Host.on('viz', m => this.feed(m.b));
     window.onViz = b => this.feed(b);   // the Android app
     window.onVizAllowed = () => { this.on = null; this.tick(); if (App.cat === 'settings') App.setCat('settings', { force: true }); };

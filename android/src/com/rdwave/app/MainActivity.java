@@ -487,6 +487,7 @@ public class MainActivity extends Activity {
     }
 
     static final double[] VIZ_EDGES = { 30, 160, 600, 3000, 12000 };
+    double[] vizPrev;   // each bin's level last time, for the rises (where beats show)
 
     /** The FFT (real and imaginary bytes, bin k at 2k and 2k+1) in four bands, in dB, to the page. */
     void vizSend(byte[] fft, int rateMilliHz) {
@@ -502,6 +503,20 @@ public class MainActivity extends Activity {
             if (b > 0) sb.append(',');
             sb.append(Math.round(20 * Math.log10(amp + 1e-9) * 10) / 10.0);
         }
+        // how much the low end (40-250 Hz) and the middle (250-5000 Hz) rose since last time, bin by bin, in dB
+        if (vizPrev == null || vizPrev.length != n / 2) vizPrev = new double[n / 2];
+        int l0 = Math.max(1, (int) (40 / bin)), l1 = (int) (250 / bin), m1 = Math.min(n / 2 - 1, (int) (5000 / bin));
+        double low = 0, mid = 0;
+        for (int k = l0; k <= m1; k++) {
+            double re = fft[2 * k], im = fft[2 * k + 1];
+            double db = Math.max(-40, 20 * Math.log10(Math.sqrt(re * re + im * im) / 128.0 + 1e-9));   // below -40: the bytes' own roughness
+            double rise = db - vizPrev[k];
+            vizPrev[k] = db;
+            if (rise <= 0) continue;
+            if (k <= l1) low += rise; else mid += rise;
+        }
+        sb.append(',').append(Math.round(low / Math.max(1, l1 - l0 + 1) * 100) / 100.0);
+        sb.append(',').append(Math.round(mid / Math.max(1, m1 - l1) * 100) / 100.0);
         web.evaluateJavascript(sb.append("])").toString(), null);
     }
 

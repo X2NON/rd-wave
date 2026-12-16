@@ -247,11 +247,11 @@ namespace RdPlayer
                     {
                         lastSend = now;
                         quietSent = false;
-                        double[] b = Bands(cap.Ring, cap.At, cap.Rate);
+                        double[] b = Bands(cap.Ring, cap.At, cap.Rate, cap.Prev);
                         // RD Wave's share of what that speaker plays (other programs may be playing too)
                         float all = cap.Peak();
                         double share = all > peak && all > 0 ? 20 * Math.Log10(Math.Max(.05, peak / all)) : 0;
-                        for (int i = 0; i < 4; i++) b[i] = Math.Round(b[i] + share, 1);
+                        for (int i = 0; i < 4; i++) b[i] = Math.Round(b[i] + share, 1);   // (the rises are relative: unchanged)
                         onBands(b);
                     }
                     Thread.Sleep(4);
@@ -270,6 +270,7 @@ namespace RdPlayer
         {
             public readonly string DeviceId;
             public readonly float[] Ring = new float[N];
+            public readonly double[] Prev = new double[N / 2];
             public int At, Rate;
             readonly IAudioClient client;
             readonly IAudioCaptureClient cap;
@@ -339,7 +340,9 @@ namespace RdPlayer
         // the four bands' edges, in Hz
         static readonly double[] Edges = { 30, 160, 600, 3000, 12000 };
 
-        static double[] Bands(float[] ring, int at, int rate)
+        /// <summary>The four bands in dB, then how much the low end (40–250 Hz: kick drums) and the middle
+        /// (250–5000 Hz: snares, claps) rose since the last look, bin by bin, in dB: that's where beats show.</summary>
+        internal static double[] Bands(float[] ring, int at, int rate, double[] prev)
         {
             double[] re = new double[N], im = new double[N];
             for (int i = 0; i < N; i++)
@@ -348,8 +351,21 @@ namespace RdPlayer
                 re[i] = ring[(at + i) % N] * w;
             }
             Fft(re, im);
-            double[] r = new double[4];
+            double[] r = new double[6];
             double bin = (double)rate / N;
+            // onsets: the rise of each bin's level since the last look
+            int l0 = Math.Max(1, (int)(40 / bin)), l1 = (int)(250 / bin), m1 = Math.Min(N / 2 - 1, (int)(5000 / bin));
+            double low = 0, mid = 0;
+            for (int k = l0; k <= m1; k++)
+            {
+                double db = Math.Max(-80, 20 * Math.Log10(Math.Sqrt(re[k] * re[k] + im[k] * im[k]) * 4 / N + 1e-9));
+                double rise = db - prev[k];
+                prev[k] = db;
+                if (rise <= 0) continue;
+                if (k <= l1) low += rise; else mid += rise;
+            }
+            r[4] = Math.Round(low / Math.Max(1, l1 - l0 + 1), 2);
+            r[5] = Math.Round(mid / Math.Max(1, m1 - l1), 2);
             for (int b = 0; b < 4; b++)
             {
                 int lo = Math.Max(1, (int)(Edges[b] / bin)), hi = Math.Min(N / 2 - 1, (int)(Edges[b + 1] / bin));

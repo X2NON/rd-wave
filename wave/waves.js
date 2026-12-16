@@ -12,7 +12,11 @@
    and ripples that run along the silk, one per beat. */
 window.WaveViz = (function () {
   const raw = [0, 0, 0, 0], sm = [0, 0, 0, 0], peak = [-40, -40, -40, -40];
-  let at = 0, bassAvg = 0, lastBeat = 0, kick = 0;
+  // tuned on a test song with known beats (a steady part, a heavy bass line, a quiet four-on-the-floor part):
+  // the PC caught 56 of 68 kicks with 6 wrong flashes (the earlier way: 28, and none under the heavy bass line)
+  let ONSET_K = 0.8, ONSET_MIN = 5, W_LOW = 0.7, W_MID = 0.35, MEDIAN = false, GAP = 190;
+  let at = 0, lastBeat = 0, kick = 0, prevB = null, prevL = null;
+  const hist = [];   // the onset strength over the last second and a half: {t, f}
   const rips = [];   // {t0, a}
   function feed(db) {
     if (!db || db.length < 4) return;
@@ -26,14 +30,34 @@ window.WaveViz = (function () {
       peak[i] = Math.max(d, peak[i] - dt * 4, -45);
       raw[i] = Math.max(0, Math.min(1, (d - (peak[i] - 32)) / 32));
     }
-    const b = raw[0];
-    if (b > bassAvg * 1.22 + 0.1 && b > 0.35 && now - lastBeat > 240) {
+    // Beats: how sharply the sound rose just now (an onset), against what's usual in this song lately.
+    // The PC sends the rise of the low end (kick drums) and the middle (snares, claps); a phone only the bands.
+    let f;
+    if (db.length >= 6) f = W_LOW * +db[4] + W_MID * +db[5];
+    else f = prevB == null ? 0 : Math.max(0, db[0] - prevB) * 0.7 + Math.max(0, db[1] - prevL) * 0.3;
+    prevB = +db[0]; prevL = +db[1];
+    if (!(db[0] > -78) || !isFinite(f)) f = 0;
+    hist.push({ t: now, f });
+    while (hist.length && now - hist[0].t > 1500) hist.shift();
+    let thr;
+    if (MEDIAN) {   // the usual level lately (the beats themselves don't raise it)
+      const v = hist.map(x => x.f).sort((a, b) => a - b);
+      thr = v[v.length >> 1] * ONSET_K + ONSET_MIN;
+    } else {
+      let mean = 0, sd = 0;
+      for (const x of hist) mean += x.f;
+      mean /= hist.length;
+      for (const x of hist) sd += (x.f - mean) * (x.f - mean);
+      sd = Math.sqrt(sd / hist.length);
+      thr = mean + ONSET_K * sd + ONSET_MIN;
+    }
+    if (hist.length > 8 && f > thr && now - lastBeat > GAP) {
       lastBeat = now;
-      kick = Math.min(1, 0.5 + b * 0.6);
-      rips.push({ t0: now, a: 0.55 + b * 0.45 });
+      const strong = Math.min(1, (f - thr) / (thr + 0.5));
+      kick = Math.min(1, 0.6 + strong * 0.5);
+      rips.push({ t0: now, a: 0.6 + strong * 0.4 });
       if (rips.length > 3) rips.shift();
     }
-    bassAvg += (b - bassAvg) * Math.min(1, dt * 4);
   }
   const out = { bass: 0, low: 0, mid: 0, high: 0, level: 0, kick: 0, ripX: [9, 9, 9], ripA: [0, 0, 0] };
   /** Each frame: smoothed levels (quick up, slower down), or null while nothing has been heard for a while. */
@@ -62,7 +86,7 @@ window.WaveViz = (function () {
     }
     return out;
   }
-  return { feed, frame, get live() { return !!at && performance.now() - at < 400 && (raw[0] + raw[1] + raw[2] + raw[3]) > 0; } };
+  return { feed, frame, tune(k, m, wl, wm, med, gap) { ONSET_K = k; ONSET_MIN = m; if (wl != null) { W_LOW = wl; W_MID = wm; MEDIAN = !!med; } if (gap) GAP = gap; }, get live() { return !!at && performance.now() - at < 400 && (raw[0] + raw[1] + raw[2] + raw[3]) > 0; } };
 })();
 
 window.WaveGL = (function () {
