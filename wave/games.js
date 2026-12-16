@@ -473,7 +473,7 @@ const Games = {
         if (G.hostOnly && !running) why = Host.kind === 'panel' ? (Room.s.host ? Room.s.quizWhy || '' : 'The host starts pop quizzes.') : QuizNotes.why();
         const start = why
           ? (/Gemini key/.test(why) && typeof App !== 'undefined'
-            ? h('button.btn.g-start', { type: 'button', onclick: () => { Host.pc('room/panel', { on: 0 }).catch(() => null); App.setCat('settings'); } }, 'Settings')
+            ? h('button.btn.g-start', { type: 'button', onclick: () => { Host.pc('room/panel', { on: 0 }).catch(() => null); App.setCat('settings', { tab: 'accounts' }); } }, 'Settings')
             : h('button.btn.g-start', { type: 'button', disabled: true }, 'Start'))
           : h('button.btn.primary.g-start', { type: 'button', onclick: () => { this.tell('start', { game: id }); Sound.play('confirm'); } }, running ? 'Join' : 'Start');
         box.append(h('div.g-card' + (why ? '.g-off' : '') + (running ? '.g-live' : ''), null,

@@ -2472,6 +2472,7 @@ const App = {
 
   setCat(id, opts) {
     if (!$('#layer').hidden) Layer.close();
+    if (opts && opts.tab) { this.settingsTab = opts.tab; if (this.cat === id) opts = Object.assign({}, opts, { force: true }); }
     if (this.cat === id && !(opts && opts.force)) return;
     if (this.cat && this.cat !== id && !(opts && opts.quiet)) Sound.play('category');
     this.cat = id;
@@ -3100,7 +3101,7 @@ function viewDownloads() {
     if (it.state === 'downloading') {
       bits.push(h('span', { style: { color: 'var(--accent)' } }, fmtBytes(it.have) + ' of ' + fmtBytes(it.want)));
       if (it.speed > 0) bits.push(h('span', null, fmtSpeed(it.speed)));
-      if (it.game) bits.push(h('span', { title: 'Game mode: slowed while ' + it.game + ' runs (Settings → Network)' }, 'game mode'));
+      if (it.game) bits.push(h('span', { title: 'Game mode: slowed while ' + it.game + ' runs (Settings → Downloads)' }, 'game mode'));
       if (it.eta > 0) bits.push(h('span', null, eta(it.eta) + ' left'));
       if (it.waiting) bits.push(h('span', null, 'plays once the start is in'));
     } else if (it.state === 'done') bits.push(h('span', null, fmtBytes(it.want)), it.resume > 30 ? h('span', null, 'watched to ' + clock(it.resume)) : null);
@@ -3321,7 +3322,7 @@ function sfxVolume() {
   return r;
 }
 
-/** Settings → Advanced: how much of this device's upload helping others in a room may use. */
+/** Settings → Watch together: how much of this device's upload helping others in a room may use. */
 function shareCap() {
   const v = () => Math.max(30, Math.min(100, Number(Settings.shareCap) || 70));
   const out = h('b', null, v() + '%');
@@ -3329,6 +3330,78 @@ function shareCap() {
   r.addEventListener('input', () => { Settings.shareCap = Number(r.value); out.textContent = r.value + '%'; });
   r.addEventListener('change', () => saveSettings());
   return h('div.inline', { style: { gap: '14px' } }, r, out);
+}
+
+/** Settings → Voice chat: which microphone and which speakers or headphones, each with a quick test. */
+function voiceDevices() {
+  const box = h('div.vdev');
+  let stopProbe = null, drawing = false;
+  const nice = l => String(l || '').replace(/\s*\([0-9a-f]{4}:[0-9a-f]{4}\)\s*$/i, '').replace(/^Communications - /, 'Calls: ') || 'Unnamed device';
+  const chips = (list, cur, onPick) => {
+    const row = h('div.vdev-list');
+    const draw = () => {
+      row.innerHTML = '';
+      const now = cur();
+      [{ deviceId: '', label: 'System default' }].concat(list).forEach(d =>
+        row.append(h('button.chip.f' + (now === d.deviceId ? '.on' : ''), { title: d.deviceId ? nice(d.label) : 'Whatever Windows or Android uses now', onclick: async () => { await onPick(d.deviceId); draw(); } }, d.deviceId ? nice(d.label) : d.label)));
+    };
+    draw();
+    return row;
+  };
+  const draw = async () => {
+    if (drawing) return;
+    drawing = true;
+    let d = { mics: [], speakers: [], named: true };
+    try { d = await Voice.devices(); } catch (e) { /* no list */ }
+    drawing = false;
+    if (stopProbe) { stopProbe(); stopProbe = null; }
+    box.innerHTML = '';
+    // microphone
+    const meter = h('div.vmeter', null, h('i'));
+    meter.hidden = true;
+    const testLabel = h('span', null, 'Test microphone');
+    const test = h('button.btn.f', { html: icon('mic') }, testLabel);
+    test.onclick = async () => {
+      if (stopProbe) { stopProbe(); return; }
+      try {
+        testLabel.textContent = 'Say something… (stop)';
+        meter.hidden = false;
+        stopProbe = await Voice.probe(Voice.micId(), rms => {
+          if (rms < 0 || !meter.isConnected) { meter.hidden = true; testLabel.textContent = 'Test microphone'; stopProbe = null; return; }
+          meter.firstChild.style.width = Math.min(100, Math.sqrt(rms / 0.1) * 100) + '%';
+          meter.classList.toggle('loud', rms > Voice.gate());
+        });
+      } catch (e) { testLabel.textContent = 'Test microphone'; meter.hidden = true; toast('The microphone didn\'t start' + (e && e.message ? ': ' + e.message : '.'), true); }
+    };
+    const missingMic = Voice.micId() && d.named && !d.mics.some(m => m.deviceId === Voice.micId());
+    box.append(h('div.dimtext', null, h('b', null, 'Microphone'), missingMic ? ' · the one you picked isn\'t connected, so the default is used until it\'s back.' : Voice.on ? ' · a change takes over at once.' : ''),
+      chips(d.mics, () => Voice.micId(), async id => { if (stopProbe) stopProbe(); await Voice.setMic(id); }),
+      h('div.inline.vdev-test', null, test, meter));
+    // speakers
+    if (Voice.canPickSpeaker()) {
+      const play = h('button.btn.f', { html: icon('broadcast') + '<span>Play a test sound</span>', onclick: () => Voice.testSpeaker().catch(e => toast('The test sound didn\'t play: ' + (e && e.message ? e.message : 'unknown'), true)) });
+      const missingOut = Voice.speakerId() && d.named && !d.speakers.some(m => m.deviceId === Voice.speakerId());
+      box.append(h('div.dimtext', { style: { marginTop: '16px' } }, h('b', null, 'Voices play on'), missingOut ? ' · the one you picked isn\'t connected, so the default is used until it\'s back.' : ' · only the others\' voices: the film and menu sounds stay where they are.'),
+        chips(d.speakers, () => Voice.speakerId(), id => Voice.setSpeaker(id)),
+        h('div.inline.vdev-test', null, play));
+    }
+    else box.append(h('div.dimtext', { style: { marginTop: '14px' } }, h('b', null, 'Voices play on'), ' · wherever this phone\'s sound goes now: its speaker, headphones or Bluetooth.'));
+    if (!d.named) {
+      box.append(h('div.inline', { style: { gap: '12px', marginTop: '12px' } },
+        h('span.dimtext', null, 'Device names show once RD Wave may use the microphone.'),
+        btn('', 'mic', 'Show my devices', async () => {
+          try { const st = await Voice.openMic(''); st.getTracks().forEach(t => t.stop()); }
+          catch (e) { toast(e && e.name === 'NotAllowedError' ? 'RD Wave isn\'t allowed to use the microphone. Allow it in your system\'s privacy settings.' : 'No microphone found.', true); }
+          draw();
+        })));
+    }
+  };
+  draw();
+  if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+    const changed = () => { if (!box.isConnected) { navigator.mediaDevices.removeEventListener('devicechange', changed); return; } draw(); };
+    navigator.mediaDevices.addEventListener('devicechange', changed);
+  }
+  return box;
 }
 
 /** Settings → Voice chat: push-to-talk or an open mic, the key, how loud counts as speaking, what you hear. */
@@ -3342,7 +3415,7 @@ function voiceSection() {
   const drawMode = () => {
     modeRow.innerHTML = '';
     [['ptt', 'Push to talk'], ['open', 'Open mic']].forEach(([id, label]) =>
-      modeRow.append(h('button.chip.f' + (Voice.mode() === id ? '.on' : ''), { onclick: () => { Voice.setMode(id); drawMode(); sensRow.hidden = id !== 'open'; keyRow.hidden = id === 'open'; } }, label)));
+      modeRow.append(h('button.chip.f' + (Voice.mode() === id ? '.on' : ''), { onclick: () => { Voice.setMode(id); drawMode(); sensRow.hidden = id !== 'open'; keyRow.hidden = id === 'open' || Host.kind === 'android'; phoneRow.hidden = id === 'open' || Host.kind !== 'android'; } }, label)));
   };
   const keyBtn = h('button.chip.f.on');
   const keyNote = h('span.dimtext');
@@ -3396,18 +3469,23 @@ function voiceSection() {
   const sensRow = h('div', { style: { marginTop: '14px' } },
     h('div.dimtext', null, h('b', null, 'Open mic sensitivity'), ' · how quiet a voice still counts as speaking. Only speaking is sent, so the room\'s film stays out of it unless it\'s loud.' + (Voice.on ? ' The bar shows your mic now; the mark is where speaking starts.' : '')),
     h('div.inline', { style: { gap: '14px', marginTop: '10px' } }, sens, meter));
+  const phone = Host.kind === 'android';
+  const phoneRow = h('div.dimtext', { style: { marginTop: '14px' } }, 'Hold the mic button in the player, or Hold to talk in the Together tab.');
   sensRow.hidden = Voice.mode() !== 'open';
-  keyRow.hidden = Voice.mode() === 'open';
+  keyRow.hidden = Voice.mode() === 'open' || phone;
+  phoneRow.hidden = Voice.mode() === 'open' || !phone;
   drawMode();
 
   const vol = h('input.range', { type: 'range', min: '0', max: '100', value: String(Math.round(Voice.volume() * 100)), 'aria-label': 'Voice volume' });
   vol.addEventListener('input', () => { Settings.voiceVolume = vol.value / 100; });
   vol.addEventListener('change', () => saveSettings());
 
+  const devices = voiceDevices();
+
   return h('div.section', null, h('h3', null, 'Voice chat'),
     h('div.dimtext', null, 'Talk to the others in a room: join voice in the Together tab. Push to talk sends your voice only while you hold the key; an open mic sends it whenever you speak.'),
     h('div', { style: { marginTop: '14px' } }, modeRow),
-    keyRow, sensRow,
+    keyRow, phoneRow, sensRow, devices,
     h('div.inline', { style: { gap: '14px', marginTop: '14px' } }, toggle('voiceHud', () => { Voice.hudKey = null; Voice.hud(); }),
       h('span.dimtext', null, h('b', null, 'Who\'s talking, over the video'), ' · everyone in voice, top left of the player; whoever\'s speaking lights up.')),
     h('div.inline', { style: { gap: '14px', marginTop: '14px' } }, toggle('voiceDuck', () => Voice.duck()),
@@ -3446,52 +3524,78 @@ function viewSettings() {
     ? 'Play downloads the file to this PC over many connections (through your Windows proxy if one is on) and starts playing as soon as the start is in. Stream plays it straight from Real-Debrid without keeping it.'
     : Host.kind === 'android' ? 'Play streams the file straight from Real-Debrid. Download keeps it on your phone to watch offline.' : 'Play opens the Real-Debrid link in a new tab.';
 
-  return h('div.view', null, h('div.page', null,
-    h('h1', null, 'Settings'),
-    h('div.section', null, h('h3', null, 'Real-Debrid'), acct,
-      h('div', { style: { marginTop: '12px' } }, RD.hasAuth()
-        ? btn('danger', null, 'Sign out', async () => {
-          if (!await confirmBox('Sign out of Real-Debrid?', 'You can sign in again any time with a new code. Downloads already on ' + Downloads.where() + ' stay.', 'Sign out', true)) return;
-          try { await RD.signOut(); } catch (e) { fail(e); }
-          App.setCat('settings', { force: true });
-        })
-        : btn('primary', 'link', 'Connect Real-Debrid', () => App.setCat('rd')))),
-    stremioSection(),
-    Host.kind !== 'web' ? geminiSection() : null,
-    // phones: Sources lives here, so the bottom bar keeps room for its names
-    h('div.section.phoneonly', null, h('h3', null, 'Sources'),
-      h('div.dimtext', null, 'The add-ons RD Wave asks for films and episodes, like Torrentio.'),
-      h('div', { style: { marginTop: '12px' } }, btn('', 'plug', 'Sources', () => App.setCat('sources')))),
-    Host.kind === 'pc' ? folderSection() : null,
-    h('div.section', null, h('h3', null, 'Theme'), sw),
-    h('div.section', null, h('h3', null, 'Calm mode'), h('div.inline', { style: { gap: '14px' } }, calm, h('span.dimtext', null, 'Holds the light ribbons still and turns off animations.'))),
-    h('div.section', null, h('h3', null, 'Playback'), h('div.dimtext', null, where), playerChoice(),
-      h('div.inline', { style: { gap: '14px', marginTop: '14px' } }, toggle('skipIntro', v => { if (Host.kind === 'pc') Host.pc('prefs', { skipIntro: v ? '1' : '0' }).catch(() => null); }),
-        h('span.dimtext', null, 'Show a "Skip Intro" button while a show\'s opening or recap plays, using the video\'s own chapters or the open IntroDB and TheIntroDB timings.')),
-      h('div.inline', { style: { gap: '14px', marginTop: '14px' } }, toggle('onlineSubs'),
-        h('span.dimtext', null, 'Subtitles from OpenSubtitles in the player\'s Subtitles menu, for every film and episode. When a video has none in your language, the best match is added by itself.'))),
-    Host.kind !== 'web' ? subStyleSection() : null,
-    Host.kind !== 'pc' && Downloads.available() ? h('div.section', null, h('h3', null, 'Downloads'), autoDeleteRow()) : null,
-    Host.kind === 'pc' ? h('div.section', null, h('h3', null, 'Network'),
-      h('div.inline', { style: { gap: '14px' } }, toggle('gameMode', v => Host.pc('prefs', { gameMode: v ? '1' : '0' }).catch(() => null)),
-        h('span.dimtext', null, h('b', null, 'Game mode'), ' · while a game is running, downloads slow to 3 MB/s so online games don\'t lag. A video you\'re watching still gets enough to keep playing.')),
-      h('div.inline', { style: { gap: '14px', marginTop: '14px' } }, toggle('gentle', v => Host.pc('prefs', { gentle: v ? '1' : '0' }).catch(() => null)),
-        h('span.dimtext', null, 'Leave room for games and calls: once the video you\'re watching has downloaded well ahead of where you are, the rest comes down at a gentler speed.'))) : null,
-    Host.kind !== 'web' ? h('div.section', null, h('h3', null, 'Watch together'),
-      h('div.dimtext', null, 'In a room, whoever is falling behind also gets pieces from people who are ahead (including those using Torrentio or their own Real-Debrid), unless they\'re playing a game with game mode on.'),
-      h('div.inline', { style: { gap: '14px', marginTop: '14px' } }, toggle('roomVia'),
-        h('span.dimtext', null, h('b', null, 'Pass pieces through the host'), ' · when two people in your room can\'t connect to each other directly, your RD Wave passes the pieces between them while you host. It uses some of your internet both ways, and stops while you\'re in a game with game mode on.'))) : null,
-    Host.kind !== 'web' && typeof Voice !== 'undefined' ? voiceSection() : null,
-    h('div.section', null, h('h3', null, 'Sound'),
-      h('div.inline', { style: { gap: '14px' } }, toggle('music', v => Music.setEnabled(v)), h('span.dimtext', null, 'Menu music'), volume()),
-      h('div.inline', { style: { gap: '14px', marginTop: '12px' } }, toggle('sounds'), h('span.dimtext', null, 'Sound effects')),
-      h('div.inline', { style: { gap: '14px', marginTop: '12px' } }, toggle('sfx'), h('span.dimtext', null, 'Soundboard in rooms (what others press plays here)'), sfxVolume()),
-      h('div.inline', { style: { gap: '14px', marginTop: '12px' } }, toggle('intro'), h('span.dimtext', null, 'Intro when RD Wave starts'))),
-    Host.kind !== 'web' ? h('div.section', null, h('h3', null, 'Advanced'),
-      h('div.dimtext', null, h('b', null, 'Upload limit for helping others in rooms'), ' · RD Wave measures how fast your connection can send during the first seconds of sending, then uses at most this much of it, so your browsing and calls stay smooth.'),
-      h('div', { style: { marginTop: '12px' } }, shareCap())) : null,
-    typeof Report !== 'undefined' && Report.can() ? Report.section() : null,
-    aboutSection()));
+  const T = Host.kind;
+  // Each tab is built only when it's shown (the voice meter and the like run only while they're on screen).
+  const tabs = [
+    ['accounts', 'Accounts', () => [
+      h('div.section', null, h('h3', null, 'Real-Debrid'), acct,
+        h('div', { style: { marginTop: '12px' } }, RD.hasAuth()
+          ? btn('danger', null, 'Sign out', async () => {
+            if (!await confirmBox('Sign out of Real-Debrid?', 'You can sign in again any time with a new code. Downloads already on ' + Downloads.where() + ' stay.', 'Sign out', true)) return;
+            try { await RD.signOut(); } catch (e) { fail(e); }
+            App.setCat('settings', { force: true });
+          })
+          : btn('primary', 'link', 'Connect Real-Debrid', () => App.setCat('rd')))),
+      stremioSection(),
+      T !== 'web' ? geminiSection() : null,
+      // phones: Sources lives here, so the bottom bar keeps room for its names
+      h('div.section.phoneonly', null, h('h3', null, 'Sources'),
+        h('div.dimtext', null, 'The add-ons RD Wave asks for films and episodes, like Torrentio.'),
+        h('div', { style: { marginTop: '12px' } }, btn('', 'plug', 'Sources', () => App.setCat('sources'))))]],
+    ['playback', 'Playback', () => [
+      h('div.section', null, h('h3', null, 'Playback'), h('div.dimtext', null, where), playerChoice(),
+        h('div.inline', { style: { gap: '14px', marginTop: '14px' } }, toggle('skipIntro', v => { if (T === 'pc') Host.pc('prefs', { skipIntro: v ? '1' : '0' }).catch(() => null); }),
+          h('span.dimtext', null, 'Show a "Skip Intro" button while a show\'s opening or recap plays, using the video\'s own chapters or the open IntroDB and TheIntroDB timings.')),
+        h('div.inline', { style: { gap: '14px', marginTop: '14px' } }, toggle('onlineSubs'),
+          h('span.dimtext', null, 'Subtitles from OpenSubtitles in the player\'s Subtitles menu, for every film and episode. When a video has none in your language, the best match is added by itself.'))),
+      T !== 'web' ? subStyleSection() : null]],
+    ['downloads', 'Downloads', () => [
+      T === 'pc' ? folderSection() : null,
+      T !== 'pc' && Downloads.available() ? h('div.section', null, h('h3', null, 'Downloads'), autoDeleteRow()) : null,
+      T === 'pc' ? h('div.section', null, h('h3', null, 'Network'),
+        h('div.inline', { style: { gap: '14px' } }, toggle('gameMode', v => Host.pc('prefs', { gameMode: v ? '1' : '0' }).catch(() => null)),
+          h('span.dimtext', null, h('b', null, 'Game mode'), ' · while a game is running, downloads slow to 3 MB/s so online games don\'t lag. A video you\'re watching still gets enough to keep playing.')),
+        h('div.inline', { style: { gap: '14px', marginTop: '14px' } }, toggle('gentle', v => Host.pc('prefs', { gentle: v ? '1' : '0' }).catch(() => null)),
+          h('span.dimtext', null, 'Leave room for games and calls: once the video you\'re watching has downloaded well ahead of where you are, the rest comes down at a gentler speed.'))) : null]],
+    ['together', 'Watch together', () => [
+      T !== 'web' && typeof Voice !== 'undefined' ? voiceSection() : null,
+      T !== 'web' ? h('div.section', null, h('h3', null, 'Sharing in rooms'),
+        h('div.dimtext', null, 'In a room, whoever is falling behind also gets pieces from people who are ahead (including those using Torrentio or their own Real-Debrid), unless they\'re playing a game with game mode on.'),
+        h('div.inline', { style: { gap: '14px', marginTop: '14px' } }, toggle('roomVia'),
+          h('span.dimtext', null, h('b', null, 'Pass pieces through the host'), ' · when two people in your room can\'t connect to each other directly, your RD Wave passes the pieces between them while you host. It uses some of your internet both ways, and stops while you\'re in a game with game mode on.')),
+        h('div.dimtext', { style: { marginTop: '18px' } }, h('b', null, 'Upload limit for helping others'), ' · RD Wave measures how fast your connection can send during the first seconds of sending, then uses at most this much of it, so your browsing and calls stay smooth.'),
+        h('div', { style: { marginTop: '12px' } }, shareCap())) : null]],
+    ['look', 'Look & sound', () => [
+      h('div.section', null, h('h3', null, 'Theme'), sw),
+      h('div.section', null, h('h3', null, 'Calm mode'), h('div.inline', { style: { gap: '14px' } }, calm, h('span.dimtext', null, 'Holds the light ribbons still and turns off animations.'))),
+      h('div.section', null, h('h3', null, 'Sound'),
+        h('div.inline', { style: { gap: '14px' } }, toggle('music', v => Music.setEnabled(v)), h('span.dimtext', null, 'Menu music'), volume()),
+        h('div.inline', { style: { gap: '14px', marginTop: '12px' } }, toggle('sounds'), h('span.dimtext', null, 'Sound effects')),
+        h('div.inline', { style: { gap: '14px', marginTop: '12px' } }, toggle('sfx'), h('span.dimtext', null, 'Soundboard in rooms (what others press plays here)'), sfxVolume()),
+        h('div.inline', { style: { gap: '14px', marginTop: '12px' } }, toggle('intro'), h('span.dimtext', null, 'Intro when RD Wave starts')))]],
+    ['about', 'About', () => [
+      typeof Report !== 'undefined' && Report.can() ? Report.section() : null,
+      aboutSection()]]
+  ].map(([id, name, build]) => ({ id, name, build }))
+    .filter(t => t.id === 'downloads' ? T === 'pc' || Downloads.available() : t.id === 'together' ? T !== 'web' : true);
+
+  let cur = App.settingsTab || Store.get('wave.settingsTab', 'accounts');
+  App.settingsTab = null;
+  if (!tabs.some(t => t.id === cur)) cur = tabs[0].id;
+  const bar = h('div.stabs', { role: 'tablist' });
+  const body = h('div.stab-body', { role: 'tabpanel' });
+  const show = (id, focus) => {
+    cur = id;
+    Store.set('wave.settingsTab', id);
+    bar.querySelectorAll('.chip').forEach(b => { const on = b.dataset.tab === id; b.classList.toggle('on', on); b.setAttribute('aria-selected', on ? 'true' : 'false'); });
+    // narrow screens: the tab row scrolls sideways; keep the chosen tab in sight without moving the page
+    requestAnimationFrame(() => { const b = bar.querySelector('.chip.on'); if (b && bar.scrollWidth > bar.clientWidth) bar.scrollTo({ left: Math.max(0, b.offsetLeft - bar.offsetLeft - (bar.clientWidth - b.offsetWidth) / 2), behavior: focus ? 'smooth' : 'auto' }); });
+    body.innerHTML = '';
+    body.append(...tabs.find(t => t.id === id).build().filter(Boolean));
+  };
+  tabs.forEach(t => bar.append(h('button.chip.f', { role: 'tab', 'data-tab': t.id, onclick: () => { if (cur !== t.id) { Sound.play('category'); show(t.id, true); } } }, t.name)));
+  show(cur);
+  return h('div.view', null, h('div.page', null, h('h1', null, 'Settings'), bar, body));
 }
 
 // ------------------------------------------------------------------ start

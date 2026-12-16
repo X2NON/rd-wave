@@ -362,6 +362,16 @@ body.layered #spine { opacity: .35; }
 .rp-size { margin-left: 6px; font-size: 12px; }
 .rp-prev { width: 100%; box-sizing: border-box; height: 260px; margin-top: 8px; resize: vertical; white-space: pre; overflow: auto; font: 12px/1.45 ui-monospace, Consolas, "Cascadia Mono", monospace; }
 @media (max-width: 760px) { .rp-prev { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; } #modal .box.rp { padding: 20px 18px; } }
+.stabs { display: flex; gap: 8px; margin: 6px 0 26px; overflow-x: auto; scrollbar-width: none; padding: 3px 2px; }
+.stabs::-webkit-scrollbar { display: none; }
+.stabs .chip { flex: none; padding: 9px 18px; font-size: 15px; }
+.stab-body > .section:first-child { margin-top: 0; }
+@media (max-width: 760px) { .stabs { margin: 0 -16px 20px; padding: 3px 16px; } .stabs .chip { padding: 8px 15px; font-size: 14px; } }
+.vdev { margin-top: 18px; }
+.vdev-list { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.vdev-list .chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vdev-test { gap: 12px; margin-top: 10px; }
+.vdev-test .vmeter { width: 180px; }
 .rp-note { min-height: 18px; margin: 12px 0 6px; font-size: 13px; line-height: 1.5; color: var(--dim); }
 .rp-where { font-size: 12px; margin-bottom: 14px; line-height: 1.5; }
 #modal .acts { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; }

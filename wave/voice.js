@@ -37,22 +37,36 @@ const Voice = {
   /** Whether this device is sending its voice right now. */
   get live() { return this.on && !!this.out && this.out.enabled; },
 
+  /** The microphone and speakers picked in Settings ('' = the system's default). */
+  micId() { return typeof Settings.voiceMic === 'string' ? Settings.voiceMic : ''; },
+  speakerId() { return typeof Settings.voiceSpeaker === 'string' ? Settings.voiceSpeaker : ''; },
+  canPickSpeaker() { return typeof HTMLMediaElement !== 'undefined' && 'setSinkId' in HTMLMediaElement.prototype; },
+
+  /** Opens a microphone: the one picked in Settings, or the default when that one isn't plugged in. */
+  async openMic(id) {
+    const want = id === undefined ? this.micId() : id;
+    const audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+    if (this.testStream) return this.testStream(want);
+    if (want) {
+      try { return await navigator.mediaDevices.getUserMedia({ audio: Object.assign({ deviceId: { exact: want } }, audio) }); }
+      catch (e) {
+        if (!e || (e.name !== 'OverconstrainedError' && e.name !== 'NotFoundError' && e.name !== 'NotReadableError')) throw e;
+        toast('The microphone picked in Settings isn\'t there, so the default one is used.');
+      }
+    }
+    return navigator.mediaDevices.getUserMedia({ audio });
+  },
+
   /** Asks for the microphone (once): true when it's on. */
   async start() {
     if (this.on) return true;
     if (this.asking) return this.asking;
     this.asking = (async () => {
       try {
-        const st = this.testStream ? this.testStream() :
-          await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-        this.mic = st;
-        this.track = st.getAudioTracks()[0];   // always on: the loudness is measured on it
-        this.track.onended = () => { this.stop(); };
-        this.out = this.track.clone();          // what the others get: on only while you talk
-        this.out.enabled = false;
+        this.take(await this.openMic());
         this.muted = false;
         this.applyMode();
-        Room.rlog('voice: microphone on (' + (this.mode() === 'open' ? 'open mic' : 'hold ' + this.key().label + ' to talk') + ')');
+        Room.rlog('voice: microphone on (' + (this.mode() === 'open' ? 'open mic' : 'hold ' + this.key().label + ' to talk') + ')' + (this.micId() ? ', a picked microphone' : ''));
         return true;
       } catch (e) {
         const denied = e && (e.name === 'NotAllowedError' || e.name === 'SecurityError');
@@ -62,6 +76,86 @@ const Voice = {
       } finally { this.asking = null; Room.changed(); }
     })();
     return this.asking;
+  },
+  /** Uses a newly opened microphone (at the start, or after picking another one in Settings). */
+  take(st) {
+    const was = this.out ? this.out.enabled : false;
+    const old = this.mic, oldOut = this.out;
+    this.mic = st;
+    this.track = st.getAudioTracks()[0];   // always on: the loudness is measured on it
+    this.track.onended = () => { if (this.mic === st) this.stop(); };
+    this.out = this.track.clone();          // what the others get: on only while you talk
+    this.out.enabled = was;
+    if (old) old.getTracks().forEach(t => { t.onended = null; try { t.stop(); } catch (e) { /* gone */ } });
+    if (oldOut) try { oldOut.stop(); } catch (e) { /* gone */ }
+  },
+  /** Settings: another microphone. In voice, it takes over at once (the others hear the new one). */
+  async setMic(id) {
+    Settings.voiceMic = id || '';
+    saveSettings();
+    if (!this.on) return true;
+    try {
+      this.take(await this.openMic(id || ''));
+      this.applyMode();
+      if (Room.s) this.wire(Room.s);
+      Room.rlog('voice: switched microphone');
+      return true;
+    } catch (e) { toast('That microphone didn\'t start' + (e && e.message ? ': ' + e.message : '.'), true); return false; }
+  },
+  /** Settings: where voices play. */
+  setSpeaker(id) {
+    Settings.voiceSpeaker = id || '';
+    saveSettings();
+    for (const a of this.players.values()) this.sink(a);
+  },
+  sink(a) {
+    if (!this.canPickSpeaker()) return Promise.resolve();
+    return a.setSinkId(this.speakerId()).catch(() => a.setSinkId('').catch(() => null));
+  },
+  /** The microphones and speakers this device has; names show only once the microphone has been allowed. */
+  async devices() {
+    const all = navigator.mediaDevices && navigator.mediaDevices.enumerateDevices ? await navigator.mediaDevices.enumerateDevices() : [];
+    const list = kind => all.filter(d => d.kind === kind && d.deviceId && d.deviceId !== 'default');
+    return { mics: list('audioinput'), speakers: list('audiooutput'), named: all.some(d => d.kind === 'audioinput' && d.label) };
+  },
+  /** Settings: a short tone through the picked speakers. */
+  testSpeaker() {
+    const rate = 22050, n = Math.round(rate * 0.7), buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+    const str = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+    str(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); str(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, n * 2, true);
+    for (let i = 0; i < n; i++) {
+      const t = i / rate, f = t < 0.35 ? 660 : 880, env = Math.min(1, t * 40, (0.7 - t) * 20) * (t % 0.35 < 0.3 ? 1 : 0);
+      v.setInt16(44 + i * 2, Math.round(Math.sin(2 * Math.PI * f * t) * env * 9000), true);
+    }
+    const a = new Audio(URL.createObjectURL(new Blob([buf], { type: 'audio/wav' })));
+    a.volume = Math.max(0.15, this.volume());
+    return this.sink(a).then(() => a.play()).finally(() => setTimeout(() => URL.revokeObjectURL(a.src), 2000));
+  },
+  /** Settings: how loud a microphone hears you, for a few seconds (the one in use when in voice). Returns a stop function. */
+  async probe(id, onLevel) {
+    let st = null;
+    if (!this.on || (id || '') !== this.micId()) st = await this.openMic(id || '');
+    const track = st ? st.getAudioTracks()[0] : this.track;
+    const ac = this.ac || (this.ac = new AudioContext());
+    if (ac.state === 'suspended') ac.resume().catch(() => null);
+    const src = ac.createMediaStreamSource(new MediaStream([track]));
+    const an = ac.createAnalyser();
+    an.fftSize = 1024;
+    src.connect(an);
+    const d = new Float32Array(an.fftSize);
+    const t = setInterval(() => { an.getFloatTimeDomainData(d); let sum = 0; for (const x of d) sum += x * x; onLevel(Math.sqrt(sum / d.length)); }, 60);
+    let done = false;
+    const stop = () => {
+      if (done) return;
+      done = true;
+      clearInterval(t);
+      try { src.disconnect(); } catch (e) { /* gone */ }
+      if (st) st.getTracks().forEach(x => { try { x.stop(); } catch (e) { /* gone */ } });
+      onLevel(-1);
+    };
+    setTimeout(stop, 12000);
+    return stop;
   },
   stop() {
     if (this.mic) this.mic.getTracks().forEach(t => { try { t.stop(); } catch (e) { /* gone */ } });
@@ -216,7 +310,7 @@ const Voice = {
     if (i < 0 || (s.host ? i !== 0 : i === 0)) return;
     const key = peer.id + ':' + i;
     let a = this.players.get(key);
-    if (!a) { a = new Audio(); a.autoplay = true; this.players.set(key, a); }
+    if (!a) { a = new Audio(); a.autoplay = true; this.players.set(key, a); this.sink(a); }
     a.srcObject = new MediaStream([e.track]);
     a.volume = this.volume();
     a.play().catch(() => null);

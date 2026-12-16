@@ -466,7 +466,7 @@ class RoomSender {
 }
 
 /** How much of this device's upload helping others may use: the first seconds of sending go unlimited to see what
-    the line can do; after that, the share set in Settings → Advanced (70% unless changed). Measured again every few
+    the line can do; after that, the share set in Settings → Watch together (70% unless changed). Measured again every few
     minutes, and sooner when the limit is what holds the sending back. */
 const Share = {
   sent: 0, peak: 0, probePeak: 0, probeUntil: 0, nextProbe: 0, tokens: 0, at: 0, atCap: 0, busy: 0,
