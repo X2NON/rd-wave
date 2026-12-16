@@ -1,0 +1,78 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>RD Wave music</title>
+<style>html, body { margin: 0; height: 100%; background: #000; overflow: hidden; } #p { width: 100%; height: 100%; }</style>
+</head>
+<body>
+<div id="p"></div>
+<script>
+/* A room's music on the PC: YouTube's player, in a page of its own at https://app.rdwave/yt.html.
+   The PC app shows RD Wave from 127.0.0.1, and YouTube won't play most songs for a page there; the phone's page
+   is at https://app.rdwave already. RD Wave's page (this frame's parent) sends the commands; this page sends back
+   the player's state. ?o: the parent's address (nobody else is listened to); ?list: only read a playlist's songs. */
+(function () {
+  const q = new URLSearchParams(location.search);
+  const parentOrigin = q.get('o') || '';
+  const listOnly = q.get('list') || '';
+  if (!parentOrigin || window.parent === window) return;
+  const say = m => { m.rdw = 1; try { window.parent.postMessage(m, parentOrigin); } catch (e) { /* gone */ } };
+  let p = null, ready = false, last = '';
+
+  function snapshot(force) {
+    if (!p || !ready) return;
+    const m = { ev: 'state', st: p.getPlayerState(), t: p.getCurrentTime() || 0, d: p.getDuration() || 0, vol: p.getVolume(), muted: p.isMuted() };
+    const key = m.st + '|' + Math.round(m.t * 4) + '|' + m.d + '|' + m.vol + '|' + m.muted;
+    if (force || key !== last) { last = key; say(m); }
+  }
+
+  window.onYouTubeIframeAPIReady = function () {
+    if (listOnly) {
+      let done = false;
+      const fin = ids => { if (done) return; done = true; say({ ev: 'list', ids: ids || [] }); };
+      p = new YT.Player('p', {
+        width: 200, height: 200, playerVars: { listType: 'playlist', list: listOnly, autoplay: 0, mute: 1 },
+        events: {
+          onReady: () => { const ids = p.getPlaylist(); if (ids && ids.length) fin(ids); },
+          onStateChange: () => { const ids = p.getPlaylist(); if (ids && ids.length) fin(ids); },
+          onError: () => fin(p.getPlaylist())
+        }
+      });
+      setTimeout(() => fin(p && p.getPlaylist && p.getPlaylist()), 14000);
+      return;
+    }
+    p = new YT.Player('p', {
+      width: '100%', height: '100%', playerVars: { autoplay: 0, playsinline: 1, rel: 0 },
+      events: {
+        onReady: () => { ready = true; say({ ev: 'ready' }); snapshot(true); },
+        onStateChange: e => { snapshot(true); say({ ev: 'change', st: e.data }); },
+        onError: e => say({ ev: 'error', code: e.data })
+      }
+    });
+    setInterval(() => snapshot(false), 250);
+  };
+
+  addEventListener('message', e => {
+    if (e.source !== window.parent || e.origin !== parentOrigin) return;
+    const m = e.data;
+    if (!m || m.rdw !== 1 || !p || !ready) return;
+    switch (m.cmd) {
+      case 'load': p.loadVideoById({ videoId: String(m.id), startSeconds: +m.at || 0 }); break;
+      case 'cue': p.cueVideoById({ videoId: String(m.id), startSeconds: +m.at || 0 }); break;
+      case 'play': p.playVideo(); break;
+      case 'pause': p.pauseVideo(); break;
+      case 'seek': p.seekTo(+m.at || 0, true); break;
+      case 'vol': p.setVolume(Math.max(0, Math.min(100, +m.v || 0))); if (+m.v > 0 && p.isMuted()) p.unMute(); break;
+    }
+    snapshot(true);
+  });
+
+  const sc = document.createElement('script');
+  sc.src = 'https://www.youtube.com/iframe_api';
+  sc.onerror = () => say({ ev: 'noapi' });
+  document.head.append(sc);
+})();
+</script>
+</body>
+</html>

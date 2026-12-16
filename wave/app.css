@@ -1404,3 +1404,58 @@ body.side::after { display: none; }
 .vmeter i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; border-radius: 4px; background: rgba(var(--glow), .5); transition: width .05s; }
 .vmeter.loud i { background: #43d17a; }
 .vmeter b { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; background: var(--text); border-radius: 1px; }
+
+/* ---------------------------------------------------------------- a room's music (tunes.js) */
+.tunes { padding: 18px 22px; margin-bottom: 18px; }
+.tunes .tn-head { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; margin-bottom: 14px; }
+.tunes .kicker { font-size: 12px; letter-spacing: .18em; text-transform: uppercase; color: var(--dim); }
+.tunes .tn-note { font-size: 12.5px; flex: 1; min-width: 220px; }
+.tunes .tn-top { display: grid; grid-template-columns: 356px 1fr; gap: 22px; align-items: center; }
+.tunes.empty .tn-top { grid-template-columns: 1fr; }
+.tunes.empty .tn-slot, .tunes.empty .tn-time, .tunes.empty .tn-vol { display: none; }
+.tn-slot { width: 356px; height: 200px; border-radius: 12px; background: rgba(0, 0, 0, .35); }
+.tunes .t1 { font-size: 21px; font-weight: 300; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tunes .t3 { color: var(--faint); font-size: 12.5px; margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tn-side { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.tn-time { display: grid; grid-template-columns: 44px 1fr 44px; gap: 10px; align-items: center; font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.tn-time .tn-b { text-align: right; }
+.tn-ctl { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.tunes .btn.icon { padding: 9px 11px; }
+.tn-vol { display: flex; gap: 12px; align-items: center; font-size: 13px; }
+.tn-vol .range { flex: 1; max-width: 220px; }
+.tn-add { display: flex; gap: 10px; margin-top: 16px; }
+.tn-add .field { flex: 1; min-width: 0; }
+.tn-choice:not(:empty) { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+.tn-busy { margin-top: 10px; font-size: 13px; }
+.tn-err:not(:empty) { margin-top: 10px; color: #ffc2b0; font-size: 13px; }
+.tn-q { margin-top: 14px; display: flex; flex-direction: column; gap: 2px; max-height: 340px; overflow-y: auto; }
+.tn-q:empty { display: none; }
+.tn-more { font-size: 12px; padding: 2px 6px 6px; }
+.tn-row { display: flex; align-items: center; gap: 6px; border-radius: 10px; }
+.tn-row.on { background: rgba(var(--glow), .12); }
+.tn-row.done { opacity: .5; }
+.tn-row.bad { opacity: .35; text-decoration: line-through; }
+.tn-pick { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; background: none; border: 0; color: inherit; font: inherit; text-align: left; padding: 6px 8px; border-radius: 10px; cursor: pointer; }
+.tn-pick:hover, .tn-pick:focus-visible { background: rgba(var(--glow), .08); }
+.tn-pick img { width: 64px; height: 36px; object-fit: cover; border-radius: 6px; flex: none; background: rgba(0, 0, 0, .3); }
+.tn-tt { min-width: 0; display: flex; flex-direction: column; }
+.tn-tt b, .tn-tt i { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tn-tt b { font-weight: 400; font-size: 14px; }
+.tn-tt i { font-style: normal; color: var(--faint); font-size: 12px; }
+/* the player: over its place on the Together page, else small in a corner */
+.tn-dock { position: fixed; z-index: 30; border-radius: 12px; overflow: hidden; background: #000; box-shadow: 0 10px 30px rgba(0, 0, 0, .45); }
+.tn-dock .tn-frame, .tn-dock iframe { width: 100%; height: 100%; display: block; border: 0; }
+.tn-dock .tn-go { display: none; }
+.tn-dock.mini { right: 22px; bottom: 22px; width: 256px; height: 144px; }
+.tn-dock.mini .tn-go { display: flex; position: absolute; left: 8px; top: 8px; width: 30px; height: 30px; border-radius: 50%; border: 0; align-items: center; justify-content: center; background: rgba(2, 6, 16, .7); color: #fff; cursor: pointer; }
+.tn-dock.mini .tn-go svg { width: 17px; height: 17px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.tn-dock.away { opacity: 0; pointer-events: none; }
+@media (max-width: 760px) {
+  .tunes { padding: 16px; }
+  .tunes .tn-top { grid-template-columns: 1fr; }
+  .tn-slot { width: 100%; height: auto; aspect-ratio: 16 / 9; }
+  .tn-add { flex-wrap: wrap; }
+  .tn-add .field { flex-basis: 100%; }
+  .tn-dock.mini { right: 12px; bottom: calc(86px + var(--sab, env(safe-area-inset-bottom))); width: 192px; height: 108px; }
+}
+.tn-time .range { width: 100%; }

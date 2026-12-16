@@ -579,6 +579,13 @@ namespace RdPlayer
             catch (Exception ex) { Paths.Log("sounds: " + ex.Message); }
         }
 
+        /// <summary>One of the page's own files (null: none), for the room's music page at https://app.rdwave/yt.html.</summary>
+        public byte[] PageFile(string path)
+        {
+            Reply r = Static(path);
+            return r != null && r.Static ? r.Body : null;
+        }
+
         Reply Static(string path)
         {
             if (path == "/" || path == "") path = "/index.html";

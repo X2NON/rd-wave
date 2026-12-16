@@ -2118,6 +2118,8 @@ const ICON = {
   copy: '<rect x="8" y="8" width="11" height="11" rx="2"/><path d="M5 15V6a1 1 0 0 1 1-1h9"/>',
   refresh: '<path d="M19 12a7 7 0 1 1-2.05-4.95M19 5v4h-4"/>',
   pause: '<path d="M8.5 5.5v13M15.5 5.5v13"/>',
+  prev: '<path d="M18 6l-8 6 8 6z" fill="currentColor"/><path d="M7 6v12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+  music: '<path d="M9 17.5V6l10-2v11.5"/><circle cx="6.8" cy="17.5" r="2.3"/><circle cx="16.8" cy="15.5" r="2.3"/>',
   folder: '<path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/>',
   wave: '<path d="M3 12c2.2-4 4.4-4 6.6 0s4.4 4 6.6 0 3.3-3 4.8-1.5"/>',
   dl: '<path d="M17 4v17m-7-7 7 7 7-7"/><path d="M5 24v3a3 3 0 0 0 3 3h18a3 3 0 0 0 3-3v-3"/>',

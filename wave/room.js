@@ -652,6 +652,7 @@ const Room = {
     clearTimeout(s.timer);
     s.members.forEach(m => { if (m.sender) m.sender.stop(); });
     if (typeof Voice !== 'undefined') Voice.leave();
+    if (typeof Tunes !== 'undefined') Tunes.reset();
     if (s.mine.open) Host.pc('room/cmd', { cmd: 'close' }).catch(() => null);
     this.dropTorrent(s);
     if (!s.host) Host.pc('room/leave').catch(() => null);
@@ -665,6 +666,7 @@ const Room = {
       s.n++;
       try { await (s.host ? this.hostTick(s) : this.guestTick(s)); } catch (e) { console.warn('room', e); }
       try { if (this.s === s && typeof Voice !== 'undefined') Voice.tick(s); } catch (e) { console.warn('voice', e); }
+      try { if (this.s === s && s.host && typeof Tunes !== 'undefined') Tunes.hostTick(s); } catch (e) { console.warn('music', e); }
       if (this.s === s) s.timer = setTimeout(tick, 1000);
     };
     s.timer = setTimeout(tick, 100);
@@ -728,7 +730,7 @@ const Room = {
     // chat, reactions and drawings also go the relay way: on the direct connection they queue behind the video
     // (megabytes of it on a home upload), which held them up for half a minute or more. Each guest keeps the first copy.
     // turn-based games the same: a move held up behind the video looked like a game that wouldn't go on
-    if (m.type === 'soc' && (m.k !== 'game' || m.relay !== false)) slow = true;
+    if (m.type === 'soc' && ((m.k !== 'game' && m.k !== 'music') || m.relay !== false)) slow = true;   // the music's regular repeat: the relay now and then
     if (slow) s.sig.send(Object.assign({}, m, except ? { not: except } : {})).catch(() => null);
   },
   /** Guest: to the host. */
@@ -776,6 +778,7 @@ const Room = {
   },
   gotSoc(s, m) {
     if (m.k === 'game') { Games.client(m); return; }
+    if (m.k === 'music') { if (typeof Tunes !== 'undefined' && !s.host) Tunes.got(m); return; }
     if (m.k === 'note') { Side.add({ note: String(m.text || '').slice(0, 160) }); return; }
     const mine = m.by === s.id;
     const who = mine ? s.name : String(m.who || 'Someone').slice(0, 24);
@@ -835,6 +838,7 @@ const Room = {
       m.by = mem.id;
       m.who = mem.name;
       if (m.k === 'game') { Games.hostOp(mem.id, m); return; }
+      if (m.k === 'music') { if (typeof Tunes !== 'undefined') Tunes.hostOp(mem.id, m); return; }
       if (m.k !== 'chat' && m.k !== 'react' && m.k !== 'draw' && m.k !== 'sfx' && m.k !== 'talk') return;
       // passed on to the other guests: without the guest's "to the host" address, or every other guest drops it as not theirs
       const fwd = Object.assign({}, m);
@@ -2342,6 +2346,9 @@ const Room = {
     // start / stop, right under what's on
     const bar = h('div.startbar');
     page.append(bar);
+
+    // the room's music (tunes.js)
+    if (typeof Tunes !== 'undefined') page.append(Tunes.view());
 
     // everyone
     const grid = h('div.members');

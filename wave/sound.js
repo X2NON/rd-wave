@@ -103,7 +103,7 @@ const Music = (() => {
      Both are decoded once and played through Web Audio, so the intro runs into the loop on the exact
      sample and the loop has no gap. A video or the background pauses it; afterwards it carries on from
      where it was (never from the top), even if the page reloaded in between. */
-  let wanted = false, held = false, away = false, behind = false, cinema = false;
+  let wanted = false, held = false, away = false, behind = false, cinema = false, other = false;
   let ctx = null, gain = null, intro = null, loop = null, loading = null;
   let sources = [], playing = false, startedAt = 0, offset = 0, fadeTok = 0, pendingLoop = null;
   const on = () => conf().music !== false;
@@ -178,10 +178,10 @@ const Music = (() => {
   }
 
   async function up(ms) {
-    if (!wanted || !on() || held || away || behind || cinema || document.hidden) return;
+    if (!wanted || !on() || held || away || behind || cinema || other || document.hidden) return;
     const tok = ++fadeTok;
     try { await load(); } catch (e) { return; }
-    if (tok !== fadeTok || !wanted || !on() || held || away || behind || cinema || document.hidden) return;
+    if (tok !== fadeTok || !wanted || !on() || held || away || behind || cinema || other || document.hidden) return;
     if (ctx.state === 'suspended') ctx.resume().catch(() => {});
     if (!playing) playFrom(offset);
     ramp(level(), ms == null ? 1500 : ms);
@@ -213,6 +213,8 @@ const Music = (() => {
     setCinema(v) { cinema = v; if (v) { held = true; down(500, true); } },
     /** Back from a video: carry on where the music was (it is never restarted). */
     release() { if (held) { held = false; up(1200); } },
+    /** Other music plays in the app (a room's music): the theme stays down until it stops. */
+    setOther(v) { other = !!v; if (v) down(500, true); else up(1200); },
     get position() { return position(); },
     get introLength() { return introLen(); },
     pauseApp() { away = true; down(250, true); },

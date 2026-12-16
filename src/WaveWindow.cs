@@ -202,6 +202,18 @@ namespace RdPlayer
                 e.State = mine && e.PermissionKind == CoreWebView2PermissionKind.Microphone ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;
                 if (e.PermissionKind == CoreWebView2PermissionKind.Microphone) Paths.Log("voice: microphone " + (mine ? "allowed" : "refused") + " for the page");
             };
+            // a room's music: YouTube's player plays most songs only for a page at a web address, not 127.0.0.1, so it
+            // lives in RD Wave's yt.html served at https://app.rdwave/ (made up, never on the internet: answered here)
+            cw.AddWebResourceRequestedFilter("https://app.rdwave/*", CoreWebView2WebResourceContext.All);
+            cw.WebResourceRequested += (o2, e) =>
+            {
+                string u = e.Request.Uri;
+                if (!u.StartsWith("https://app.rdwave/", StringComparison.Ordinal)) return;
+                byte[] page = u.StartsWith("https://app.rdwave/yt.html", StringComparison.Ordinal) ? server.PageFile("/yt.html") : null;
+                e.Response = page == null
+                    ? cw.Environment.CreateWebResourceResponse(null, 404, "Not found", "")
+                    : cw.Environment.CreateWebResourceResponse(new MemoryStream(page), 200, "OK", "Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store");
+            };
             cw.ContainsFullScreenElementChanged += delegate { SetFull(cw.ContainsFullScreenElement, false); };
             cw.WebMessageReceived += OnMessage;
             cw.ProcessFailed += (o2, e) =>

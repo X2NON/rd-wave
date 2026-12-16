@@ -234,6 +234,7 @@ public class MainActivity extends Activity {
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
             Uri u = req.getUrl();
             if (HOST.equals(u.getHost())) return false;
+            if (!req.isForMainFrame()) return false;   // a frame inside the page (a room's music: YouTube's player) stays in it
             open(u.toString());
             return true;
         }
