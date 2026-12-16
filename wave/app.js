@@ -2260,28 +2260,24 @@ const Waves = (() => {
    listening to the phone's sound that way), or else just the theme. */
 const WaveMusic = {
   on: null, themeT: 0, phoneAt: 0,
-  want() { return Settings.vizMusic !== false && !Settings.calm && !document.hidden && !(Waves.idle); },
+  // only the room's music: while a song is playing (the theme, voices and sounds don't count)
+  want() { return Settings.vizMusic !== false && !Settings.calm && !document.hidden && !(Waves.idle) && typeof Tunes !== 'undefined' && Tunes.audible(); },
+  /** Someone talking in voice chat comes out of the same speakers: the waves ignore those moments. */
+  talk() { const s = Room.s; return !!(s && typeof Voice !== 'undefined' && [...Voice.talkers.keys()].some(id => id !== s.id)); },
+  feed(b) { if (this.on && !this.talk()) WaveViz.feed(b); },
   tick() {
     const on = this.want();
     if (on === this.on) return;
     this.on = on;
     if (Host.kind === 'pc') Host.post({ type: 'viz', on });
     else if (Host.android && Host.android.viz) try { Host.android.viz(on); } catch (e) { /* an older app */ }
-    clearInterval(this.themeT);
-    this.themeT = 0;
-    // a phone that can't listen to its own sound (not allowed, or not working): the theme, from the page itself
-    if (on && Host.kind !== 'pc') this.themeT = setInterval(() => {
-      if (Date.now() - this.phoneAt < 1000) return;
-      const b = Music.bands && Music.bands();
-      if (b) WaveViz.feed(b);
-    }, 40);
   },
   init() {
     if (!window.WaveViz) return;
-    Host.on('viz', m => WaveViz.feed(m.b));
-    window.onViz = b => { if (b.some(x => x > -78)) this.phoneAt = Date.now(); WaveViz.feed(b); };   // the Android app
+    Host.on('viz', m => this.feed(m.b));
+    window.onViz = b => this.feed(b);   // the Android app
     window.onVizAllowed = () => { this.on = null; this.tick(); if (App.cat === 'settings') App.setCat('settings', { force: true }); };
-    setInterval(() => this.tick(), 800);
+    setInterval(() => this.tick(), 500);
     document.addEventListener('visibilitychange', () => this.tick());
     this.tick();
   }
@@ -3603,12 +3599,12 @@ function viewSettings() {
       h('div.section', null, h('h3', null, 'Waves and music'),
         h('div.inline', { style: { gap: '14px' } }, toggle('vizMusic', () => WaveMusic.tick()),
           h('span.dimtext', null, Host.kind === 'pc'
-            ? 'The light ribbons move with what RD Wave plays: room music, the theme, voices. Only RD Wave\'s own sound, nothing else on the PC.'
-            : 'The light ribbons move with the music.')),
+            ? 'The light ribbons move with the room\'s music while a song plays. Nothing else on the PC counts.'
+            : 'The light ribbons move with the room\'s music while a song plays.')),
         Host.kind === 'android' && Host.android && Host.android.vizAsk && !(Host.android.vizCan && Host.android.vizCan())
           ? h('div.inline', { style: { gap: '14px', marginTop: '12px' } },
               h('button.btn.f', { onclick: () => Host.android.vizAsk() }, 'Let them hear room music'),
-              h('span.dimtext', null, 'For now they hear only the theme. Android counts listening to the phone\'s own sound as using the microphone, so it asks first. Nothing is recorded or sent.'))
+              h('span.dimtext', null, 'Android counts listening to the phone\'s own sound as using the microphone, so it asks first. Nothing is recorded or sent.'))
           : null),
       h('div.section', null, h('h3', null, 'Sound'),
         h('div.inline', { style: { gap: '14px' } }, toggle('music', v => Music.setEnabled(v)), h('span.dimtext', null, 'Menu music'), volume()),

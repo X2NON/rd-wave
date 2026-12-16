@@ -54,6 +54,8 @@ const Tunes = {
   yt: null, apiP: null, ready: false, loadedId: '', lastSeek: 0, state: -1, err: '', errId: '',
   dock: null, card: null, timer: 0, busy: '',
 
+  /** Room music is actually playing here, and can be heard (for the waves). */
+  audible() { return !!(Room.s && this.on && this.state === 1 && this.vol() > 0); },
   vol() { const v = Number(Store.get('wave.tunesVol', 70)); return isFinite(v) ? Math.max(0, Math.min(100, v)) : 70; },
   cur() { return this.list[this.i] || null; },
   expected() { return this.on ? this.pos + (performance.now() - this.at) / 1000 : this.pos; },
