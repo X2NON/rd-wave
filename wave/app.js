@@ -2264,7 +2264,12 @@ const WaveMusic = {
   want() { return Settings.vizMusic !== false && !Settings.calm && !document.hidden && !(Waves.idle) && typeof Tunes !== 'undefined' && Tunes.audible(); },
   /** Someone talking in voice chat comes out of the same speakers: the waves ignore those moments. */
   talk() { const s = Room.s; return !!(s && typeof Voice !== 'undefined' && [...Voice.talkers.keys()].some(id => id !== s.id)); },
-  feed(b) { if (this.on && !this.talk()) WaveViz.feed(b); },
+  feed(b) {
+    if (!this.on || this.talk()) return;
+    // Settings: the waves a little later, for sound that reaches the ears late (Bluetooth headphones, audio software)
+    const ms = Math.max(0, Math.min(400, Number(Settings.vizDelay) || 0));
+    if (ms) setTimeout(() => WaveViz.feed(b), ms); else WaveViz.feed(b);
+  },
   tick() {
     const on = this.want();
     if (on === this.on) return;
@@ -2453,7 +2458,7 @@ window.onMagnet = async m => {
 
 // ------------------------------------------------------------------ settings
 
-const Settings = Object.assign({ theme: 'auto', calm: false, vizMusic: true, musicPopout: true, intro: true, music: true, musicVolume: 0.45, sounds: true, sfx: true, sfxVolume: 0.7, gentle: true, gameMode: true, roomVia: true, shareCap: 70, voiceMode: 'ptt', voiceHud: true, voiceVolume: 1, voiceSens: 60, skipIntro: true, onlineSubs: true, autoDelete: false },
+const Settings = Object.assign({ theme: 'auto', calm: false, vizMusic: true, vizDelay: 0, musicPopout: true, intro: true, music: true, musicVolume: 0.45, sounds: true, sfx: true, sfxVolume: 0.7, gentle: true, gameMode: true, roomVia: true, shareCap: 70, voiceMode: 'ptt', voiceHud: true, voiceVolume: 1, voiceSens: 60, skipIntro: true, onlineSubs: true, autoDelete: false },
   Store.get('wave.settings', {}));
 function saveSettings() { Store.set('wave.settings', Object.assign({}, Settings)); applyTheme(); }
 
@@ -3608,7 +3613,18 @@ function viewSettings() {
           ? h('div.inline', { style: { gap: '14px', marginTop: '12px' } },
               h('button.btn.f', { onclick: () => Host.android.vizAsk() }, 'Let them hear room music'),
               h('span.dimtext', null, 'Android counts listening to the phone\'s own sound as using the microphone, so it asks first. Nothing is recorded or sent.'))
-          : null),
+          : null,
+        (() => {
+          const v = () => Math.max(0, Math.min(400, Number(Settings.vizDelay) || 0));
+          const label = h('span.dimtext', null);
+          const say = () => { label.textContent = v() ? v() + ' ms later' : 'Right away'; };
+          const r = h('input.range', { type: 'range', min: '0', max: '400', step: '10', value: String(v()), 'aria-label': 'Waves timing',
+            oninput: () => { Settings.vizDelay = Number(r.value); say(); }, onchange: () => saveSettings() });
+          say();
+          return h('div', { style: { marginTop: '14px' } },
+            h('div.dimtext', null, h('b', null, 'Timing'), ' · if the waves move before the beat you hear (Bluetooth headphones, audio software), move this right until they match.'),
+            h('div.inline', { style: { gap: '14px', marginTop: '10px' } }, r, label));
+        })()),
       h('div.section', null, h('h3', null, 'Sound'),
         h('div.inline', { style: { gap: '14px' } }, toggle('music', v => Music.setEnabled(v)), h('span.dimtext', null, 'Menu music'), volume()),
         h('div.inline', { style: { gap: '14px', marginTop: '12px' } }, toggle('sounds'), h('span.dimtext', null, 'Sound effects')),

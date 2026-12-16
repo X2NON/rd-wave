@@ -42,7 +42,7 @@ window.WaveViz = (function () {
     let any = false;
     for (let i = 0; i < 4; i++) {
       const target = fresh ? raw[i] : 0;
-      const k = target > sm[i] ? 1 - Math.exp(-dt * 22) : 1 - Math.exp(-dt * 5);
+      const k = target > sm[i] ? 1 - Math.exp(-dt * 70) : 1 - Math.exp(-dt * 6);   // up at once (on the beat), down gently
       sm[i] += (target - sm[i]) * k;
       if (sm[i] > 0.003) any = true;
     }
@@ -58,7 +58,7 @@ window.WaveViz = (function () {
       if (!r) { out.ripX[i] = 9; out.ripA[i] = 0; continue; }
       const s = (now - r.t0) / 1000;
       out.ripX[i] = -2.3 + s * 2.1;                    // left to right across the screen
-      out.ripA[i] = r.a * Math.exp(-s * 0.9) * Math.min(1, s * 8);
+      out.ripA[i] = r.a * Math.exp(-s * 0.9) * Math.min(1, s * 30);
     }
     return out;
   }

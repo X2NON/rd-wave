@@ -243,7 +243,7 @@ namespace RdPlayer
                     }
                     if (cap == null) { Thread.Sleep(30); continue; }
                     cap.Read();
-                    if (now - lastSend >= 33)
+                    if (now - lastSend >= 15)   // about 60 times a second, so a beat shows within a frame
                     {
                         lastSend = now;
                         quietSent = false;
@@ -254,7 +254,7 @@ namespace RdPlayer
                         for (int i = 0; i < 4; i++) b[i] = Math.Round(b[i] + share, 1);
                         onBands(b);
                     }
-                    Thread.Sleep(12);
+                    Thread.Sleep(4);
                 }
             }
             catch (Exception e) { Paths.Log("waves: can't hear the music here, so they move on their own: " + e.Message); }
