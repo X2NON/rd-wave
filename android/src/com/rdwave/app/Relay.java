@@ -60,7 +60,7 @@ final class Relay {
         }, "relay");
         t.setDaemon(true);
         t.start();
-        Log.i(TAG, "listening on " + port);
+        Wlog.i(TAG, "listening on " + port);
     }
 
     // ------------------------------------------------------------------ files that fill while they play (watch together)
@@ -187,7 +187,7 @@ final class Relay {
                 t.setDaemon(true);
                 t.start();
             } catch (IOException e) {
-                Log.w(TAG, "accept: " + e);
+                Wlog.w(TAG, "accept: " + e);
                 return;
             }
         }
@@ -232,7 +232,7 @@ final class Relay {
             try {
                 src.resolve();
             } catch (IOException e) {
-                Log.w(TAG, "resolve: " + e);
+                Wlog.w(TAG, "resolve: " + e);
                 head(out, 502, "Bad Gateway", null, 0);
                 return;
             }
@@ -270,7 +270,7 @@ final class Relay {
         } catch (IOException e) {
             // VLC closed the connection (a seek, or the player closing): nothing to do.
         } catch (Exception e) {
-            Log.w(TAG, "serve: " + e);
+            Wlog.w(TAG, "serve: " + e);
         } finally {
             Net.quiet(client);
         }
@@ -443,10 +443,10 @@ final class Relay {
                     try {
                         n = r.body.read(buf, 0, (int) Math.min(buf.length, to - pos + 1));
                     } catch (java.net.SocketTimeoutException e) {
-                        Log.i(TAG, "boost: the connection stalled");
+                        Wlog.i(TAG, "boost: the connection stalled");
                         break;
                     } catch (IOException e) {
-                        Log.i(TAG, "boost: the connection broke: " + e);
+                        Wlog.i(TAG, "boost: the connection broke: " + e);
                         break;
                     }
                     if (n < 0) break;
@@ -455,7 +455,7 @@ final class Relay {
                     pos += n;
                     // Time spent waiting on the server only: VLC reading slowly (its buffer is full) isn't a slow link.
                     if (readMs > 4000 && to - pos > 2L * SEG && (pos - from) * 1000 / readMs < BOOST_BELOW) {
-                        Log.i(TAG, "boost: one connection gave " + ((pos - from) * 1000 / readMs >> 10) + " KB/s");
+                        Wlog.i(TAG, "boost: one connection gave " + ((pos - from) * 1000 / readMs >> 10) + " KB/s");
                         keptConn = c;
                         kept = r;
                         return pos;
@@ -555,7 +555,7 @@ final class Relay {
                         c.close();
                         mine.set(null);
                         last = new IOException("The server answered " + r.code + " for " + a + "-" + b);
-                        Log.w(TAG, last.getMessage());
+                        Wlog.w(TAG, last.getMessage());
                         if (r.code == 403 || r.code == 404 || r.code == 410) break;   // the link itself is gone
                         pause(attempt);
                         continue;
@@ -569,7 +569,7 @@ final class Relay {
                         s.moved = System.currentTimeMillis();
                     }
                     // Servers that send past the end asked for (to the end of the file) can't take another request on this connection.
-                    if (debug) Log.i(TAG, "stretch at " + (s.start >> 20) + " MB: " + (need >> 10) + " KB, set-up " + (t1 - t0) + " ms, then "
+                    if (debug) Wlog.i(TAG, "stretch at " + (s.start >> 20) + " MB: " + (need >> 10) + " KB, set-up " + (t1 - t0) + " ms, then "
                             + (need * 1000 / Math.max(1, System.currentTimeMillis() - t1) >> 10) + " KB/s");
                     if (r.length > need) src.tails = true;
                     if (!r.reusable || r.length != need) {
@@ -579,7 +579,7 @@ final class Relay {
                     return;
                 } catch (IOException e) {
                     last = e;
-                    if (!stopped) Log.w(TAG, "fill " + s.start + "+" + s.filled + ", try " + (attempt + 1) + ": " + e);
+                    if (!stopped) Wlog.w(TAG, "fill " + s.start + "+" + s.filled + ", try " + (attempt + 1) + ": " + e);
                     if (c != null) c.close();
                     mine.set(null);
                     pause(attempt);

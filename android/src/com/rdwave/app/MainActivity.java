@@ -65,6 +65,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle saved) {
         keepSounds();
         super.onCreate(saved);
+        Wlog.init(this);
         live = this;
         Downloads.get(this).kick();   // downloads the app was closed in the middle of carry on
         boolean debuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
@@ -127,7 +128,7 @@ public class MainActivity extends Activity {
                 t = ins.getSystemWindowInsetTop(); b = ins.getSystemWindowInsetBottom(); l = ins.getSystemWindowInsetLeft(); r = ins.getSystemWindowInsetRight();
             }
             float d = getResources().getDisplayMetrics().density;
-            insetJs = "(function(){var s=document.documentElement.style;s.setProperty('--sat','" + Math.round(t / d) + "px');s.setProperty('--sab','"
+            insetJs = "(function(){if(!document.documentElement)return;var s=document.documentElement.style;s.setProperty('--sat','" + Math.round(t / d) + "px');s.setProperty('--sab','"
                     + Math.round(b / d) + "px');s.setProperty('--sal','" + Math.round(l / d) + "px');s.setProperty('--sar','" + Math.round(r / d) + "px');})()";
             applyInsets();
             return ins;
@@ -135,7 +136,7 @@ public class MainActivity extends Activity {
     }
 
     void applyInsets() {
-        if (insetJs != null) web.evaluateJavascript(insetJs, null);
+        if (insetJs != null && web != null) web.evaluateJavascript(insetJs, null);
     }
 
     @Override
@@ -177,12 +178,13 @@ public class MainActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
-        web.saveState(out);
+        if (web != null) web.saveState(out);
     }
 
     @Override
     public void onBackPressed() {
         // The page decides: close a dialog or title page, go back to Movies, or let the app close.
+        if (web == null) { super.onBackPressed(); return; }
         web.evaluateJavascript("(window.onAndroidBack && window.onAndroidBack()) ? 'yes' : 'no'", new ValueCallback<String>() {
             @Override
             public void onReceiveValue(String v) {
@@ -201,12 +203,22 @@ public class MainActivity extends Activity {
         if (pendingMagnet == null) return;
         String m = JSONObject.quote(pendingMagnet);
         pendingMagnet = null;
-        web.evaluateJavascript("window.onMagnet && window.onMagnet(" + m + ")", null);
+        if (web != null) web.evaluateJavascript("window.onMagnet && window.onMagnet(" + m + ")", null);
     }
 
     // ------------------------------------------------------------------ requests from the page
 
     class Client extends WebViewClient {
+        /** Android ended the page's renderer (it crashed, or the phone needed the memory): open the page again instead of closing RD Wave. */
+        @Override
+        public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail d) {
+            Wlog.w("RDWave.Page", "the page stopped (" + (d != null && d.didCrash() ? "it crashed" : "Android ended it, probably for memory") + "); opening it again");
+            if (view.getParent() instanceof android.view.ViewGroup) ((android.view.ViewGroup) view.getParent()).removeView(view);
+            view.destroy();
+            if (view == web) { web = null; loaded = false; recreate(); }
+            return true;
+        }
+
         @Override
         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
             Uri u = req.getUrl();
@@ -257,7 +269,7 @@ public class MainActivity extends Activity {
                     }
                     part.renameTo(f);
                 }
-            } catch (IOException e) { android.util.Log.w("RDWave", "sounds: " + e); }
+            } catch (IOException e) { Wlog.w("RDWave", "sounds: " + e); }
         }, "rdwave-sounds").start();
     }
 
@@ -411,6 +423,15 @@ public class MainActivity extends Activity {
             requestPermissions(new String[] { "android.permission.RECORD_AUDIO" }, 7);
         }
         @Override public void onPermissionRequestCanceled(android.webkit.PermissionRequest r) { if (micAsk == r) micAsk = null; }
+        /** The page's own errors go into RD Wave's log, for "Report a problem". */
+        @Override public boolean onConsoleMessage(android.webkit.ConsoleMessage m) {
+            if (m.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR) {
+                String t = m.message() == null ? "" : m.message();
+                String src = m.sourceId() == null ? "" : m.sourceId().replaceFirst("^.*/", "");
+                Wlog.w("RDWave.Page", (t.length() > 300 ? t.substring(0, 300) : t) + (src.isEmpty() ? "" : " (" + src + ":" + m.lineNumber() + ")"));
+            }
+            return false;
+        }
     }
 
     @Override public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
@@ -567,7 +588,7 @@ public class MainActivity extends Activity {
         /** Watch together: a piece of the host's video for this phone's copy (base64). */
         @JavascriptInterface
         public void roomWrite(double off, String b64) {
-            try { Rooms.get(MainActivity.this).write(off, b64); } catch (Exception e) { android.util.Log.w(Rooms.TAG, "write: " + e); }
+            try { Rooms.get(MainActivity.this).write(off, b64); } catch (Exception e) { Wlog.w(Rooms.TAG, "write: " + e); }
         }
 
         /** Torrents played directly, without Real-Debrid (Torrent.java): open, status, select, focus, feed, stop.
@@ -585,7 +606,7 @@ public class MainActivity extends Activity {
                 }
                 return Torrents.command(MainActivity.this, cmd, p).toString();
             } catch (Exception e) {
-                android.util.Log.w("RDWave.Torrent", cmd + ": " + e);
+                Wlog.w("RDWave.Torrent", cmd + ": " + e);
                 JSONObject o = new JSONObject();
                 try {
                     o.put("ok", false);
@@ -605,6 +626,54 @@ public class MainActivity extends Activity {
                 @Override
                 public void run() { open(url); }
             });
+        }
+
+        /** "Report a problem": the newest part of RD Wave's log and a line about this phone. The page takes out anything private. */
+        @JavascriptInterface
+        public String report() {
+            JSONObject o = new JSONObject();
+            try {
+                android.app.ActivityManager am = (android.app.ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+                android.app.ActivityManager.MemoryInfo mi = new android.app.ActivityManager.MemoryInfo();
+                am.getMemoryInfo(mi);
+                android.os.StatFs fs = new android.os.StatFs(getFilesDir().getPath());
+                String wv = "";
+                if (Build.VERSION.SDK_INT >= 26) {
+                    android.content.pm.PackageInfo p = WebView.getCurrentWebViewPackage();
+                    if (p != null) wv = " · WebView " + p.versionName;
+                }
+                android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+                o.put("system", "RD Wave " + Wlog.version(MainActivity.this) + " · Android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ") · "
+                    + Build.MANUFACTURER + " " + Build.MODEL + " · " + Build.SUPPORTED_ABIS[0] + " · RAM " + Math.round(mi.totalMem / 1073741824.0) + " GB (" + Math.round(mi.availMem / 1048576.0) + " MB free)"
+                    + " · storage free " + Math.round(fs.getAvailableBytes() / 1073741824.0) + " GB · screen " + dm.widthPixels + "×" + dm.heightPixels + wv);
+                o.put("log", Wlog.recent(256 * 1024));
+            } catch (Exception e) {
+                try { o.put("log", Wlog.recent(256 * 1024)); o.put("system", "Android " + Build.VERSION.RELEASE); } catch (Exception ignored) { }
+            }
+            return o.toString();
+        }
+
+        /** Saves the report the user read and hands it to the app they pick. */
+        @JavascriptInterface
+        public void shareReport(String name, String text) {
+            try {
+                java.io.File d = ReportFiles.dir(MainActivity.this);
+                java.io.File[] old = d.listFiles();
+                if (old != null) for (java.io.File f : old) f.delete();
+                String safe = (name == null ? "RD Wave report" : name).replaceAll("[^A-Za-z0-9 ._-]", "_");
+                if (!safe.endsWith(".txt")) safe += ".txt";
+                java.io.File f = new java.io.File(d, safe);
+                try (java.io.FileOutputStream o = new java.io.FileOutputStream(f)) { o.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)); }
+                final Intent i = new Intent(Intent.ACTION_SEND);
+                i.setType("text/plain");
+                i.putExtra(Intent.EXTRA_STREAM, ReportFiles.uri(f));
+                i.putExtra(Intent.EXTRA_SUBJECT, safe.replaceFirst("\\.txt$", ""));
+                i.setClipData(ClipData.newRawUri("", ReportFiles.uri(f)));
+                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                runOnUiThread(() -> startActivity(Intent.createChooser(i, "Send the report with…").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)));
+            } catch (Exception e) {
+                Wlog.w("RDWave", "report: couldn't share it: " + e);
+            }
         }
 
         @JavascriptInterface

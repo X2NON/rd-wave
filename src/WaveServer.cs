@@ -182,6 +182,7 @@ namespace RdPlayer
                     try
                     {
                         if (parts[0] == "POST" && path == "/pc/room/write") r = await RoomWrite(ns, head, query);
+                        else if (parts[0] == "POST" && path == "/pc/report/save") r = await ReportSave(ns, head, query);
                         else if (parts[0] != "GET" && parts[0] != "HEAD") r = Reply.Error(405, "Only GET is used here.");
                         else r = await Route(path, query);
                     }
@@ -414,6 +415,28 @@ namespace RdPlayer
             return Reply.Ok(Done(null));
         }
 
+        /// <summary>"Report a problem": the report the user read, saved into Downloads.</summary>
+        async Task<Reply> ReportSave(NetworkStream ns, string head, Dictionary<string, string> q)
+        {
+            if (Get(q, "k") != Key) return Reply.Error(403, "This page wasn't opened by RD Wave.");
+            long len;
+            if (!long.TryParse(HeaderValue(head, "Content-Length") ?? "", NumberStyles.Integer, CultureInfo.InvariantCulture, out len) || len < 0 || len > (4 << 20))
+                return Reply.Error(400, "The report is too big.");
+            byte[] body = new byte[len];
+            int got = 0;
+            while (got < len)
+            {
+                int n = await ns.ReadAsync(body, got, (int)len - got);
+                if (n <= 0) break;
+                got += n;
+            }
+            if (got < len) return Reply.Error(400, "The report was cut short.");
+            string f = Report.Save(body, Get(q, "show") != "0");
+            Dictionary<string, object> o = new Dictionary<string, object>();
+            o["name"] = Path.GetFileName(f);
+            return Reply.Ok(o);
+        }
+
         /// <summary>What the page asks of this PC. Runs on the window's thread.</summary>
         Task<object> Pc(string what, Dictionary<string, string> q)
         {
@@ -519,6 +542,8 @@ namespace RdPlayer
                 case "room/social": return e.OnUi<object>(() => e.RoomSocial(Get(q, "kind"), Get(q, "name"), Get(q, "text"), Get(q, "what"), Get(q, "mine") == "1", Get(q, "color"), Get(q, "on")));
                 case "room/panel": return e.OnUi<object>(() => e.RoomPanel(Get(q, "on"), Get(q, "tab"), Get(q, "wide"), Get(q, "focus")));
                 case "room/snap": return e.OnUi<object>(() => e.RoomSnap((int)Num(Get(q, "w"))));
+                case "report": return Task.FromResult<object>(Report.Info());
+                case "log": { string pt = Get(q, "text") ?? ""; Paths.Log("page: " + (pt.Length > 300 ? pt.Substring(0, 300) : pt)); return Task.FromResult<object>(Done(null)); }
                 case "room/log": return e.OnUi<object>(() => { string lt = Get(q, "text") ?? ""; Paths.Log("room: " + (lt.Length > 300 ? lt.Substring(0, 300) : lt)); return Done(null); });
                 case "room/cmd": return e.OnUi<object>(() => e.RoomCommand(Get(q, "cmd"), Num(Get(q, "t")), Get(q, "text")));
                 case "auto":

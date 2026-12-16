@@ -135,6 +135,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        Wlog.init(this);
         live = this;
         debug = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
         prefs = getSharedPreferences("player", MODE_PRIVATE);
@@ -216,7 +217,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
                 }
             }
         } catch (Exception e) {
-            Log.w(TAG, "extra: " + e.getMessage());
+            Wlog.w(TAG, "extra: " + e.getMessage());
         }
         if (link == null || link.isEmpty()) link = url;
         if (wasRoom && growing != null && growing != pendingGrowing) Relay.forget(growing);
@@ -317,7 +318,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         try {
             m = media(url);
         } catch (Exception e) {
-            Log.w(TAG, "open: " + e);
+            Wlog.w(TAG, "open: " + e);
             errorText = "This file isn't on the phone any more.";
             opening = false;
             refreshStatus();
@@ -332,7 +333,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         mp.play();
         opening = true;
         refreshStatus();
-        Log.i(TAG, "open " + (debug || isLocal() ? url : "<link>") + " start=" + startSec + (downloadId != null ? " (download)" : ""));
+        Wlog.i(TAG, "open " + (debug || isLocal() ? url : "<link>") + " start=" + startSec + (downloadId != null ? " (download)" : ""));
         double resume = resumeSec >= 30 ? resumeSec : prefs.getLong(resumeKey, 0) / 1000.0;
         if (resume >= 30 && startSec < 1 && !room) showResume(resume);
     }
@@ -351,7 +352,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         // a torrent played directly is served on this phone already (Torrent.java): no relay in between
         boolean torrent = u.matches("^http://127\\.0\\.0\\.1:\\d+/[0-9a-f]{40}/\\d+/.*");
         if (!torrent && (u.startsWith("http://") || u.startsWith("https://"))) {
-            try { s = Relay.get().wrap(u); } catch (Exception e) { Log.w(TAG, "relay unavailable: " + e); }
+            try { s = Relay.get().wrap(u); } catch (Exception e) { Wlog.w(TAG, "relay unavailable: " + e); }
         }
         return new Media(lib, Uri.parse(s));
     }
@@ -450,7 +451,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         boolean watched = watched();
         if (room) emit("closed", watched, sec);
         savePosition();
-        Log.i(TAG, "closed at " + clock((long) (sec * 1000)) + " of " + clock(length) + (watched ? " (watched)" : ""));
+        Wlog.i(TAG, "closed at " + clock((long) (sec * 1000)) + " of " + clock(length) + (watched ? " (watched)" : ""));
         MainActivity m = MainActivity.live;
         try {
             JSONObject o = new JSONObject();
@@ -464,7 +465,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         if (downloadId != null) {
             String note = Downloads.get(this).played(downloadId, sec, len, watched);
             if (note != null) {
-                Log.i(TAG, "deleted the download after watching");
+                Wlog.i(TAG, "deleted the download after watching");
                 if (m != null) m.js("typeof Host !== 'undefined' && Host.emit({ type: 'toast', text: " + JSONObject.quote(note) + " })");
             }
         }
@@ -502,7 +503,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
                 if (playingSince == 0) { playingSince = SystemClock.uptimeMillis(); if (volScale != 1) setVolume(volScale, false); }
                 else if (duck != 1) mp.setVolume(Math.round(volScale * 100 * duck));   // its sound started afresh: still quieter while someone talks
                 sessionState(true);
-                Log.i(TAG, "playing");
+                Wlog.i(TAG, "playing");
                 break;
             case MediaPlayer.Event.Paused:
                 everShown = true;
@@ -527,7 +528,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
                 opening = false;
                 errorText = isLocal() ? "This file couldn't be played." : "This couldn't be played. The link may have expired; go back and press Play again.";
                 if (nextNote != null && nextSpin) nextNote = null;
-                Log.w(TAG, "error");
+                Wlog.w(TAG, "error");
                 break;
             default:
                 return;
@@ -552,7 +553,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
             long nowMs = System.currentTimeMillis();
             if (debug && nowMs - lastLog > 3000) {
                 lastLog = nowMs;
-                Log.i(TAG, "state playing=" + mp.isPlaying() + " time=" + clock(t) + " length=" + clock(length)
+                Wlog.i(TAG, "state playing=" + mp.isPlaying() + " time=" + clock(t) + " length=" + clock(length)
                         + " ring=" + ring.wanted + " note=" + nextNote + " audio=" + tracks(false) + " subs=" + tracks(true) + " subDelay=" + (mp.getSpuDelay() / 1000));
             }
             if (nowMs - lastSave > 15000) { lastSave = nowMs; savePosition(); }
@@ -612,7 +613,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
             o.put("title", title == null ? "" : title);
             o.put("link", link == null ? "" : link);
             m.js("window.onNextEpisode && window.onNextEpisode(" + o + ")");
-            Log.i(TAG, "next episode asked for");
+            Wlog.i(TAG, "next episode asked for");
         } catch (Exception ignored) { }
     }
 
@@ -624,7 +625,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         refreshStatus();
         ui.removeCallbacks(clearNext);
         if (failed) {
-            Log.i(TAG, "no next episode: " + text);
+            Wlog.i(TAG, "no next episode: " + text);
             ui.postDelayed(clearNext, 6000);
         }
     }
@@ -641,7 +642,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
             knownIntro = range(o.optJSONArray("intro"));
             knownRecap = range(o.optJSONArray("recap"));
         } catch (Exception e) {
-            Log.w(TAG, "skip times: " + e.getMessage());
+            Wlog.w(TAG, "skip times: " + e.getMessage());
         }
     }
 
@@ -663,7 +664,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
                 if (kind == null || to - from < 8 || to - from > 300 || segKinds.contains(kind)) continue;
                 segs.add(new double[] { from, to });
                 segKinds.add(kind);
-                Log.i(TAG, "skip " + kind + " " + clock((long) (from * 1000)) + "-" + clock((long) (to * 1000)) + " (chapter \"" + c.name + "\")");
+                Wlog.i(TAG, "skip " + kind + " " + clock((long) (from * 1000)) + "-" + clock((long) (to * 1000)) + " (chapter \"" + c.name + "\")");
             }
         addKnown("intro", knownIntro);
         addKnown("recap", knownRecap);
@@ -674,7 +675,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         if (length > 0 && r[1] * 1000 > length - 5000) return;
         segs.add(r);
         segKinds.add(kind);
-        Log.i(TAG, "skip " + kind + " " + clock((long) (r[0] * 1000)) + "-" + clock((long) (r[1] * 1000)) + " (intro database)");
+        Wlog.i(TAG, "skip " + kind + " " + clock((long) (r[0] * 1000)) + "-" + clock((long) (r[1] * 1000)) + " (intro database)");
     }
 
     static String kindOf(String name) {
@@ -700,7 +701,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
             skipText.setText(spaced("recap".equals(segKinds.get(now)) ? "Skip Recap" : "Skip Intro"));
             skipBox.setVisibility(View.VISIBLE);
             skipBox.animate().alpha(1).setDuration(250).start();
-            if (debug) Log.i(TAG, "skip button shown for " + segKinds.get(now));
+            if (debug) Wlog.i(TAG, "skip button shown for " + segKinds.get(now));
         } else {
             skipBox.animate().alpha(0).setDuration(400).withEndAction(() -> { if (shownSeg < 0) skipBox.setVisibility(View.GONE); }).start();
         }
@@ -712,7 +713,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         String kind = segKinds.get(shownSeg);
         seekTo((long) (s[1] * 1000));
         osd("recap".equals(kind) ? "Skipped the recap" : "Skipped the intro");
-        Log.i(TAG, "skipped " + kind + " to " + clock((long) (s[1] * 1000)));
+        Wlog.i(TAG, "skipped " + kind + " to " + clock((long) (s[1] * 1000)));
         updateSkip((long) (s[1] * 1000));
     }
 
@@ -879,7 +880,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         if (!readySent && everShown && length > 0) {
             readySent = true;
             if (userPaused && mp.isPlaying()) mp.pause();
-            Log.i(TAG, "room: ready, " + clock(length));
+            Wlog.i(TAG, "room: ready, " + clock(length));
             emit("ready", false, -1);
         }
         boolean waiting = false;
@@ -893,7 +894,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
                 if (!dataWait && !userPaused && mp.isPlaying() && seekWaitByte < 0 && have < Math.min(size, at + guard)) {
                     dataWait = true;
                     mp.pause();
-                    Log.i(TAG, "room: waiting for the video at " + clock(t));
+                    Wlog.i(TAG, "room: waiting for the video at " + clock(t));
                 } else if (dataWait && have >= Math.min(size, at + guard + extra)) {
                     dataWait = false;
                     if (!userPaused) mp.play();
@@ -931,7 +932,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
             TrackPrefs.audioName = desc;
         }
         TrackPrefs.save(this);
-        Log.i(TAG, "remembering " + (subs ? "subtitles " + (id < 0 ? "off" : TrackPrefs.subLang) : "audio " + TrackPrefs.audioLang));
+        Wlog.i(TAG, "remembering " + (subs ? "subtitles " + (id < 0 ? "off" : TrackPrefs.subLang) : "audio " + TrackPrefs.audioLang));
     }
 
     /** The first seconds of a video: the tracks chosen in earlier videos. Tracks can turn up one by one, and the
@@ -946,7 +947,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
                 int id = TrackPrefs.best(list, TrackPrefs.audioLang, TrackPrefs.audioName);
                 if (id >= 0) {
                     if (id != cur) mp.setAudioTrack(id);
-                    if (audioSet != id) Log.i(TAG, "audio " + TrackPrefs.audioLang + " as before (track " + id + ")");
+                    if (audioSet != id) Wlog.i(TAG, "audio " + TrackPrefs.audioLang + " as before (track " + id + ")");
                     audioSet = id;
                 }
             }
@@ -960,7 +961,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
                 int id = TrackPrefs.subsOn ? TrackPrefs.best(list, TrackPrefs.subLang, TrackPrefs.subName) : -1;
                 if (id != -2) {
                     if (id != cur) mp.setSpuTrack(id);
-                    if (subsSet != id) Log.i(TAG, "subtitles " + (id < 0 ? "off" : TrackPrefs.subLang + " (track " + id + ")") + " as before");
+                    if (subsSet != id) Wlog.i(TAG, "subtitles " + (id < 0 ? "off" : TrackPrefs.subLang + " (track " + id + ")") + " as before");
                     subsSet = id;
                 }
             }
@@ -1017,7 +1018,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
             final String why = err;
             ui.post(() -> {
                 if (mp == null || mp.isReleased() || forUrl == null || !forUrl.equals(url)) { onlineBusy = false; return; }
-                if (got == null) { onlineBusy = false; Log.w(TAG, "online subtitles failed: " + why); if (user) osd("Couldn't get those subtitles. Try another."); return; }
+                if (got == null) { onlineBusy = false; Wlog.w(TAG, "online subtitles failed: " + why); if (user) osd("Couldn't get those subtitles. Try another."); return; }
                 final java.util.HashSet<Integer> before = new java.util.HashSet<>();
                 MediaPlayer.TrackDescription[] l0 = mp.getSpuTracks();
                 if (l0 != null) for (MediaPlayer.TrackDescription d : l0) before.add(d.id);
@@ -1033,7 +1034,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
                         if (l != null) for (MediaPlayer.TrackDescription d : l) if (d.id >= 0 && !before.contains(d.id)) { id = d.id; break; }
                         if (id < 0 && ++tries < 40) { ui.postDelayed(this, 100); return; }
                         onlineBusy = false;
-                        if (id < 0) { Log.w(TAG, "online subtitles didn't show up"); if (user) osd("Couldn't add those subtitles."); return; }
+                        if (id < 0) { Wlog.w(TAG, "online subtitles didn't show up"); if (user) osd("Couldn't add those subtitles."); return; }
                         String name = s[0] + " · online";
                         trackNames.put(id, name);
                         onlineTrack.put(i, id);
@@ -1041,7 +1042,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
                         subsSet = id;
                         if (user) { remember(true, id, name); osd("Subtitles: " + name); }
                         else { userSubs = true; osd("Subtitles: " + name + " (this video has none in " + s[0] + ")", 4000); }
-                        Log.i(TAG, "online subtitles " + s[0] + (user ? "" : " (added by itself)") + " for " + s[3] + " (track " + id + ")");
+                        Wlog.i(TAG, "online subtitles " + s[0] + (user ? "" : " (added by itself)") + " for " + s[3] + " (track " + id + ")");
                     }
                 }, 150);
             });
@@ -1101,7 +1102,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
             a.add("--freetype-background-opacity=" + alpha(s.optInt("box", 0), 0));
             a.add("--freetype-background-color=" + rgb(s.optString("boxColor"), 0));
             a.add("--sub-text-scale=" + Math.max(50, Math.min(250, s.optInt("size", 100))));
-        } catch (Exception e) { Log.w(TAG, "subtitle style: " + e); a.clear(); }
+        } catch (Exception e) { Wlog.w(TAG, "subtitle style: " + e); a.clear(); }
         return a;
     }
 
@@ -1125,7 +1126,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         mp.setSpuDelay(subDelayMs * 1000);
         if (delayText != null) delayText.setText(delayLabel(subDelayMs));
         osd("Subtitles " + (subDelayMs == 0 ? "in sync" : delayLabel(subDelayMs).replace(" · ", " ")));
-        Log.i(TAG, "subtitle delay " + subDelayMs + " ms");
+        Wlog.i(TAG, "subtitle delay " + subDelayMs + " ms");
         touch();
     }
 
@@ -1261,7 +1262,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         if (title == null || title.isEmpty()) return;
         if (scaleMode == 0 && cropMode == 0) prefs.edit().remove(pictureKey()).apply();
         else prefs.edit().putString(pictureKey(), ASPECTS[scaleMode] + "|" + CROPS[cropMode]).apply();
-        if (debug) Log.i(TAG, "picture for " + title + ": " + ASPECTS[scaleMode] + " / crop " + CROPS[cropMode]);
+        if (debug) Wlog.i(TAG, "picture for " + title + ": " + ASPECTS[scaleMode] + " / crop " + CROPS[cropMode]);
     }
 
     /** The aspect ratio and crop picked before for this film or show (Default when never changed). */
@@ -1274,7 +1275,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         scaleMode = Math.max(0, a);
         cropMode = Math.max(0, c);
         pictureDue = was || scaleMode != 0 || cropMode != 0;
-        if (debug) Log.i(TAG, "picture as before for " + title + ": " + ASPECTS[scaleMode] + " / crop " + CROPS[cropMode]);
+        if (debug) Wlog.i(TAG, "picture as before for " + title + ": " + ASPECTS[scaleMode] + " / crop " + CROPS[cropMode]);
     }
 
     static double ratio(String r) {
@@ -1298,7 +1299,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         if ("screen".equals(name)) name = String.format(Locale.ROOT, "%.2f:1", sw / (double) Math.max(1, sh)) + " (your screen)";
         if (mp == null || mp.isReleased()) return name;
         View pic = pictureView();
-        if (pic == null) { Log.w(TAG, "crop: no picture view"); return name; }
+        if (pic == null) { Wlog.w(TAG, "crop: no picture view"); return name; }
         if (cropMode == 0) { pic.setScaleX(1); pic.setScaleY(1); return name; }
         org.videolan.libvlc.interfaces.IMedia.VideoTrack vt = mp.getCurrentVideoTrack();
         if (vt == null || vt.width <= 0 || vt.height <= 0 || sw <= 0 || sh <= 0) return name;
@@ -1313,7 +1314,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         pic.setPivotY(pic.getHeight() / 2f);
         pic.setScaleX(zoom);
         pic.setScaleY(zoom);
-        if (debug) Log.i(TAG, "crop " + CROPS[cropMode] + ": zoom " + zoom + " (picture " + vt.width + "x" + vt.height + " sar " + vt.sarNum + "/" + vt.sarDen + ", screen " + sw + "x" + sh + ")");
+        if (debug) Wlog.i(TAG, "crop " + CROPS[cropMode] + ": zoom " + zoom + " (picture " + vt.width + "x" + vt.height + " sar " + vt.sarNum + "/" + vt.sarDen + ", screen " + sw + "x" + sh + ")");
         return name;
     }
 
@@ -1341,7 +1342,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
             });
             session.setActive(true);
             sessionState(false);
-        } catch (Exception e) { Log.w(TAG, "media session: " + e); }
+        } catch (Exception e) { Wlog.w(TAG, "media session: " + e); }
     }
 
     @Override
@@ -1684,7 +1685,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         big.setPadding(0, (int) dp(10), 0, (int) dp(20));
         resumeBox.addView(big);
         LinearLayout row = new LinearLayout(this);
-        row.addView(pill("Continue", true, () -> { mp.setTime((long) (sec * 1000)); Log.i(TAG, "resumed at " + clock((long) (sec * 1000))); hideResume(true); }));
+        row.addView(pill("Continue", true, () -> { mp.setTime((long) (sec * 1000)); Wlog.i(TAG, "resumed at " + clock((long) (sec * 1000))); hideResume(true); }));
         row.addView(pill("From the start", false, () -> hideResume(true)));
         resumeBox.addView(row);
         resumeBox.setVisibility(View.VISIBLE);
@@ -1693,7 +1694,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         resumeBox.animate().alpha(1).translationY(0).setDuration(420).setInterpolator(new DecelerateInterpolator()).start();
         ui.removeCallbacks(resumeTimeout);
         ui.postDelayed(resumeTimeout, 12000);
-        Log.i(TAG, "offered to continue at " + clock((long) (sec * 1000)));
+        Wlog.i(TAG, "offered to continue at " + clock((long) (sec * 1000)));
     }
 
     void hideResume(boolean fade) {

@@ -225,6 +225,7 @@ namespace RdPlayer
             }
             catch (Exception ex) { Paths.Log("page settings: " + ex.Message); }
             web.Source = new Uri(server.Url);
+            Report.WebView = cw.Environment.BrowserVersionString;
             Paths.Log("RD Wave window ready (WebView2 " + cw.Environment.BrowserVersionString + ")");
         }
 

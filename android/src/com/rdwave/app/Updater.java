@@ -113,7 +113,7 @@ final class Updater {
             set("installing", null);
             install(c, apk);
         } catch (Exception e) {
-            Log.w(TAG, "update failed", e);
+            Wlog.w(TAG, "update failed", e);
             apk.delete();
             String m = e.getMessage();
             // its own reasons end in a full stop; anything else is the connection's

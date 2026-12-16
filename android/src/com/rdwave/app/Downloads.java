@@ -155,7 +155,7 @@ final class Downloads {
                 items.add(it);
             }
         } catch (Exception e) {
-            Log.w(TAG, "list: " + e);
+            Wlog.w(TAG, "list: " + e);
         }
     }
 
@@ -170,7 +170,7 @@ final class Downloads {
             try (FileOutputStream out = new FileOutputStream(tmp)) { out.write(o.toString().getBytes(StandardCharsets.UTF_8)); out.getFD().sync(); }
             if (!tmp.renameTo(store)) throw new IOException("couldn't replace the list");
         } catch (Exception e) {
-            Log.w(TAG, "save: " + e);
+            Wlog.w(TAG, "save: " + e);
         }
     }
 
@@ -465,7 +465,7 @@ final class Downloads {
                         it.state = "done";
                         it.message = null;
                         it.finished = System.currentTimeMillis();
-                        Log.i(TAG, "done: " + it.name + " (" + it.size + " bytes)");
+                        Wlog.i(TAG, "done: " + it.name + " (" + it.size + " bytes)");
                         DownloadService.finished(it.title.isEmpty() ? it.name : it.title, it.id.hashCode());
                     } else {
                         it.state = "error";
@@ -473,7 +473,7 @@ final class Downloads {
                     }
                 }
             } catch (Throwable e) {
-                Log.w(TAG, "download: " + e);
+                Wlog.w(TAG, "download: " + e);
                 close();
                 synchronized (Downloads.this) {
                     if (stopped && endState != null) { it.state = endState; it.message = endMessage; }
@@ -532,7 +532,7 @@ final class Downloads {
                 try {
                     pfd = openRw(it.uri);
                 } catch (Exception e) {
-                    Log.i(TAG, "the file went away (" + e + "); starting it again");
+                    Wlog.i(TAG, "the file went away (" + e + "); starting it again");
                     synchronized (Downloads.this) { it.uri = null; it.restart(); }
                 }
             }
@@ -585,7 +585,7 @@ final class Downloads {
                 } catch (IOException e) {
                     synchronized (this) { taken.clear(p); }
                     if (stopped) return;
-                    Log.i(TAG, "piece " + p + ": " + e);
+                    Wlog.i(TAG, "piece " + p + ": " + e);
                     if (++fails >= TRIES) { stop("error", say(e)); return; }
                     try { Thread.sleep(Math.min(30000, 1500L << fails)); } catch (InterruptedException ie) { return; }
                 }
@@ -766,7 +766,7 @@ final class Downloads {
             v.put(MediaStore.MediaColumns.IS_PENDING, on ? 1 : 0);
             app.getContentResolver().update(Uri.parse(uri), v, null, null);
         } catch (Exception e) {
-            Log.w(TAG, "pending: " + e);
+            Wlog.w(TAG, "pending: " + e);
         }
     }
 
@@ -783,16 +783,16 @@ final class Downloads {
                         ContentValues v = new ContentValues();
                         v.put(MediaStore.MediaColumns.IS_PENDING, 0);
                         v.put(MediaStore.MediaColumns.IS_TRASHED, 1);
-                        if (cr.update(u, v, null, null) > 0) { Log.i(TAG, "to the trash: " + uri); return; }
+                        if (cr.update(u, v, null, null) > 0) { Wlog.i(TAG, "to the trash: " + uri); return; }
                     } catch (Exception e) {
-                        Log.i(TAG, "trash: " + e);
+                        Wlog.i(TAG, "trash: " + e);
                     }
                 }
                 cr.delete(u, null, null);
-            } else if (!new File(uri).delete()) Log.w(TAG, "couldn't delete " + uri);
-            Log.i(TAG, "deleted: " + uri);
+            } else if (!new File(uri).delete()) Wlog.w(TAG, "couldn't delete " + uri);
+            Wlog.i(TAG, "deleted: " + uri);
         } catch (Exception e) {
-            Log.w(TAG, "delete: " + e);
+            Wlog.w(TAG, "delete: " + e);
         }
     }
 

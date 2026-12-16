@@ -1,0 +1,93 @@
+package com.rdwave.app;
+
+import android.content.Context;
+import android.os.Build;
+import android.util.Log;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.RandomAccessFile;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * RD Wave's own log: what goes to Android's log also goes to files/log.txt, which outlives a crash or a restart,
+ * so "Report a problem" has something to send. Never pass tokens or download links here.
+ */
+final class Wlog {
+    private Wlog() { }
+
+    private static File file;
+    private static final List<String> early = new ArrayList<>();
+    private static final SimpleDateFormat when = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US);
+    private static final long MAX = 512 * 1024;
+
+    /** Called once from each entry point (page, player, downloads). Also writes crashes down before Android ends the app. */
+    static synchronized void init(Context c) {
+        if (file != null) return;
+        file = new File(c.getApplicationContext().getFilesDir(), "log.txt");
+        for (String l : early) write(l);
+        early.clear();
+        final Thread.UncaughtExceptionHandler before = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+            try { line("crash", "on " + t.getName() + ": " + Log.getStackTraceString(e)); } catch (Throwable ignored) { }
+            if (before != null) before.uncaughtException(t, e);
+        });
+        line("app", "started RD Wave " + version(c) + " on Android " + Build.VERSION.RELEASE + " (" + Build.MANUFACTURER + " " + Build.MODEL + ")");
+    }
+
+    static String version(Context c) {
+        try {
+            android.content.pm.PackageInfo p = c.getPackageManager().getPackageInfo(c.getPackageName(), 0);
+            return p.versionName + " (" + (Build.VERSION.SDK_INT >= 28 ? p.getLongVersionCode() : p.versionCode) + ")";
+        } catch (Exception e) { return "?"; }
+    }
+
+    static int i(String tag, String m) { line(tag, m); return Log.i(tag, m); }
+    static int d(String tag, String m) { return Log.d(tag, m); }
+    static int w(String tag, String m) { line(tag, "warning: " + m); return Log.w(tag, m); }
+    static int w(String tag, String m, Throwable e) { line(tag, "warning: " + m + " " + e); return Log.w(tag, m, e); }
+    static int e(String tag, String m) { line(tag, "error: " + m); return Log.e(tag, m); }
+    static int e(String tag, String m, Throwable e) { line(tag, "error: " + m + "\n" + Log.getStackTraceString(e)); return Log.e(tag, m, e); }
+
+    private static synchronized void line(String tag, String m) {
+        String t = tag.replaceFirst("^RDWave\\.?", "").toLowerCase(Locale.US);
+        String l = when.format(new Date()) + " " + (t.isEmpty() ? "app" : t) + ": " + m + "\n";
+        if (file == null) { if (early.size() < 200) early.add(l); return; }
+        write(l);
+    }
+
+    private static void write(String l) {
+        try {
+            if (file.length() > MAX) {   // keep the newer half
+                byte[] keep = tail(MAX / 2);
+                try (FileOutputStream o = new FileOutputStream(file, false)) { o.write(keep); }
+            }
+            try (FileOutputStream o = new FileOutputStream(file, true)) { o.write(l.getBytes(StandardCharsets.UTF_8)); }
+        } catch (Exception ignored) { }
+    }
+
+    private static byte[] tail(long n) throws Exception {
+        try (RandomAccessFile r = new RandomAccessFile(file, "r")) {
+            long len = r.length(), from = Math.max(0, len - n);
+            byte[] b = new byte[(int) (len - from)];
+            r.seek(from);
+            r.readFully(b);
+            return b;
+        }
+    }
+
+    /** The newest part of the log, for a report. */
+    static synchronized String recent(int bytes) {
+        if (file == null || !file.exists()) return "";
+        try {
+            String s = new String(tail(bytes), StandardCharsets.UTF_8);
+            int nl = s.indexOf('\n');
+            return file.length() > bytes && nl >= 0 ? s.substring(nl + 1) : s;
+        } catch (Exception e) { return ""; }
+    }
+}

@@ -34,7 +34,7 @@ public class DownloadService extends Service {
             c.startForegroundService(new Intent(c, DownloadService.class));
         } catch (Exception e) {
             // Android won't start it from the background; it starts next time RD Wave is open
-            Log.w(Downloads.TAG, "service: " + e);
+            Wlog.w(Downloads.TAG, "service: " + e);
         }
     }
 
@@ -122,13 +122,14 @@ public class DownloadService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        Wlog.init(this);
         live = this;
         channels(this);
         try {
             if (Build.VERSION.SDK_INT >= 29) startForeground(ID, build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
             else startForeground(ID, build());
         } catch (Exception e) {
-            Log.w(Downloads.TAG, "foreground: " + e);
+            Wlog.w(Downloads.TAG, "foreground: " + e);
         }
         PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
         wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RDWave:download");

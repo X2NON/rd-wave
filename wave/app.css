@@ -354,6 +354,16 @@ body.layered #spine { opacity: .35; }
 #modal .box { width: min(460px, 100%); padding: 26px; }
 #modal h2 { margin: 0 0 8px; font-weight: 300; font-size: 22px; }
 #modal p { margin: 0 0 18px; color: var(--dim); line-height: 1.5; word-break: break-word; }
+#modal .box.rp { width: min(760px, 100%); max-height: calc(100vh - 40px); overflow: auto; }
+.rp-what { width: 100%; box-sizing: border-box; min-height: 92px; resize: vertical; font: inherit; line-height: 1.5; }
+.rp-opt { gap: 10px; margin: 12px 0 4px; align-items: center; cursor: pointer; }
+.rp-opt input { width: 18px; height: 18px; flex: none; accent-color: rgb(var(--glow)); }
+.rp-more summary { cursor: pointer; color: var(--dim); margin: 10px 0 0; font-size: 14px; }
+.rp-size { margin-left: 6px; font-size: 12px; }
+.rp-prev { width: 100%; box-sizing: border-box; height: 260px; margin-top: 8px; resize: vertical; white-space: pre; overflow: auto; font: 12px/1.45 ui-monospace, Consolas, "Cascadia Mono", monospace; }
+@media (max-width: 760px) { .rp-prev { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; } #modal .box.rp { padding: 20px 18px; } }
+.rp-note { min-height: 18px; margin: 12px 0 6px; font-size: 13px; line-height: 1.5; color: var(--dim); }
+.rp-where { font-size: 12px; margin-bottom: 14px; line-height: 1.5; }
 #modal .acts { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; }
 #modal .pick { display: flex; flex-direction: column; gap: 6px; max-height: 50vh; overflow-y: auto; margin-bottom: 16px; }
 

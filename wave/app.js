@@ -2128,6 +2128,7 @@ const ICON = {
   broadcast: '<circle cx="12" cy="12" r="2"/><path d="M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7M5.6 5.6a9 9 0 0 0 0 12.8M18.4 5.6a9 9 0 0 1 0 12.8"/>',
   upload: '<path d="M12 19V8m-5 5 5-5 5 5M5 4h14"/>',
   find: '<circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/>',
+  flag: '<path d="M6 21V4.5M6 4.5h11.5l-2.5 4 2.5 4H6"/>',
   mic: '<rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v2.5"/>',
   micoff: '<path d="M15 9.5V6.5a3 3 0 0 0-5.6-1.5M9 9v2.5a3 3 0 0 0 4.6 2.5M5.5 11.5a6.5 6.5 0 0 0 10.6 5M18.5 11.5a6.4 6.4 0 0 1-.5 2.5M12 18v2.5M4 4l16 16"/>',
   phone: '<path d="M4 15.5c4.8-4.6 11.2-4.6 16 0l-2.4 2.6-3.1-1.6v-2.4a9.5 9.5 0 0 0-5 0v2.4l-3.1 1.6Z"/>'
@@ -3489,6 +3490,7 @@ function viewSettings() {
     Host.kind !== 'web' ? h('div.section', null, h('h3', null, 'Advanced'),
       h('div.dimtext', null, h('b', null, 'Upload limit for helping others in rooms'), ' · RD Wave measures how fast your connection can send during the first seconds of sending, then uses at most this much of it, so your browsing and calls stay smooth.'),
       h('div', { style: { marginTop: '12px' } }, shareCap())) : null,
+    typeof Report !== 'undefined' && Report.can() ? Report.section() : null,
     aboutSection()));
 }
 

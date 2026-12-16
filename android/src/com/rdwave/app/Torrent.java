@@ -76,7 +76,7 @@ final class Torrents {
 
     static byte[] peerId() { return peerId; }
 
-    static void log(String m) { Log.i(TAG, m); }
+    static void log(String m) { Wlog.i(TAG, m); }
 
     static void spawn(Runnable fn, String name) {
         Thread t = new Thread(fn, name);

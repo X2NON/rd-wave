@@ -61,5 +61,11 @@
             android:name=".DownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <!-- "Report a problem": the saved report, shared with an app the user picks -->
+        <provider
+            android:name=".ReportFiles"
+            android:authorities="com.rdwave.app.reports"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

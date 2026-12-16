@@ -141,7 +141,7 @@ final class Rooms {
             }
             main.postDelayed(() -> {   // the player lets go of it a moment after closing
                 try { reader.close(); } catch (IOException ignored) { }
-                if (!file.delete()) Log.w(TAG, "couldn't delete the room copy");
+                if (!file.delete()) Wlog.w(TAG, "couldn't delete the room copy");
             }, 1500);
         }
     }
@@ -260,7 +260,7 @@ final class Rooms {
                     return ok(o);
                 }
                 case "room/snap": return ok(snap((int) num(u, "w")));
-                case "room/log": { String lt = u.getQueryParameter("text"); android.util.Log.i("RDWaveRoom", lt == null ? "" : lt.length() > 300 ? lt.substring(0, 300) : lt); return ok(new JSONObject()); }
+                case "room/log": { String lt = u.getQueryParameter("text"); Wlog.i("RDWaveRoom", lt == null ? "" : lt.length() > 300 ? lt.substring(0, 300) : lt); return ok(new JSONObject()); }
                 case "room/cmd": return ok(cmd(u.getQueryParameter("cmd"), num(u, "t"), u.getQueryParameter("text")));
                 case "resume": {
                     Downloads.Item it = item(u.getQueryParameter("path"));
@@ -272,7 +272,7 @@ final class Rooms {
         } catch (Problem p) {
             return MainActivity.text(400, p.getMessage());
         } catch (Exception e) {
-            Log.w(TAG, path + ": " + e);
+            Wlog.w(TAG, path + ": " + e);
             String m = e.getMessage();
             return MainActivity.text(500, m != null && !m.isEmpty() ? m : "Something went wrong (" + e.getClass().getSimpleName() + ").");
         }
@@ -448,7 +448,7 @@ final class Rooms {
             key = m.find() ? "https://real-debrid.com/d/" + m.group(1) : target;
         }
         Downloads.Item it = Downloads.get(app).forRoom(target, file, key, title, size);
-        Log.i(TAG, "getting " + it.name);
+        Wlog.i(TAG, "getting " + it.name);
         o.put("path", "dl:" + it.id);
         o.put("name", it.name);
         o.put("size", it.size > 0 ? it.size : size);
@@ -470,7 +470,7 @@ final class Rooms {
                 throw new Problem("There isn't room on your phone for the host's video: it needs " + Downloads.bytes(size) + " and has " + Downloads.bytes(free) + " free.");
             room = new RoomFile(dir, Downloads.safeName(name), size);
         }
-        Log.i(TAG, "receiving " + room.name + " (" + Downloads.bytes(size) + ")");
+        Wlog.i(TAG, "receiving " + room.name + " (" + Downloads.bytes(size) + ")");
         JSONObject o = new JSONObject();
         o.put("path", room.file.getAbsolutePath());
         return o;
@@ -522,7 +522,7 @@ final class Rooms {
         if (r == null) throw new Problem("Not in a room.");
         String url = Relay.get().wrapGrowing(r, r.name);
         open(url, title == null || title.isEmpty() ? r.name : title, label, true, r);
-        Log.i(TAG, "playing the host's video");
+        Wlog.i(TAG, "playing the host's video");
         return new JSONObject();
     }
 
@@ -578,7 +578,7 @@ final class Rooms {
             channels.clear();
             readers.clear();
         }
-        Log.i(TAG, "left");
+        Wlog.i(TAG, "left");
     }
 
     /** The room tells the player what everyone is doing (play, pause, seek, rate, note, close) and hears where it is. */
@@ -601,7 +601,7 @@ final class Rooms {
                 }
                 out.set(o);
             } catch (Exception e) {
-                Log.w(TAG, "cmd: " + e);
+                Wlog.w(TAG, "cmd: " + e);
             } finally {
                 done.countDown();
             }
