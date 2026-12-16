@@ -6,6 +6,7 @@ setup/obj/
 android/vendor/libvlc-3.7.8/x/
 # never commit signing keys or local settings
 *.keystore
+keys.local.json
 *.jks
 .claude/
 node_modules/

@@ -2484,7 +2484,7 @@ const App = {
     document.querySelectorAll('.cat').forEach(b => b.classList.toggle('on', b.dataset.cat === id));
     document.body.dataset.cat = id;   // a phone's bottom bar has no Sources: Settings lights up for it
     const stage = $('#stage');
-    stage.innerHTML = '';
+    for (const c of [...stage.children]) if (!c.classList.contains('tn-dock')) c.remove();   // a room's music player stays (moving it would restart the song)
     stage.scrollTop = 0;
     const view = ({ search: viewSearch, movies: () => viewCatalog('movie'), series: () => viewCatalog('series'), rd: viewRD, downloads: viewDownloads, together: () => Room.view(), sources: viewSources, settings: viewSettings })[id]();
     stage.append(view);

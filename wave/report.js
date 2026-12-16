@@ -1,10 +1,14 @@
 'use strict';
 /* "Report a problem": what went wrong in the user's words, a line about this device, a few settings and the newest part
    of RD Wave's log, with keys, tokens, links, addresses, e-mails and the user's name taken out. Nothing leaves without
-   the user reading it first: they can change any of it, then open it on GitHub or save it / share it with an app. */
+   the user reading it first: they can change any of it, then send it to the developer, open it on GitHub, or save it / share it with an app. */
 
 const Report = {
   repo: 'https://github.com/X2NON/rd-wave',
+  // reports sent from the app go to the developer's inbox through Web3Forms: this key names that inbox
+  // without saying what it is (the address itself is in no file and no build)
+  sendKey: CFG.reportKey || '',
+  sendUrl: CFG.reportUrl || 'https://api.web3forms.com/submit',
   can() { return Host.kind === 'pc' || (Host.kind === 'android' && Host.android && !!Host.android.report); },
 
   /** Everything the page keeps that is private: the exact values are taken out of the log wherever they appear. */
@@ -115,6 +119,22 @@ const Report = {
     return url(n);
   },
 
+  /** Sends the report to the developer's inbox (privately; nobody else sees it). reply: an address to answer, if given. */
+  async send(text, what, reply) {
+    if (!this.sendKey) throw new Error('Sending isn\'t set up in this RD Wave. Save the report instead.');
+    const max = 60000;   // the newest part of the log, if it's very long
+    const body = text.length > max ? text.slice(0, text.indexOf('\nLOG (') + 1 || 2000) + '\n[… older log lines left out …]\n' + text.slice(-(max - 4000)) : text;
+    const first = ((what || '').trim().split('\n')[0] || 'Something went wrong').slice(0, 70);
+    const data = { access_key: this.sendKey, subject: 'RD Wave report: ' + first, from_name: 'RD Wave ' + (CFG.version || '') + (Host.kind === 'android' ? ' (Android)' : ' (PC)'), message: body, botcheck: '' };
+    if (reply && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(reply.trim())) data.email = reply.trim();
+    let r;
+    try { r = await fetch(this.sendUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(data) }); }
+    catch (e) { throw new Error('Couldn\'t reach the report service. Check the internet, or save the report and send it yourself.'); }
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.success === false) throw new Error('The report service said no' + (j.message ? ': ' + String(j.message).slice(0, 120) : ' (' + r.status + ')') + '. Save the report and send it yourself instead.');
+    return true;
+  },
+
   async save(text, show) {
     if (Host.kind === 'android') { Host.android.shareReport(this.fileName(), text); return null; }
     const r = await fetch('/pc/report/save?k=' + encodeURIComponent(Host.key) + '&show=' + (show ? 1 : 0), { method: 'POST', body: new Blob([text], { type: 'text/plain;charset=utf-8' }) });
@@ -151,7 +171,21 @@ const Report = {
         return { text: v, r: { head, log: log.trimEnd() } };
       };
       const need = () => { if (what.value.trim().length >= 3) return true; what.focus(); note.textContent = 'Write a few words about what went wrong first.'; note.style.color = 'var(--bad)'; return false; };
-      const gh = btn('primary', 'link', 'Open on GitHub', async () => {
+      const reply = h('input.field.f.rp-reply', { type: 'email', maxlength: 120, placeholder: 'Your e-mail, if you\'d like an answer (optional)', autocomplete: 'email' });
+      let sent = false;
+      const send = this.sendKey ? btn('primary', 'upload', 'Send to the developer', async () => {
+        if (!need() || sent) return;
+        send.disabled = true;
+        note.style.color = '';
+        note.textContent = 'Sending…';
+        try {
+          await this.send(current().text, what.value, reply.value);
+          sent = true;
+          note.textContent = 'Sent. Thank you: the developer will read it' + (reply.value.trim() ? ' and can answer you by e-mail.' : '.');
+          send.querySelector('span').textContent = 'Sent';
+        } catch (e) { send.disabled = false; note.style.color = 'var(--bad)'; note.textContent = e.message; }
+      }) : null;
+      const gh = btn(this.sendKey ? 'quiet' : 'primary', 'link', 'Open on GitHub', async () => {
         if (!need()) return;
         const c = current();
         let saved = null;
@@ -177,14 +211,17 @@ const Report = {
         h('label.inline.rp-opt', null, names, h('span.dimtext', null, 'Include the names of files and videos (helps when the problem is with one video)')),
         h('details.rp-more', null, h('summary', null, 'What gets sent ', size), prev),
         note,
-        h('div.faint.rp-where', null, 'On GitHub everyone can read reports, and you need a free GitHub account. ' + (phone ? 'Sharing' : 'Saving') + ' it instead lets you send it privately.'),
-        h('div.acts', null, btn('quiet', null, 'Close', () => done(null)), keep, gh));
+        this.sendKey ? reply : null,
+        h('div.faint.rp-where', null, this.sendKey
+          ? 'Send to the developer: it goes privately, only they read it. On GitHub everyone can read reports, and you need a free GitHub account.'
+          : 'On GitHub everyone can read reports, and you need a free GitHub account. ' + (phone ? 'Sharing' : 'Saving') + ' it instead lets you send it privately.'),
+        h('div.acts', null, btn('quiet', null, 'Close', () => done(null)), gh, keep, send));
     });
   },
 
   section() {
     return h('div.section', null, h('h3', null, 'Report a problem'),
-      h('div.dimtext', null, 'Something not working? Describe it and RD Wave puts together a report with its recent log, private details taken out. You read it first, then open it on GitHub or ' + (Host.kind === 'android' ? 'share it with any app' : 'save it to send yourself') + '.'),
+      h('div.dimtext', null, 'Something not working? Describe it and RD Wave puts together a report with its recent log, private details taken out. You read it first, then ' + (Report.sendKey ? 'send it to the developer, ' : '') + 'open it on GitHub or ' + (Host.kind === 'android' ? 'share it with any app' : 'save it to send yourself') + '.'),
       h('div.inline', { style: { gap: '10px', marginTop: '12px' } }, btn('', 'flag', 'Report a problem', () => Report.open())));
   }
 };

@@ -125,6 +125,30 @@ const Tunes = {
     });
   },
 
+  /** Searching for songs: YouTube's own search (the Data API), needing the app's key; links work without it. */
+  searchKey() { return CFG.ytKey || ''; },
+  async search(q) {
+    if (!this.searchKey()) throw new Error('Searching isn\'t set up in this RD Wave yet. Paste a link from YouTube Music instead (Share → Copy link).');
+    const u = (CFG.ytApi || 'https://www.googleapis.com/youtube/v3') + '/search?part=snippet&type=video&videoEmbeddable=true&videoCategoryId=10&maxResults=15&q=' + encodeURIComponent(q) + '&key=' + encodeURIComponent(this.searchKey());
+    let r;
+    try { r = await fetch(u); } catch (e) { throw new Error('YouTube can\'t be reached from this device.'); }
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      const why = j.error && j.error.errors && j.error.errors[0] && j.error.errors[0].reason;
+      throw new Error(why === 'quotaExceeded' || why === 'dailyLimitExceeded' ? 'Today\'s searches are used up (YouTube allows RD Wave about 100 a day). Paste a link instead; searching works again tomorrow.' : 'YouTube\'s search didn\'t work (' + (why || r.status) + '). Paste a link instead.');
+    }
+    const plain = t => { const d = document.createElement('textarea'); d.innerHTML = String(t || ''); return d.value; };
+    return (j.items || []).filter(x => x.id && TUNES_ID.test(x.id.videoId)).map(x => ({
+      id: x.id.videoId, t: plain(x.snippet.title).slice(0, 120), a: plain(x.snippet.channelTitle).replace(/ - Topic$/, '').slice(0, 60),
+      img: x.snippet.thumbnails && x.snippet.thumbnails.default && x.snippet.thumbnails.default.url
+    }));
+  },
+  /** Adds songs already looked up (a search result). */
+  addFound(items, next) {
+    this.tell('add', { items: items.map(x => ({ id: x.id, t: x.t, a: x.a })), next: !!next });
+    toast('“' + (items[0].t || 'The song') + '”' + (next ? ' will play next.' : ' added.'));
+  },
+
   /** Adds what a link points at (wholeList: a song's playlist too). Titles are looked up here, then the host gets them. */
   async addLink(raw, wholeList, next) {
     const p = this.parse(raw);
@@ -308,11 +332,13 @@ const Tunes = {
   /** Out of the room: the music stops here. */
   reset() {
     this.list = []; this.lv = 0; this.i = 0; this.on = false; this.pos = 0; this.ver = 0; this.H = null; this.sentLv = 0;
-    this.err = ''; this.errId = ''; this.busy = ''; this.radio = false; this.radioBusy = false; this.radioAt = 0;
+    this.err = ''; this.errId = ''; this.busy = ''; this.found = null; this.draft = ''; this.radio = false; this.radioBusy = false; this.radioAt = 0;
     clearInterval(this.timer); this.timer = 0;
     try { this.yt && this.yt.destroy(); } catch (e) { /* gone */ }
     this.yt = null; this.ready = false; this.loadedId = '';
     if (this.dock) { this.dock.remove(); this.dock = null; }
+    if (this.ro) { this.ro.disconnect(); this.ro = null; }
+    this.placed = '';
     this.quietMenu(false);
     this.refresh();
   },
@@ -341,8 +367,9 @@ const Tunes = {
     const frame = pc ? h('iframe', { src: TUNES_FRAME + '/yt.html?o=' + encodeURIComponent(location.origin), allow: 'autoplay; encrypted-media', title: 'YouTube' }) : null;
     this.dock = h('div.tn-dock', null, h('div.tn-frame', null, frame || h('div', { id: 'tn-player' })),
       h('button.tn-go.f', { title: 'The room\'s music', onclick: () => App.setCat('together'), html: icon('music') }));
-    document.body.append(this.dock);
+    (document.getElementById('stage') || document.body).append(this.dock);   // in the page's scrolling: it moves with the page
     this.timer = setInterval(() => this.tick(), 400);
+    this.watchLayout();
     const events = {
       onReady: () => { this.ready = true; this.yt.setVolume(this.vol()); this.follow(); },
       onStateChange: e => this.onState(e.data),
@@ -429,25 +456,35 @@ const Tunes = {
     this.place();
     this.drawTime();
   },
+  /** On the Together page the player sits over its place, inside the page's scrolling area, so it scrolls with the page
+      by itself; anywhere else it's small in a corner. */
   place() {
     const d = this.dock;
     if (!d) return;
     const slot = document.querySelector('.tn-slot');
     const stage = document.getElementById('stage');
-    const layered = document.body.classList.contains('layered');
-    let r = slot && slot.isConnected ? slot.getBoundingClientRect() : null;
-    if (r && (!r.width || !r.height)) r = null;
-    d.classList.toggle('mini', !r);
-    d.classList.toggle('away', layered || !this.list.length);
-    if (r) {
-      const sr = stage ? stage.getBoundingClientRect() : { top: 0, bottom: innerHeight };
-      Object.assign(d.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px', right: '', bottom: '' });
-      const top = Math.max(0, sr.top - r.top), bot = Math.max(0, r.bottom - sr.bottom);
-      d.style.clipPath = top || bot ? 'inset(' + top + 'px 0 ' + bot + 'px 0)' : '';
-      d.style.visibility = top + bot >= r.height ? 'hidden' : '';
-    } else {
-      Object.assign(d.style, { left: '', top: '', width: '', height: '', right: '', bottom: '', clipPath: '', visibility: '' });
+    if (stage && d.parentNode !== stage && !this.yt) stage.append(d);
+    let at = null;
+    if (slot && slot.isConnected && slot.offsetWidth && stage) {
+      at = { x: 0, y: 0 };
+      for (let el = slot; el && el !== stage; el = el.offsetParent) {
+        if (!el.offsetParent && el !== stage) { at = null; break; }
+        at.x += el.offsetLeft; at.y += el.offsetTop;
+      }
     }
+    d.classList.toggle('mini', !at);
+    d.classList.toggle('away', document.body.classList.contains('layered') || !this.list.length);
+    const want = at ? [at.x + 'px', at.y + 'px', slot.offsetWidth + 'px', slot.offsetHeight + 'px'] : ['', '', '', ''];
+    const key = want.join(',');
+    if (key === this.placed) return;
+    this.placed = key;
+    Object.assign(d.style, { left: want[0], top: want[1], width: want[2], height: want[3] });
+  },
+  watchLayout() {
+    if (this.ro || typeof ResizeObserver === 'undefined') return;
+    this.ro = new ResizeObserver(() => this.place());   // the card grew or shrank (a note, the results): the player follows at once
+    const v = document.querySelector('.view.together');
+    if (v) this.ro.observe(v);
   },
 
   // ---------------------------------------------------------------- the Together page
@@ -455,15 +492,34 @@ const Tunes = {
   /** The music card in the room's lobby. */
   view() {
     const s = Room.s;
-    const input = h('input.field.tn-in', { placeholder: 'Paste a YouTube Music or YouTube link: a song, album or playlist', 'data-key': 'tunes-link', autocomplete: 'off', spellcheck: false,
+    const canSearch = !!this.searchKey();
+    const input = h('input.field.tn-in', { placeholder: canSearch ? 'Search for a song, or paste a YouTube Music link' : 'Paste a YouTube Music or YouTube link: a song, album or playlist', 'data-key': 'tunes-link', autocomplete: 'off', spellcheck: false, enterkeyhint: canSearch ? 'search' : 'done',
       onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); go(false); } },
       oninput: e => { this.draft = e.target.value; drawChoice(); } });
     input.value = this.draft || '';   // the page is rebuilt when someone joins: what you pasted stays
     const choice = h('div.tn-choice');
+    const found = h('div.tn-found');
+    const showFound = (list, q) => {
+      found.innerHTML = '';
+      if (!list) return;
+      if (!list.length) { found.append(h('div.dimtext', null, 'Nothing found for “' + q + '” that can play outside YouTube.')); return; }
+      found.append(h('div.tn-fhead', null, h('span.dimtext', null, 'Results for “' + q + '”'), h('button.btn.quiet.f', { 'data-key': 'tn-fclose', onclick: () => { this.found = null; showFound(null); } , html: '<span>Close</span>' })));
+      list.forEach((x, n) => found.append(h('div.tn-row', null,
+        h('button.tn-pick.f', { 'data-key': 'tn-f' + n, title: 'Add it to the queue', onclick: () => this.addFound([x], false) },
+          h('img', { src: x.img || 'https://i.ytimg.com/vi/' + x.id + '/default.jpg', alt: '', loading: 'lazy' }),
+          h('span.tn-tt', null, h('b', null, x.t), h('i', null, x.a))),
+        h('button.btn.icon.quiet.f', { 'data-key': 'tn-fa' + n, title: 'Add to the queue', onclick: () => this.addFound([x], false), html: icon('plus') }),
+        h('button.btn.icon.quiet.f', { 'data-key': 'tn-fn' + n, title: 'Play it next', onclick: () => this.addFound([x], true), html: icon('next') }))));
+    };
     const go = (next, whole) => {
       const v = input.value.trim();
       if (!v || this.busy) return;
       const p = this.parse(v);
+      if (!p && !/^(https?:|www\.|youtu)/i.test(v)) {   // words: a search
+        this.setBusy('Searching…');
+        this.search(v).then(list => { this.setBusy(''); this.found = { q: v, list }; showFound(list, v); }).catch(e => { this.setBusy(''); fail(e); });
+        return;
+      }
       if (p && p.v && p.list && whole === undefined) { drawChoice(true); return; }
       this.addLink(v, !!whole, next).then(() => { input.value = ''; this.draft = ''; drawChoice(); }).catch(e => { this.setBusy(''); fail(e); });
     };
@@ -485,15 +541,20 @@ const Tunes = {
           h('div.tn-ctl'),
           h('label.tn-vol', null, h('span.dimtext', null, 'Volume here'), h('input.range', { type: 'range', min: '0', max: '100', value: String(this.vol()), 'aria-label': 'Music volume on this device', 'data-key': 'tn-vol', oninput: e => this.setVol(+e.target.value) })))),
       h('div.tn-add', null, input,
-        h('button.btn.primary.f', { 'data-key': 'tn-add', onclick: () => go(false), html: icon('plus') + '<span>Add</span>' }),
-        h('button.btn.f', { 'data-key': 'tn-next', title: 'Play it after the current song', onclick: () => go(true), html: icon('next') + '<span>Play next</span>' })),
+        h('button.btn.primary.f', { 'data-key': 'tn-add', title: canSearch ? 'Search, or add the link' : 'Add the link', onclick: () => go(false), html: icon(canSearch ? 'find' : 'plus') + '<span>' + (canSearch ? 'Search or add' : 'Add') + '</span>' }),
+        h('button.btn.f', { 'data-key': 'tn-next', title: 'Play the link after the current song', onclick: () => go(true), html: icon('next') + '<span>Play next</span>' })),
       choice,
+      found,
       h('div.tn-busy.dimtext', { hidden: !this.busy }, this.busy),
       h('div.tn-err'),
       h('div.tn-q'));
+    if (this.found) showFound(this.found.list, this.found.q);   // the page is rebuilt when someone joins: the results stay
     this.card = card;
     this.qKey = '';
-    requestAnimationFrame(() => this.refresh());   // once it's on the page
+    requestAnimationFrame(() => {   // once it's on the page
+      this.refresh(); this.place();
+      if (this.ro) { this.ro.disconnect(); this.ro.observe(card.closest('.view') || card); }
+    });
     if (s && !this.list.length && !s.host && !this.ver) this.tell('want');
     return card;
   },

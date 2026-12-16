@@ -22,7 +22,19 @@ foreach ($f in @($wvCore, $wvWpf, $wvLoader)) {
 }
 
 $waveDir = Join-Path $root 'wave'
-$waveFiles = Get-ChildItem $waveDir -File -Recurse | Where-Object { -not ($NoSounds -and $_.FullName.StartsWith((Join-Path $waveDir 'sound'))) } | ForEach-Object { "/resource:$($_.FullName),wave/$($_.FullName.Substring($waveDir.Length + 1).Replace('\', '/'))" }
+$waveFiles = Get-ChildItem $waveDir -File -Recurse | Where-Object { -not ($NoSounds -and $_.FullName.StartsWith((Join-Path $waveDir 'sound'))) -and $_.Name -ne 'config.js' } | ForEach-Object { "/resource:$($_.FullName),wave/$($_.FullName.Substring($waveDir.Length + 1).Replace('\', '/'))" }
+# config.js: the repository's, plus the app's service keys from keys.local.json (never committed: see .gitignore)
+$cfgFile = Join-Path $root 'dist\config.build.js'
+New-Item -ItemType Directory -Force (Split-Path $cfgFile) | Out-Null
+$cfgText = Get-Content (Join-Path $waveDir 'config.js') -Raw
+$keysFile = Join-Path $root 'keys.local.json'
+if (Test-Path $keysFile) {
+    $keys = Get-Content $keysFile -Raw | ConvertFrom-Json
+    foreach ($p in $keys.PSObject.Properties) { $cfgText += "`nwindow.WAVE_CONFIG.$($p.Name) = window.WAVE_CONFIG.$($p.Name) || $(ConvertTo-Json ([string]$p.Value));" }
+    "service keys: $(($keys.PSObject.Properties | ForEach-Object { $_.Name }) -join ', ')"
+}
+[IO.File]::WriteAllText($cfgFile, $cfgText, (New-Object Text.UTF8Encoding $false))
+$waveFiles += "/resource:$cfgFile,wave/config.js"
 
 $cscArgs = @(
     '/nologo', '/target:winexe', '/platform:x86', '/optimize+', '/warn:4', '/codepage:65001', '/utf8output',

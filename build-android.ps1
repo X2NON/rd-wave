@@ -32,6 +32,13 @@ New-Item -ItemType Directory -Force "$out\assets\wave", "$out\classes", "$out\de
 Copy-Item (Join-Path $root 'wave\*') "$out\assets\wave\" -Recurse
 if ($NoSounds) { Remove-Item -Recurse -Force "$out\assets\wave\sound" -ErrorAction SilentlyContinue }
 $cfg = if ($Test) { "window.WAVE_CONFIG = { rdBase: 'http://127.0.0.1:18765', stremioApi: 'http://127.0.0.1:18765/stremio/api/', stremioLink: 'http://127.0.0.1:18765/stremio-link/api/v2/', cinemeta: 'http://127.0.0.1:18765/cinemeta', subtitles: 'http://127.0.0.1:18791', geminiBase: 'http://127.0.0.1:18790', claudeBase: 'http://127.0.0.1:18792', updateApi: 'http://127.0.0.1:18792/repos/X2NON/rd-wave/releases/latest', version: '$VersionName test' };" } else { "window.WAVE_CONFIG = { version: '$VersionName' };" }
+# the app's service keys (report sending, song search) from keys.local.json: never committed; test builds use none
+$keysFile = Join-Path $root 'keys.local.json'
+if (-not $Test -and (Test-Path $keysFile)) {
+    $keys = Get-Content $keysFile -Raw | ConvertFrom-Json
+    foreach ($p in $keys.PSObject.Properties) { $cfg += " window.WAVE_CONFIG.$($p.Name) = $(ConvertTo-Json ([string]$p.Value));" }
+    "service keys: $(($keys.PSObject.Properties | ForEach-Object { $_.Name }) -join ', ')"
+}
 Set-Content -Path "$out\assets\wave\config.js" -Value $cfg -Encoding ascii
 Copy-Item "$vlc\assets\hrtfs" "$out\assets\hrtfs" -Recurse
 
