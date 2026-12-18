@@ -1145,10 +1145,10 @@ const Room = {
   },
 
   roster(s) {
-    const me = { id: s.id, name: s.name, host: true, stats: this.myStats(s), online: true, link: 'host', no: 0, vslot: 1 };
+    const me = { id: s.id, name: s.name, host: true, stats: this.myStats(s), online: true, link: 'host', no: 0, vslot: 1, dev: this.device() };
     const others = [...s.members.values()].map(m => {
       const p = s.peers.get(m.id);
-      return { id: m.id, name: m.name, stats: Object.assign({}, m.stats), online: !m.offline, link: p && p.open ? 'direct' : 'relay', no: m.no, vslot: m.vslot };
+      return { id: m.id, name: m.name, stats: Object.assign({}, m.stats), online: !m.offline, link: p && p.open ? 'direct' : 'relay', no: m.no, vslot: m.vslot, dev: m.dev || '' };
     });
     const queue = (s.queue || []).map(q => ({ n: q.n, title: q.title, label: q.label || null, name: q.name, size: q.size, state: q.state }));
     return { members: [me, ...others], video: this.publicVideo(s), phase: s.phase, play: s.play, at: s.playAt || 0, lastT: s.lastT, queue,
@@ -2454,7 +2454,8 @@ const Room = {
         h('span.down', { title: 'Coming in' }, h('span', { html: icon('down') }), down),
         h('span.up', { title: 'Sending out' }, h('span', { html: icon('upload') }), up)),
       bar,
-      h('div.foot', null, amount, state));
+      h('div.foot', null, amount, state),
+      m.id !== s.id && typeof Voice !== 'undefined' ? Voice.personControl(m.id) : null);   // how loud they are, for you
     return { el, ring, down, up, amount, state, role, bar };
   },
 

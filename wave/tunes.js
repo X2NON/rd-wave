@@ -583,7 +583,7 @@ const Tunes = {
         h('button.btn.icon.f', { 'data-key': 'tn-skip', title: 'Next song', disabled: !it, onclick: () => this.tell('skip'), html: icon('next') }),
         h('button.btn.f', { 'data-key': 'tn-radio', title: 'Add songs like this one (YouTube Music\'s radio for it)', disabled: !it || !!this.busy, onclick: () => this.addRadio(it.id).catch(e => { this.setBusy(''); fail(e); }), html: icon('broadcast') + '<span>Radio from this song</span>' }),
         h('button.chip.f' + (this.radio ? '.on' : ''), { 'data-key': 'tn-keep', title: 'When the queue runs out, carry on with songs like the last one', disabled: !this.list.length, onclick: () => this.tell('radio', { on: !this.radio }) }, 'Keep it going'),
-        this.list.length ? h('button.btn.quiet.f', { 'data-key': 'tn-clear', onclick: () => confirmBox('Clear the music?', 'The queue empties for everyone.', 'Clear it', true).then(ok => { if (ok) this.tell('clear'); }), html: icon('trash') + '<span>Clear</span>' }) : null);
+        this.list.length ? h('button.btn.quiet.f', { 'data-key': 'tn-clear', onclick: () => confirmBox('Clear the music?', 'The queue empties for everyone.', 'Clear it', true).then(ok => { if (ok) this.tell('clear'); }), html: icon('trash') + '<span>Clear</span>' }) : '');   // ('' not null: append would write "null")
     }
     const err = c.querySelector('.tn-err');
     err.textContent = this.err && (!it || this.errId === it.id || !this.errId) ? this.err : '';

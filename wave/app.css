@@ -1383,6 +1383,16 @@ body.side::after { display: none; }
   background: #0c1630; border: 1px solid rgba(var(--glow), .3); }
 .avatar .vmic svg { width: 12px; height: 12px; fill: none; stroke: var(--text); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
 .member.invoice .avatar .vmic { display: grid; }
+/* each person's voice volume, on their card (only while they're in voice) */
+.member .vvol { grid-column: 1 / -1; display: none; align-items: center; gap: 10px; margin-top: 2px; }
+.member.invoice .vvol { display: flex; }
+.member .vvol .range { flex: 1; width: auto; min-width: 0; max-width: 200px; }
+.member .vvol .range:disabled { opacity: .35; }
+.member .vvol .vv-pct { font-size: 12.5px; color: var(--dim); font-variant-numeric: tabular-nums; min-width: 44px; }
+.vv-mute { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; border: 1px solid rgba(var(--glow), .25); background: transparent; color: var(--text); cursor: pointer; flex: none; }
+.vv-mute svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.vv-mute:hover { background: rgba(var(--glow), .12); }
+.vv-mute.on { color: var(--bad); border-color: rgba(255, 90, 90, .5); }
 .member.muted .avatar .vmic { border-color: rgba(255, 110, 110, .6); }
 .member.muted .avatar .vmic svg { stroke: #ff8a8a; }
 .member .avatar { transition: box-shadow .15s; }

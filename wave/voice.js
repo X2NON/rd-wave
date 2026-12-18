@@ -297,7 +297,7 @@ const Voice = {
     let a = this.players.get(key);
     if (!a) { a = new Audio(); a.autoplay = true; this.players.set(key, a); this.sink(a); }
     a.srcObject = new MediaStream([e.track]);
-    a.volume = this.volume();
+    a.volume = this.gainOf(this.whoOnLine(key));
     a.play().catch(() => null);
   },
   /** Once a second: what each audio line carries. */
@@ -340,12 +340,89 @@ const Voice = {
     let gone = false;
     for (const [id, t] of this.talkers) if (t.until < now) { this.talkers.delete(id); gone = true; }
     if (gone) Room.changed();
-    for (const a of this.players.values()) a.volume = this.volume();
+    this.applyVolumes();
     this.wire(s);
     try { VoiceRelay.tick(s); } catch (e) { console.warn('voice relay', e); }
     this.hud();
     if (!this.toldPlayer) { this.toldPlayer = true; this.tellPlayer(); }
   },
+  // ---------------------------------------------------------------- each person's volume
+
+  /** Whose voice an audio line brings ("<peer id>:<line>"): to the host, line 0 is that guest's; to a guest, line 1 is
+      the host's and the others are the guests with that line number (vslot) in the roster. */
+  whoOnLine(key) {
+    const s = Room.s;
+    if (!s) return null;
+    const i = key.lastIndexOf(':'), peer = key.slice(0, i), n = Number(key.slice(i + 1));
+    if (s.host) return n === 0 ? peer : null;
+    if (n === 1) return s.hostId;
+    const m = ((s.roster && s.roster.members) || []).find(x => x.vslot === n);
+    return m ? m.id : null;
+  },
+  /** Someone in the room by id: {name, dev} (dev: their device, so their volume follows them when they come back). */
+  memberOf(id) {
+    const s = Room.s;
+    if (!s || !id) return null;
+    if (s.host) return s.members.get(id) || null;
+    return ((s.roster && s.roster.members) || []).find(x => x.id === id) || null;
+  },
+  personKey(id) {
+    const m = this.memberOf(id);
+    if (!m) return null;
+    return m.dev ? 'd:' + m.dev : 'n:' + String(m.name || '').trim().toLowerCase();
+  },
+  /** Your setting for one person: {v: 0–1, off: muted}. */
+  person(id) {
+    const k = this.personKey(id);
+    const p = k && Settings.voiceUsers && Settings.voiceUsers[k];
+    const v = p && isFinite(Number(p.v)) ? Math.max(0, Math.min(1, Number(p.v))) : 1;
+    return { v, off: !!(p && p.off) };
+  },
+  /** How loud to play someone: the voice volume (Settings) times theirs; 0 when you muted them. */
+  gainOf(id) {
+    if (!id) return this.volume();
+    const p = this.person(id);
+    return p.off ? 0 : this.volume() * p.v;
+  },
+  setPerson(id, change) {
+    const k = this.personKey(id);
+    if (!k) return;
+    const users = Object.assign({}, Settings.voiceUsers || {});
+    const next = Object.assign(this.person(id), change);
+    delete users[k];   // (re)added last: the list keeps its order by last change
+    if (!(next.v === 1 && !next.off)) users[k] = { v: Math.round(next.v * 100) / 100, off: next.off };
+    // a long list of people met once is no use: keep the 60 most recently changed
+    const keys = Object.keys(users);
+    if (keys.length > 60) delete users[keys[0]];
+    Settings.voiceUsers = users;
+    this.applyVolumes();
+  },
+  applyVolumes() {
+    for (const [k, a] of this.players) a.volume = this.gainOf(this.whoOnLine(k));
+    for (const [by, d] of VoiceRelay.decs) d.out.gain.value = this.gainOf(by);
+  },
+  /** On someone's card in the Together tab: mute them, or turn them down, just for you. */
+  personControl(id) {
+    const name = (this.memberOf(id) || {}).name || 'them';
+    const p = this.person(id);
+    const pct = h('span.vv-pct');
+    const btn = h('button.vv-mute', { type: 'button' });
+    const r = h('input.range', { type: 'range', min: '0', max: '100', step: '5', value: String(Math.round(p.v * 100)), 'aria-label': 'Volume of ' + name });
+    const show = () => {
+      const q = this.person(id);
+      btn.innerHTML = icon(q.off || q.v === 0 ? 'speakeroff' : 'speaker');
+      btn.title = q.off ? 'Unmute ' + name : 'Mute ' + name + ' (just for you)';
+      btn.classList.toggle('on', q.off);
+      r.disabled = q.off;
+      pct.textContent = q.off ? 'Muted' : Math.round(q.v * 100) + '%';
+    };
+    btn.onclick = () => { this.setPerson(id, { off: !this.person(id).off }); saveSettings(); show(); };
+    r.oninput = () => { this.setPerson(id, { v: r.value / 100 }); show(); };
+    r.onchange = () => saveSettings();
+    show();
+    return h('div.vvol', { title: 'How loud ' + name + ' is, for you only' }, btn, r, pct);
+  },
+
   dropPeer(id) {
     for (const [k, a] of [...this.players]) if (k.startsWith(id + ':')) { a.srcObject = null; this.players.delete(k); }
     this.talkers.delete(id);
@@ -583,7 +660,7 @@ const VoiceRelay = {
     }
     if (this.encs.size && !this.said) { this.said = true; Room.rlog('voice: through the relay (' + (s.host ? 'for ' + this.listeners.map(id => Room.nameOf(id)).join(', ') : 'no direct connection to the host') + ')'); }
     if (!this.encs.size) this.said = false;
-    for (const d of this.decs.values()) d.out.gain.value = Voice.volume();
+    for (const [by, d] of this.decs) d.out.gain.value = Voice.gainOf(by);
   },
   /** A packet of id's voice: from a guest to the host; from the host to each guest that has no direct line. */
   send(id, pk) {
@@ -606,7 +683,7 @@ const VoiceRelay = {
       if (ctx.state === 'suspended') ctx.resume().catch(() => null);
       if (ctx.setSinkId && Voice.speakerId() && this.sink !== Voice.speakerId()) { this.sink = Voice.speakerId(); ctx.setSinkId(this.sink).catch(() => null); }
       const g = ctx.createGain();
-      g.gain.value = Voice.volume();
+      g.gain.value = Voice.gainOf(m.by);
       g.connect(ctx.destination);
       d = new VoxDec(ctx, g);
       this.decs.set(m.by, d);
