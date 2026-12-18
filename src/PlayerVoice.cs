@@ -40,7 +40,13 @@ namespace RdPlayer
             public Border Muted;
             public TextBlock Name;
             public bool Talking, Shown;
+            public string Id = "";   // the person (from the page); "" for older pages
+            public int Vol = 100;    // how loud they are for you, 0-100
+            public bool Off, Me;     // you muted them; it's you
         }
+
+        const string SpeakerIcon = "M4,9.5 H7.5 L12,5.5 V18.5 L7.5,14.5 H4 Z M15.5,9 A4,4 0 0 1 15.5,15 M18,6.5 A7.5,7.5 0 0 1 18,17.5";
+        const string SpeakerOffIcon = "M4,9.5 H7.5 L12,5.5 V18.5 L7.5,14.5 H4 Z M16,9.5 L21,14.5 M21,9.5 L16,14.5";
 
         static System.Windows.Shapes.Path Glyph(string data, double size, Brush stroke, double thick)
         {
@@ -55,7 +61,8 @@ namespace RdPlayer
         void BuildVoice()
         {
             voiceT = new TranslateTransform();
-            voiceHud = new StackPanel { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(26, 24, 0, 0), IsHitTestVisible = false, RenderTransform = voiceT };
+            // clickable: a click on someone opens their volume (only the rows themselves take clicks)
+            voiceHud = new StackPanel { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(26, 24, 0, 0), RenderTransform = voiceT };
             Panel.SetZIndex(voiceHud, 45);
             root.Children.Add(voiceHud);
             DrawVoice();
@@ -145,6 +152,10 @@ namespace RdPlayer
                 if (f.Length < 5 || f[0].Length == 0) continue;
                 string name = f[0], color = f[1];
                 bool talking = f[2] == "1", muted = f[3] == "1", me = f[4] == "1";
+                string pid = f.Length >= 8 ? f[5] : "";
+                int vol;
+                if (f.Length < 8 || !int.TryParse(f[6], out vol)) vol = 100;
+                bool off = f.Length >= 8 && f[7] == "1";
                 if (me) { inVoice = true; myMuted = muted; }
                 string key = name + "\u0001" + color;
                 if (!seen.Add(key)) continue;
@@ -158,6 +169,11 @@ namespace RdPlayer
                 int i = voiceHud.Children.IndexOf(r.El);
                 if (i != at) { if (i >= 0) voiceHud.Children.RemoveAt(i); voiceHud.Children.Insert(at, r.El); }
                 at++;
+                r.Id = pid; r.Me = me;
+                if (pvRow != r || !pvDrag) { r.Vol = Math.Max(0, Math.Min(100, vol)); r.Off = off; }
+                r.El.Cursor = !me && pid.Length > 0 ? Cursors.Hand : null;
+                r.El.ToolTip = !me && pid.Length > 0 ? (off ? name + " is muted for you. Click to change" : "Click to turn " + name + " up, down or off, just for you") : null;
+                if (pvRow == r) ShowVolume();
                 r.Muted.Visibility = muted ? Visibility.Visible : Visibility.Collapsed;
                 if (!r.Shown || r.Talking != talking)
                 {
@@ -171,6 +187,7 @@ namespace RdPlayer
             foreach (string key in new List<string>(voiceRows.Keys))
             {
                 if (seen.Contains(key)) continue;
+                if (pvRow == voiceRows[key]) CloseVolume();
                 voiceHud.Children.Remove(voiceRows[key].El);
                 voiceRows.Remove(key);
             }
@@ -215,7 +232,13 @@ namespace RdPlayer
             r.Name = new TextBlock { Text = name, FontFamily = Font, FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = DimName, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 220 };
             Border pill = new Border { Background = NamePill, CornerRadius = new CornerRadius(4), Padding = new Thickness(8, 3, 9, 4), Margin = new Thickness(9, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Child = r.Name };
 
-            r.El = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+            r.El = new Grid { Margin = new Thickness(0, 0, 0, 8), Background = Brushes.Transparent };
+            r.El.PreviewMouseLeftButtonDown += (s, e) =>
+            {
+                if (r.Me || r.Id.Length == 0) return;
+                e.Handled = true;   // not a click on the video (that would pause it)
+                if (pvRow == r) CloseVolume(); else OpenVolume(r);
+            };
             r.El.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             r.El.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             Grid.SetColumn(pill, 1);
@@ -223,6 +246,149 @@ namespace RdPlayer
             r.El.Children.Add(pill);
             r.El.Effect = new DropShadowEffect { Color = Colors.Black, BlurRadius = 8, ShadowDepth = 0, Opacity = .55 };
             return r;
+        }
+
+        // ---------------------------------------------------------------- someone's volume, next to their name
+
+        VoiceRow pvRow;
+        Border pvBox, pvMute, pvTrack;
+        Rectangle pvFill;
+        Ellipse pvThumb;
+        TextBlock pvText;
+        bool pvDrag;
+        DispatcherTimer pvTimer, pvFollow;
+        const double PvW = 150;
+
+        void OpenVolume(VoiceRow r)
+        {
+            CloseVolume();
+            pvRow = r;
+            pvMute = new Border { Width = 30, Height = 30, CornerRadius = new CornerRadius(15), Background = Brushes.Transparent, BorderBrush = line, BorderThickness = new Thickness(1), Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center };
+            pvMute.MouseLeftButtonDown += (s, e) => { e.Handled = true; r.Off = !r.Off; ShowVolume(); SendVolume(true); };
+            Grid track = new Grid { Width = PvW, Height = 26, Margin = new Thickness(12, 0, 10, 0), Background = Brushes.Transparent, Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center };
+            track.Children.Add(new Border { Height = 4, CornerRadius = new CornerRadius(2), Background = Frozen(Colors.White, .22), VerticalAlignment = VerticalAlignment.Center });
+            pvFill = new Rectangle { Height = 4, RadiusX = 2, RadiusY = 2, Fill = accentBrush, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center };
+            track.Children.Add(pvFill);
+            pvThumb = new Ellipse { Width = 14, Height = 14, Fill = Brushes.White, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
+            pvThumb.Effect = new DropShadowEffect { Color = Colors.Black, BlurRadius = 6, ShadowDepth = 0, Opacity = .5 };
+            track.Children.Add(pvThumb);
+            Action<MouseEventArgs> setAt = e =>
+            {
+                double x = e.GetPosition(track).X;
+                r.Vol = (int)Math.Round(Math.Max(0, Math.Min(1, x / PvW)) * 20) * 5;   // steps of 5 %
+                r.Off = false;
+                ShowVolume();
+                SendVolume(false);
+            };
+            track.MouseLeftButtonDown += (s, e) => { e.Handled = true; pvDrag = true; track.CaptureMouse(); setAt(e); };
+            track.MouseMove += (s, e) => { if (pvDrag) setAt(e); };
+            track.MouseLeftButtonUp += (s, e) => { e.Handled = true; if (!pvDrag) return; pvDrag = false; track.ReleaseMouseCapture(); SendVolume(true); };
+            track.LostMouseCapture += delegate { if (pvDrag) { pvDrag = false; SendVolume(true); } };
+            track.MouseWheel += (s, e) => { e.Handled = true; r.Vol = Math.Max(0, Math.Min(100, r.Vol + (e.Delta > 0 ? 5 : -5))); r.Off = false; ShowVolume(); SendVolume(true); };
+            pvTrack = new Border { Child = track };
+            pvText = new TextBlock { FontFamily = Font, FontSize = 13, Foreground = text, Width = 48, VerticalAlignment = VerticalAlignment.Center };
+            StackPanel row = new StackPanel { Orientation = Orientation.Horizontal };
+            row.Children.Add(pvMute);
+            row.Children.Add(pvTrack);
+            row.Children.Add(pvText);
+            pvBox = new Border
+            {
+                Background = NamePill, CornerRadius = new CornerRadius(20), Padding = new Thickness(6, 4, 8, 4), Child = row,
+                HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Opacity = 0
+            };
+            pvBox.Effect = new DropShadowEffect { Color = Colors.Black, BlurRadius = 10, ShadowDepth = 0, Opacity = .55 };
+            pvBox.PreviewMouseDown += (s, e) => { lastMove = DateTime.Now; KeepVolume(); };
+            pvBox.MouseLeftButtonDown += (s, e) => e.Handled = true;
+            Panel.SetZIndex(pvBox, 46);
+            root.Children.Add(pvBox);
+            PlaceVolume();
+            ShowVolume();
+            Anim(pvBox, UIElement.OpacityProperty, 1, 140, Out);
+            KeepVolume();
+            // the list slides down under the title and back up as the controls come and go: stay next to the name
+            if (pvFollow == null) { pvFollow = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) }; pvFollow.Tick += delegate { PlaceVolume(); }; }
+            pvFollow.Start();
+        }
+
+        void TestOpenVolume()
+        {
+            foreach (VoiceRow r in voiceRows.Values) if (!r.Me && r.Id.Length > 0) { OpenVolume(r); return; }
+        }
+
+        void TestSetVolume(string arg)
+        {
+            if (pvRow == null) return;
+            if (arg == "off") pvRow.Off = !pvRow.Off;
+            else { pvRow.Vol = Math.Max(0, Math.Min(100, int.Parse(arg, System.Globalization.CultureInfo.InvariantCulture))); pvRow.Off = false; }
+            ShowVolume();
+            SendVolume(true);
+        }
+
+        /// <summary>Next to the person's name; it follows the list when it moves.</summary>
+        void PlaceVolume()
+        {
+            if (pvBox == null || pvRow == null) return;
+            try
+            {
+                Point p = pvRow.El.TranslatePoint(new Point(pvRow.El.ActualWidth + 10, -2), root);
+                pvBox.Margin = new Thickness(p.X, p.Y, 0, 0);
+            }
+            catch { }
+        }
+
+        void ShowVolume()
+        {
+            if (pvBox == null || pvRow == null) return;
+            VoiceRow r = pvRow;
+            bool quiet = r.Off || r.Vol == 0;
+            pvMute.Child = Glyph(quiet ? SpeakerOffIcon : SpeakerIcon, 17, quiet ? MutedRed : text, 1.7);
+            pvMute.BorderBrush = r.Off ? MutedRed : line;
+            pvMute.ToolTip = r.Off ? "Unmute " + r.Name.Text : "Mute " + r.Name.Text + " (just for you)";
+            double f = r.Off ? 0 : r.Vol / 100.0;
+            pvFill.Width = Math.Max(0.1, f * PvW);
+            pvThumb.Margin = new Thickness(f * PvW - 7, 0, 0, 0);
+            pvTrack.Opacity = r.Off ? .4 : 1;
+            pvText.Text = r.Off ? "Muted" : r.Vol + "%";
+            PlaceVolume();
+        }
+
+        void SendVolume(bool save)
+        {
+            if (pvRow == null) return;
+            KeepVolume();
+            Dictionary<string, object> d = new Dictionary<string, object>();
+            d["type"] = "social-send";
+            d["kind"] = "pvol";
+            d["who"] = pvRow.Id;
+            d["v"] = pvRow.Vol / 100.0;
+            d["off"] = pvRow.Off;
+            d["save"] = save;
+            win.Post(d);
+        }
+
+        /// <summary>It closes by itself a few seconds after the last touch.</summary>
+        void KeepVolume()
+        {
+            if (pvTimer == null)
+            {
+                pvTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+                pvTimer.Tick += delegate { if (pvDrag || (pvBox != null && pvBox.IsMouseOver)) return; CloseVolume(); };
+            }
+            pvTimer.Stop();
+            pvTimer.Start();
+        }
+
+        void CloseVolume()
+        {
+            if (pvTimer != null) pvTimer.Stop();
+            if (pvFollow != null) pvFollow.Stop();
+            pvRow = null;
+            pvDrag = false;
+            if (pvBox == null) return;
+            Border b = pvBox;
+            pvBox = null;
+            Anim(b, UIElement.OpacityProperty, 0, 160, null);
+            root.Dispatcher.BeginInvoke(new Action(() => root.Children.Remove(b)), DispatcherPriority.Background);
         }
 
         /// <summary>The corner list moves down out of the way while the title and clock show.</summary>

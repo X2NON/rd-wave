@@ -797,6 +797,7 @@ namespace RdPlayer
                     CycleScale(); break;
                 case Key.Home: SeekTo(0); break;
                 case Key.N: case Key.MediaNextTrack: RequestNext(); break;
+                case Key.B: if (!req.Room) return; PostVoice("break", true); break;   // the host: a break for everyone (party.js)
                 case Key.C: CycleCrop(); break;   // as in VLC
                 case Key.T: if (!req.Room) return; win.SetPanel(true, "chat", null, true); break;
                 // subtitle delay, as in VLC: G earlier, H later (Shift: a whole second). In a room plain G opens the games.
@@ -1887,6 +1888,8 @@ namespace RdPlayer
                 case "pvol": SetVolume(int.Parse(arg, CultureInfo.InvariantCulture), true); break;
                 case "pnext": RequestNext(); break;
                 case "pdelay": SubDelayBy(int.Parse(arg, CultureInfo.InvariantCulture)); break;
+                case "pvopen": TestOpenVolume(); break;   // the first other person's volume, as a click on their name
+                case "pvset": TestSetVolume(arg); break;  // n (0-100) or "off", as the slider or the mute button
                 case "ponline": AddOnline(int.Parse(arg, CultureInfo.InvariantCulture), true); break;
                 case "psnap":
                     if (vlc != null) LibVlc.libvlc_video_take_snapshot(vlc.Mp, 0, LibVlc.U8(arg), 0, 0);

@@ -677,6 +677,7 @@ const Room = {
       s.n++;
       try { await (s.host ? this.hostTick(s) : this.guestTick(s)); } catch (e) { console.warn('room', e); }
       try { if (this.s === s && typeof Voice !== 'undefined') Voice.tick(s); } catch (e) { console.warn('voice', e); }
+      try { if (this.s === s && typeof Party !== 'undefined') Party.tick(s); } catch (e) { console.warn('party', e); }
       try { if (this.s === s && s.host && typeof Tunes !== 'undefined') Tunes.hostTick(s); } catch (e) { console.warn('music', e); }
       if (this.s === s) s.timer = setTimeout(tick, 1000);
     };
@@ -761,6 +762,7 @@ const Room = {
   social(m) {
     const s = this.s;
     if (!s) return;
+    if (m.k === 'chat' && typeof Party !== 'undefined' && Party.chatCommand(s, m.text)) return;   // /break, /back
     m.type = 'soc';
     m.by = s.id;
     m.who = s.name;
@@ -792,6 +794,7 @@ const Room = {
     if (m.k === 'game') { Games.client(m); return; }
     if (m.k === 'music') { if (typeof Tunes !== 'undefined' && !s.host) Tunes.got(m); return; }
     if (m.k === 'vox') { if (typeof VoiceRelay !== 'undefined') VoiceRelay.got(s, m); return; }
+    if (m.k === 'vote') { if (s.host && typeof Party !== 'undefined') Party.gotVote(s, m); return; }
     if (m.k === 'note') { Side.add({ note: String(m.text || '').slice(0, 160) }); return; }
     const mine = m.by === s.id;
     const who = mine ? s.name : String(m.who || 'Someone').slice(0, 24);
@@ -852,6 +855,7 @@ const Room = {
       m.who = mem.name;
       if (m.k === 'game') { Games.hostOp(mem.id, m); return; }
       if (m.k === 'music') { if (typeof Tunes !== 'undefined') Tunes.hostOp(mem.id, m); return; }
+      if (m.k === 'vote') { if (typeof Party !== 'undefined') Party.gotVote(s, m); return; }   // only the host counts them
       if (m.k !== 'chat' && m.k !== 'react' && m.k !== 'draw' && m.k !== 'sfx' && m.k !== 'talk' && m.k !== 'vox') return;
       // passed on to the other guests: without the guest's "to the host" address, or every other guest drops it as not theirs
       const fwd = Object.assign({}, m);
@@ -1152,7 +1156,9 @@ const Room = {
     });
     const queue = (s.queue || []).map(q => ({ n: q.n, title: q.title, label: q.label || null, name: q.name, size: q.size, state: q.state }));
     return { members: [me, ...others], video: this.publicVideo(s), phase: s.phase, play: s.play, at: s.playAt || 0, lastT: s.lastT, queue,
-      share: s.share || [], fwd: !!s.fwd };
+      share: s.share || [], fwd: !!s.fwd,
+      brk: s.brk ? { left: Math.max(0, s.brk.until - Date.now()) } : null,   // a break (party.js): how long it still runs
+      poll: s.poll || null };
   },
   publicVideo(s) {
     if (!s.video) return null;
@@ -1408,7 +1414,7 @@ const Room = {
       if (s.phase !== 'playing') { this.rlog(who + ' ' + m.ev + ' at ' + clock(m.t) + ' ignored: the room is ' + s.phase); return; }
       s.autoPaused = false;
       const note = m.ev === 'pause' ? who + ' paused' : m.ev === 'play' ? who + ' pressed play' : who + ' went to ' + clock(m.t);
-      if (m.ev === 'play') s.play.paused = false;
+      if (m.ev === 'play') { s.play.paused = false; if (typeof Party !== 'undefined') Party.playPressed(s); }   // play ends a break
       if (m.ev === 'pause') s.play.paused = true;
       s.play.t = m.t;
       s.playAt = Date.now();
@@ -1477,6 +1483,7 @@ const Room = {
     if (!r) return;
     const before = s.video;
     s.roster = r;
+    s.brkUntil = r.brk ? Date.now() + r.brk.left : 0;
     if (r.play) { s.play = r.play; s.playAt = r.at || 0; }
     s.lastT = r.lastT || 0;
     const wasPlaying = s.phase === 'playing';
@@ -2070,7 +2077,7 @@ const Room = {
       return;
     }
     if (m.cmd === 'play' || m.cmd === 'pause' || m.cmd === 'seek') s.pend = null;   // someone's newer say
-    if (m.cmd === 'play') s.play.paused = false;
+    if (m.cmd === 'play') { s.play.paused = false; s.brkUntil = 0; }
     if (m.cmd === 'pause') s.play.paused = true;
     if (m.cmd === 'seek' || m.cmd === 'play' || m.cmd === 'pause') { s.play.t = m.t; s.playAt = m.ht || 0; s.drifts = []; }
     if (m.cmd === 'play' && s.phase !== 'playing') s.phase = 'playing';
@@ -2361,6 +2368,8 @@ const Room = {
     page.append(this.nowCard(s));
     this.upEl = s.video ? h('div.panel.upnext') : null;
     if (this.upEl) page.append(this.upEl);
+    // a break, and the vote on what to watch (party.js)
+    if (typeof Party !== 'undefined') page.append(Party.view());
 
     // start / stop, right under what's on
     const bar = h('div.startbar');
@@ -2497,6 +2506,7 @@ const Room = {
 
   update(s, r) {
     this.drawUpNext(s, r);
+    if (typeof Party !== 'undefined') Party.draw(s);
     if (!r) return;
     const v = s.video;
     let worst = null;

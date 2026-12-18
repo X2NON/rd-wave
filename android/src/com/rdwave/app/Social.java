@@ -124,6 +124,7 @@ final class Social {
         vl.leftMargin = (int) dp(18);
         vl.topMargin = (int) dp(16);
         root.addView(voiceHud, vl);
+        voiceHud.setTranslationZ(dp(12));   // above the controls' title bar, so a tap on a name reaches it
         // the mic: bottom left, for a thumb to hold, above the seek bar (the rail on the right is full on a phone)
         FrameLayout.LayoutParams mbl = new FrameLayout.LayoutParams((int) dp(56), (int) dp(56), Gravity.START | Gravity.BOTTOM);
         mbl.leftMargin = (int) dp(18);
@@ -250,7 +251,12 @@ final class Social {
     boolean talkHeld;
     final HashMap<String, VoiceRow> voiceRows = new HashMap<>();
 
-    final class VoiceRow { LinearLayout el; GradientDrawable av; TextView name; MicOff muted; boolean talking, shown; }
+    final class VoiceRow {
+        LinearLayout el; GradientDrawable av; TextView name; MicOff muted; boolean talking, shown;
+        String id = "";      // the person (from the page; "" from an older one)
+        int vol = 100;       // how loud they are for you, 0-100
+        boolean off, me;     // you muted them; it's you
+    }
 
     void buildVoice() {
         voiceHud = new LinearLayout(a);
@@ -290,6 +296,10 @@ final class Social {
             String[] f = ln.split("\t", -1);
             if (f.length < 5 || f[0].isEmpty()) continue;
             boolean talking = "1".equals(f[2]), muted = "1".equals(f[3]), me = "1".equals(f[4]);
+            String pid = f.length >= 8 ? f[5] : "";
+            int vol = 100;
+            if (f.length >= 8) try { vol = Math.max(0, Math.min(100, Integer.parseInt(f[6]))); } catch (NumberFormatException ignored) { }
+            boolean off = f.length >= 8 && "1".equals(f[7]);
             if (me) { in = true; myMuted = muted; }
             String key = f[0] + "\u0001" + f[1];
             if (!seen.add(key)) continue;
@@ -298,6 +308,11 @@ final class Social {
             int i = voiceHud.indexOfChild(r.el);
             if (i != at) { if (i >= 0) voiceHud.removeViewAt(i); voiceHud.addView(r.el, at); }
             at++;
+            r.id = pid;
+            r.me = me;
+            if (pvRow != r || !pvDrag) { r.vol = vol; r.off = off; }
+            r.el.setClickable(!me && !pid.isEmpty());
+            if (pvRow == r) showVolume();
             r.muted.setVisibility(muted ? View.VISIBLE : View.GONE);
             if (!r.shown || r.talking != talking) {
                 r.shown = true;
@@ -309,6 +324,7 @@ final class Social {
         }
         for (String key : new ArrayList<>(voiceRows.keySet())) {
             if (seen.contains(key)) continue;
+            if (pvRow == voiceRows.get(key)) closeVolume();
             voiceHud.removeView(voiceRows.get(key).el);
             voiceRows.remove(key);
         }
@@ -361,7 +377,108 @@ final class Social {
         nl.leftMargin = (int) dp(8);
         r.el.addView(r.name, nl);
         r.el.setPadding(0, 0, 0, (int) dp(6));
+        final VoiceRow row = r;
+        r.el.setOnClickListener(v -> {   // someone else: their volume, just for you
+            if (row.me || row.id.isEmpty()) return;
+            a.touch();
+            if (pvRow == row) closeVolume(); else openVolume(row);
+        });
         return r;
+    }
+
+    // ------------------------------------------------------------------ someone's volume, next to their name
+
+    VoiceRow pvRow;
+    LinearLayout pvBox;
+    TextView pvMute, pvText;
+    android.widget.SeekBar pvBar;
+    boolean pvDrag;
+    final Runnable pvClose = () -> { if (!pvDrag) closeVolume(); };
+
+    void openVolume(VoiceRow r) {
+        closeVolume();
+        pvRow = r;
+        pvBox = new LinearLayout(a);
+        pvBox.setOrientation(LinearLayout.HORIZONTAL);
+        pvBox.setGravity(Gravity.CENTER_VERTICAL);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xE612141C);
+        bg.setCornerRadius(dp(22));
+        pvBox.setBackground(bg);
+        pvBox.setPadding((int) dp(6), (int) dp(4), (int) dp(10), (int) dp(4));
+        pvBox.setClickable(true);   // touches here aren't the video's
+        pvMute = new TextView(a);
+        pvMute.setTextSize(18);
+        pvMute.setGravity(Gravity.CENTER);
+        pvMute.setOnClickListener(v -> { r.off = !r.off; showVolume(); sendVolume(true); });
+        pvBox.addView(pvMute, new LinearLayout.LayoutParams((int) dp(40), (int) dp(40)));
+        pvBar = new android.widget.SeekBar(a);
+        pvBar.setMax(20);   // steps of 5 %
+        pvBar.setProgressTintList(android.content.res.ColorStateList.valueOf(a.accent));
+        pvBar.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(0x55FFFFFF));
+        pvBar.setThumbTintList(android.content.res.ColorStateList.valueOf(0xFFFFFFFF));
+        pvBar.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(android.widget.SeekBar b, int p, boolean user) {
+                if (!user || pvRow == null) return;
+                pvRow.vol = p * 5;
+                pvRow.off = false;
+                showVolume();
+                sendVolume(false);
+            }
+            @Override public void onStartTrackingTouch(android.widget.SeekBar b) { pvDrag = true; a.touch(); }
+            @Override public void onStopTrackingTouch(android.widget.SeekBar b) { pvDrag = false; sendVolume(true); }
+        });
+        pvBox.addView(pvBar, new LinearLayout.LayoutParams((int) dp(170), -2));
+        pvText = new TextView(a);
+        pvText.setTextSize(13);
+        pvText.setTextColor(0xFFDCDEE4);
+        pvText.setMinWidth((int) dp(50));
+        pvBox.addView(pvText);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
+        root.addView(pvBox, lp);
+        pvBox.setTranslationZ(dp(14));
+        int[] rl = new int[2], el = new int[2];
+        root.getLocationOnScreen(rl);
+        r.el.getLocationOnScreen(el);
+        pvBox.setTranslationX(el[0] - rl[0] + r.el.getWidth() + dp(8));
+        pvBox.setTranslationY(el[1] - rl[1] - dp(6));
+        pvBox.setAlpha(0);
+        pvBox.animate().alpha(1).setDuration(140).start();
+        showVolume();
+        keepVolume();
+    }
+
+    void showVolume() {
+        if (pvBox == null || pvRow == null) return;
+        VoiceRow r = pvRow;
+        pvMute.setText(emoji(r.off || r.vol == 0 ? 0x1F507 : 0x1F50A));
+        pvMute.setContentDescription(r.off ? "Unmute " + r.name.getText() : "Mute " + r.name.getText() + ", just for you");
+        if (!pvDrag) pvBar.setProgress(r.vol / 5);
+        pvBar.setAlpha(r.off ? .4f : 1);
+        pvText.setText(r.off ? "Muted" : r.vol + "%");
+    }
+
+    void sendVolume(boolean save) {
+        if (pvRow == null) return;
+        keepVolume();
+        js("Voice.playerVolume(" + JSONObject.quote(pvRow.id) + "," + (pvRow.vol / 100.0) + "," + pvRow.off + "," + save + ")");
+    }
+
+    /** It closes by itself a few seconds after the last touch. */
+    void keepVolume() {
+        if (pvBox == null) return;
+        pvBox.removeCallbacks(pvClose);
+        pvBox.postDelayed(pvClose, 5000);
+    }
+
+    void closeVolume() {
+        pvRow = null;
+        pvDrag = false;
+        if (pvBox == null) return;
+        final LinearLayout b = pvBox;
+        pvBox = null;
+        b.removeCallbacks(pvClose);
+        b.animate().alpha(0).setDuration(160).withEndAction(() -> root.removeView(b)).start();
     }
 
     /** A small crossed-out mic, for someone muted. */

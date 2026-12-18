@@ -1606,7 +1606,7 @@ namespace RdPlayer
                         case "pstate":
                             Paths.Log("PLAYER " + (Window == null || Window.Player == null ? "none" : Window.Player.Describe()));
                             break;
-                        case "pseek": case "ptoggle": case "paudio": case "psubs": case "pmenu": case "pfull": case "pshow": case "psnap": case "puisnap": case "pskip": case "paspect": case "pvol": case "pnext": case "psetsub": case "psetaudio": case "pdraw": case "ptalk": case "pscale": case "pcrop": case "ponline": case "pdelay":
+                        case "pseek": case "ptoggle": case "paudio": case "psubs": case "pmenu": case "pfull": case "pshow": case "psnap": case "puisnap": case "pskip": case "paspect": case "pvol": case "pnext": case "psetsub": case "psetaudio": case "pdraw": case "ptalk": case "pscale": case "pcrop": case "ponline": case "pdelay": case "pvopen": case "pvset":
                             if (Window != null && Window.Player != null) Window.Player.TestCommand(cmd, arg);
                             break;
                         case "pclose":

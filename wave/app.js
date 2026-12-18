@@ -2770,6 +2770,7 @@ async function openTitle(type, id, preview) {
       innerWidth >= 760 ? (m.logo ? h('img.logo', { src: art(m.logo), alt: m.name, onerror: e => e.target.replaceWith(h('h1', null, m.name)) }) : h('h1', null, m.name)) : null,
       innerWidth >= 760 ? metaLine(m) : null,
       Stremio.on() ? stremioLine(type, m) : null,
+      typeof Party !== 'undefined' && Room.s && Room.s.host ? h('div.stline', null, Party.titleButton(type, m)) : null,   // the room's vote
       h('p.desc', null, m.description || ''),
       (m.cast && m.cast.length) || (m.director && m.director.length)
         ? h('div.people', null,

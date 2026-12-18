@@ -260,12 +260,14 @@ const Voice = {
         const me = m.id === s.id;
         const mic = me ? (this.on ? (this.mode() === 'open' && this.muted ? 'muted' : true) : false) : (m.stats && m.stats.mic);
         if (!mic) continue;
-        list.push({ n: me ? s.name : m.name, c: personColor(m.id), t: this.talkers.has(m.id) || (me && this.talking) ? 1 : 0, m: mic === 'muted' ? 1 : 0, me: me ? 1 : 0 });
+        const p = me ? { v: 1, off: false } : this.person(m.id);
+        list.push({ n: me ? s.name : m.name, c: personColor(m.id), t: this.talkers.has(m.id) || (me && this.talking) ? 1 : 0, m: mic === 'muted' ? 1 : 0, me: me ? 1 : 0,
+          id: m.id, v: Math.round(p.v * 100), off: p.off ? 1 : 0 });
       }
     }
     const open = !!(s && s.mine && s.mine.open);
-    // one line each: name, colour, talking, muted, you (tabs between)
-    const key = list.map(x => [String(x.n || '').replace(/[\t\n]/g, ' ').slice(0, 24), x.c, x.t, x.m, x.me].join('\t')).join('\n');
+    // one line each: name, colour, talking, muted, you, their id, your volume for them (0–100), you muted them (tabs between)
+    const key = list.map(x => [String(x.n || '').replace(/[\t\n]/g, ' ').slice(0, 24), x.c, x.t, x.m, x.me, x.id, x.v, x.off].join('\t')).join('\n');
     if (key === this.hudKey && open === this.hudOpen) return;
     this.hudKey = key;
     this.hudOpen = open;
@@ -401,6 +403,16 @@ const Voice = {
     for (const [k, a] of this.players) a.volume = this.gainOf(this.whoOnLine(k));
     for (const [by, d] of VoiceRelay.decs) d.out.gain.value = this.gainOf(by);
   },
+  /** From the player's corner list (PC and phone): v 0–1 (or null: unchanged), off, and whether to save now. */
+  playerVolume(id, v, off, save) {
+    const change = {};
+    if (v != null && isFinite(Number(v))) change.v = Math.max(0, Math.min(1, Number(v)));
+    if (off != null) change.off = !!off && off !== '0';
+    this.setPerson(id, change);
+    if (save) saveSettings();
+    this.hud();
+    if (save && Room.cards && Room.cards.has(id)) { Room.sig = null; Room.changed(); }   // the slider on their card too (once let go)
+  },
   /** On someone's card in the Together tab: mute them, or turn them down, just for you. */
   personControl(id) {
     const name = (this.memberOf(id) || {}).name || 'them';
@@ -532,6 +544,8 @@ const Voice = {
   Host.on('social-send', m => {
     if (m.kind === 'talk') Voice.ptt(!!m.on);
     else if (m.kind === 'mute') { if (!Voice.on) Voice.start(); else Voice.setMuted(!Voice.muted); }
+    else if (m.kind === 'pvol' && m.who) Voice.playerVolume(m.who, m.v, m.off, m.save);   // someone's volume, from over the video
+    else if (m.kind === 'break' && typeof Party !== 'undefined') Party.fromPlayer();
   });
 })();
 
