@@ -2037,6 +2037,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         final Path p = new Path();
         final RectF r = new RectF();
 
+        final android.graphics.Rect textBox = new android.graphics.Rect();
         Btn(Context c, int shape, boolean primary) {
             super(c);
             this.shape = shape;
@@ -2090,13 +2091,18 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
                 case PLAY: p.moveTo(8 * u, 5 * u); p.lineTo(19 * u, 12 * u); p.lineTo(8 * u, 19 * u); p.close(); c.drawPath(p, fill); break;
                 case PAUSE: c.drawRect(7 * u, 5 * u, 10.5f * u, 19 * u, fill); c.drawRect(13.5f * u, 5 * u, 17 * u, 19 * u, fill); break;
                 case BACK10: case FWD30: {
+                    // a ring open at the top, the arrowhead at its top end pointing into the gap
+                    // (left: back, right: forward), the number in the middle of the ring
                     boolean back = shape == BACK10;
-                    r.set(5 * u, 5 * u, 19 * u, 19 * u);
-                    c.drawArc(r, -90, back ? -270 : 270, false, stroke);
-                    p.moveTo(12 * u, 2 * u); p.lineTo((back ? 9 : 15) * u, 5 * u); p.lineTo(12 * u, 8 * u);
+                    r.set(4.5f * u, 4.5f * u, 19.5f * u, 19.5f * u);
+                    c.drawArc(r, back ? -90 : -30, 300, false, stroke);
+                    float s = 2.8f * u, dx = back ? s : -s;
+                    p.moveTo(12 * u + dx, 4.5f * u - s); p.lineTo(12 * u, 4.5f * u); p.lineTo(12 * u + dx, 4.5f * u + s);
                     c.drawPath(p, stroke);
-                    label.setTextSize(7.2f * u);
-                    c.drawText(back ? "10" : "30", 12 * u, 14.6f * u, label);
+                    String n = back ? "10" : "30";
+                    label.setTextSize(7.4f * u);
+                    label.getTextBounds(n, 0, n.length(), textBox);
+                    c.drawText(n, 12 * u, 12 * u - (textBox.top + textBox.bottom) / 2f, label);
                     break;
                 }
                 case NEXT:

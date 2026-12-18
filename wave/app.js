@@ -69,22 +69,49 @@ const Host = (() => {
   const A = window.AndroidHost || null;
   const kind = A ? 'android' : (/^(127\.0\.0\.1|localhost)$/.test(location.hostname) && location.port ? 'pc' : 'web');
 
-  /** Every outside request goes through the host, which isn't bound by the browser's CORS rules. */
-  function http(url, opt) {
+  /** Every outside request goes through the host, which isn't bound by the browser's CORS rules.
+      A read (GET) that fails on the way, or that a server answers with a passing error, is tried again twice:
+      from a phone in mainland China the line to some servers (Torrentio, Real-Debrid) drops now and then,
+      and a second try usually gets through. */
+  async function http(url, opt) {
     opt = opt || {};
     const method = opt.method || 'GET';
-    if (kind === 'web') return fetch(url, { method, headers: opt.headers, body: opt.body });
+    if (method !== 'GET' || opt.once) return http1(url, opt, method);
+    for (let i = 0; ; i++) {
+      let r = null, err = null;
+      // a try that hangs (a stalled line) is given up after half a minute, so the next one starts
+      const stop = new AbortController(), t = setTimeout(() => stop.abort(), opt.wait || 30e3);
+      try { r = await http1(url, Object.assign({}, opt, { signal: stop.signal }), method); }
+      catch (e) { err = stop.signal.aborted ? new Error('No answer from ' + hostOf(url) + ' in ' + Math.round((opt.wait || 30e3) / 1000) + ' seconds') : e; }
+      finally { clearTimeout(t); }
+      if (i >= 2 || (r && !PASSING.includes(r.status))) { if (err) throw err; return r; }
+      await new Promise(ok => setTimeout(ok, i ? 4000 : 1500));
+    }
+  }
+  function hostOf(url) { try { return new URL(url).hostname; } catch (e) { return 'the server'; } }
+  const PASSING = [408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524];
+  function http1(url, opt, method) {
+    if (kind === 'web') return fetch(url, { method, headers: opt.headers, body: opt.body, signal: opt.signal });
     // Percent-encoding only (no '+' for spaces), so every host decodes it the same way.
     const q = [['u', url], ['m', method]];
     if (opt.body != null) q.push(['b', opt.body]);
     if (opt.headers) q.push(['h', JSON.stringify(opt.headers)]);
     if (key) q.push(['k', key]);
-    return fetch('/x?' + q.map(p => p[0] + '=' + enc(p[1])).join('&'));
+    return fetch('/x?' + q.map(p => p[0] + '=' + enc(p[1])).join('&'), { signal: opt.signal });
   }
 
   async function json(url, opt) {
     const r = await http(url, opt);
-    if (!r.ok) throw new Error('The server answered ' + r.status);
+    if (!r.ok) {
+      // the app around the page answers {ok:false, error} when it couldn't reach the server at all
+      let why = null;
+      try { const j = await r.clone().json(); if (j && j.ok === false && j.error) why = j.error; } catch (e) { /* not ours */ }
+      let host = '';
+      try { host = new URL(url).hostname; } catch (e) { /* keep it short */ }
+      const e = new Error(why ? 'Couldn\'t reach ' + (host || 'the server') + ' (' + why + ')' : 'The server answered ' + r.status);
+      e.status = r.status;
+      throw e;
+    }
     return r.json();
   }
 
@@ -320,12 +347,18 @@ const Addons = {
   },
   remove(url) { this.list = this.list.filter(a => a.url !== url); this.save(); },
 
-  async cached(url, ttl) {
+  async cached(url, ttl, keep) {
     const hit = this.cache.get(url);
-    if (hit && Date.now() - hit.t < (ttl || 600e3)) return hit.v;
+    if (hit && Date.now() - hit.t < Math.max(ttl || 600e3, hit.keep || 0)) return hit.v;
     const v = await Host.json(url);
-    this.cache.set(url, { t: Date.now(), v });
+    this.cache.set(url, { t: Date.now(), v, keep: keep || 0 });
     return v;
+  },
+
+  /** Asks every source now and keeps good answers a while (Next episode, ahead of time). */
+  warm(type, id, keep) {
+    return Promise.all(this.sourcesFor(type, id).map(a =>
+      this.cached(a.base + '/stream/' + type + '/' + enc(id) + '.json', 120e3, keep).catch(() => null)));
   },
 
   async catalog(type, id, extra) {
@@ -855,6 +888,23 @@ const Next = {
     if (ctx) Plays.remember(file, ctx);
     else if (file) ctx = Plays.find(file.link, file.name);
     if (file && (file.name || file.link)) this.last = { name: file.name || '', hash: file.hash || null, link: file.link || null, title: title || '', ctx: ctx || null, how: how || 'play', binge: binge || null };
+    this.warm(ctx);
+  },
+
+  /** While an episode plays, asks the sources for the one after it, quietly, so Next finds them ready
+      (on a phone in China an answer can take half a minute). Kept 40 minutes. */
+  warm(ctx) {
+    clearTimeout(this.warmT);
+    if (!ctx || ctx.type !== 'series' || !/^tt\d+$/.test(ctx.imdb || '') || ctx.season == null || ctx.episode == null) return;
+    this.warmT = setTimeout(async () => {
+      try {
+        await Promise.race([Eps.load(ctx.imdb), sleep(8000)]);
+        const nx = Eps.after(ctx.imdb, +ctx.season, +ctx.episode);
+        if (nx === null) return;   // the last episode there is
+        const w = nx || { season: +ctx.season, episode: +ctx.episode + 1 };
+        await Addons.warm('series', ctx.imdb + ':' + w.season + ':' + w.episode, 40 * 60e3);
+      } catch (e) { /* Next asks again when it's pressed */ }
+    }, 20e3);
   },
 
   /** {season, from, to} from a name like S07E25-E26, S08E01 or 8x01. */
@@ -905,6 +955,7 @@ const Next = {
         if (nx === null) throw new Error('That was the last episode there is.');
         if (nx) wants = [{ season: nx.season, episode: nx.episode }];
       }
+      say('Looking for S' + wants[0].season + ' E' + wants[0].episode);   // under the ring at once, not a silent spinner
       const show = (imdb && Eps.shows.get(imdb) && Eps.shows.get(imdb).name) || (base && last.title) || '';
 
       // already downloaded to this phone: that copy (no data used, and it plays offline)
@@ -1047,10 +1098,17 @@ const Next = {
     const torrentio = a => /torrentio/i.test([a.manifest && a.manifest.id, a.manifest && a.manifest.name, a.base].join(' '));
     const cachedLink = x => /\[[A-Za-z]{2,3}\+\]/.test(String(x.name || ''));
     for (const w of wants) {
-      const found = [];
-      await Addons.streams('series', imdb + ':' + w.season + ':' + w.episode, (a, streams) => streams.forEach(x => { if (x) found.push({ a, x }); }));
+      const found = [], errs = [];
+      let asked = 0;
+      await Addons.streams('series', imdb + ':' + w.season + ':' + w.episode, (a, streams, err) => {
+        asked++;
+        if (err) errs.push((a.manifest && a.manifest.name || 'A source') + ': ' + err.message);
+        streams.forEach(x => { if (x) found.push({ a, x }); });
+      });
       if (gone()) return null;
       const usable = found.filter(({ x }) => { const k = describe(x).kind; return k === 'torrent' || k === 'url'; });
+      // no source could be asked at all: say why, rather than going on as if the episode didn't exist
+      if (!usable.length && asked && errs.length === asked) throw new Error('The sources didn\'t answer. ' + errs.join(' · '));
       if (!usable.length) continue;
       await Activity.known();
       const score = ({ a, x }) => {
