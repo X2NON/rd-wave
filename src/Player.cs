@@ -495,6 +495,7 @@ namespace RdPlayer
             bool playing = st == VlcPlayback.Playing;
             if (playing) { autoTried = false; autoAt = default(DateTime); if (t > 0) lastPos = t; }
             MediaKeys.State(playing || (buffering && !userPaused) ? "playing" : "paused");
+            Watch(st, t);
             SetGlyph(playGlyph, playing || buffering ? GPause : GPlay);
             if (!scrubbing) SetBar(length > 0 ? (double)t / length : 0, downFrac);
             UpdateSkip(t / 1000.0);
@@ -509,6 +510,60 @@ namespace RdPlayer
             ShowControls(!idle);
             if ((DateTime.Now - lastSave).TotalSeconds > 15 && playing) { lastSave = DateTime.Now; SavePos(); }
         }
+
+        // ------------------------------------------------------------------ a picture that stops
+
+        int wrongSince, stillSince, lookedAt, nudges, nudgedAt;
+        int pics = -1, shownPics, sounds;
+        string lastDid = "opening";   // the last pause, play or jump, for the log
+        int lastDidAt = Environment.TickCount;
+        bool fakeStill;               // tests
+
+        void Did(string what) { lastDid = what; lastDidAt = Environment.TickCount; }
+
+        /// <summary>
+        /// Watches for a player that has got stuck: VLC paused while it should play (or the other way round), or
+        /// "playing" with no new pictures for 4 seconds. It writes down what was going on and gets it moving again: a
+        /// jump to where it already is makes VLC start its pictures afresh. At most three times a video, 15 s apart.
+        /// A stream may just be waiting for the internet, so there it only writes it down.
+        /// </summary>
+        void Watch(int st, long t)
+        {
+            int now = Environment.TickCount;
+            bool mine = started && pendingSeek < 0 && !buffering && nextNote == null && !closed;
+            bool wrong = mine && ((st == VlcPlayback.Paused && !userPaused) || (st == VlcPlayback.Playing && userPaused));
+            if (!wrong) wrongSince = 0;
+            else if (wrongSince == 0) wrongSince = now == 0 ? 1 : now;
+            else if (now - wrongSince > 800)
+            {
+                Paths.Log("player: VLC was " + (userPaused ? "playing though paused" : "paused though playing") + " at " + Fmt.Clock(t / 1000.0) + ", " + Since(now) + "; put right");
+                LibVlc.libvlc_media_player_set_pause(vlc.Mp, userPaused ? 1 : 0);
+                wrongSince = 0;
+            }
+            if (now - lookedAt < 500) return;
+            lookedAt = now;
+            LibVlc.Stats s = new LibVlc.Stats();
+            IntPtr md = LibVlc.libvlc_media_player_get_media(vlc.Mp);
+            bool ok = md != IntPtr.Zero && LibVlc.libvlc_media_get_stats(md, out s) != 0;
+            if (md != IntPtr.Zero) LibVlc.libvlc_media_release(md);
+            if (!ok) return;
+            bool still = mine && !userPaused && st == VlcPlayback.Playing && s.i_decoded_video > 0 && (s.i_decoded_video == pics || fakeStill) && (length <= 0 || t < length - 8000);
+            pics = s.i_decoded_video;
+            if (!still) { stillSince = 0; shownPics = s.i_displayed_pictures; sounds = s.i_played_abuffers; return; }
+            if (stillSince == 0) { stillSince = now == 0 ? 1 : now; return; }
+            if (now - stillSince < 4000 || (nudges > 0 && now - nudgedAt < 15000)) return;
+            bool net = req.Target.StartsWith("http", StringComparison.OrdinalIgnoreCase), act = !net && nudges < 3;
+            Paths.Log("player: the picture has stood still for " + (now - stillSince) / 1000 + " s at " + Fmt.Clock(t / 1000.0) + ", " + Since(now) + (req.Room ? ", in a room" : "") +
+                      "; pictures decoded " + s.i_decoded_video + ", shown since " + (s.i_displayed_pictures - shownPics) + ", lost " + s.i_lost_pictures + ", sound " + (s.i_played_abuffers > sounds ? "goes on" : "stopped too") +
+                      ", window " + (win.IsActive ? "in front" : "not in front") + (act ? "; starting it again" : net ? "; a stream: left alone" : "; tried three times already"));
+            nudgedAt = now;
+            stillSince = 0;
+            nudges++;
+            fakeStill = false;
+            if (act) LibVlc.libvlc_media_player_set_time(vlc.Mp, Math.Max(0, t));
+        }
+
+        string Since(int now) { return ((now - lastDidAt) / 1000) + " s after " + lastDid; }
 
         /// <summary>The end: with Autoplay on, five seconds' notice and then the next episode (once; it isn't asked for again
         /// if there's none). Playing again, or turning Autoplay off, stops the count.</summary>
@@ -605,6 +660,7 @@ namespace RdPlayer
             }
             bool pause = !userPaused && (st == VlcPlayback.Playing || buffering || req.Room);
             userPaused = pause;
+            Did(pause ? "a pause here" : "play here");
             if (!pause) buffering = false;
             LibVlc.libvlc_media_player_set_pause(vlc.Mp, pause ? 1 : 0);
             Flash(pause ? GPause : GPlay);
@@ -623,6 +679,7 @@ namespace RdPlayer
         void SeekTo(long ms)
         {
             if (vlc == null) return;
+            Did("a jump here");
             if (length > 0) ms = Math.Max(0, Math.Min(length - 500, ms));
             if (req.Guest || (req.Room && req.HaveFrom != null))
             {
@@ -697,18 +754,21 @@ namespace RdPlayer
                 case "play":
                     if (!userPaused) return;
                     userPaused = false;
+                    Did("the room's play");
                     if (!buffering) LibVlc.libvlc_media_player_set_pause(vlc.Mp, 0);
                     Flash(GPlay);
                     break;
                 case "pause":
                     if (userPaused) return;
                     userPaused = true;
+                    Did("the room's pause");
                     LibVlc.libvlc_media_player_set_pause(vlc.Mp, 1);
                     Flash(GPause);
                     break;
                 case "seek":
                     {
                         long ms = (long)(t * 1000);
+                        Did("the room's jump");
                         if (length > 0) ms = Math.Max(0, Math.Min(length - 500, ms));
                         if (req.Guest || req.HaveFrom != null) SeekRemote(ms);
                         else
@@ -779,6 +839,7 @@ namespace RdPlayer
             d["len"] = length / 1000.0;
             d["paused"] = userPaused;
             d["waiting"] = waitingNow;
+            if (Paths.TestMode) { d["vlc"] = State; d["decoded"] = pics; d["shown"] = shownPics; d["nudges"] = nudges; }
             d["ready"] = started;
             d["ended"] = vlc != null && LibVlc.libvlc_media_player_get_state(vlc.Mp) == VlcPlayback.Ended;
             return d;
@@ -1981,6 +2042,7 @@ namespace RdPlayer
                 case "pnext": RequestNext(); break;
                 case "pauto": ToggleAutoplay(); break;
                 case "phud": PostVoice("hud", true); break;
+                case "pstick": if (arg == "pause") LibVlc.libvlc_media_player_set_pause(vlc.Mp, userPaused ? 0 : 1); else fakeStill = true; break;   // VLC out of step, or a picture that seems to stand still
                 case "pdelay": SubDelayBy(int.Parse(arg, CultureInfo.InvariantCulture)); break;
                 case "pvopen": TestOpenVolume(); break;   // the first other person's volume, as a click on their name
                 case "pvset": TestSetVolume(arg); break;  // n (0-100) or "off", as the slider or the mute button

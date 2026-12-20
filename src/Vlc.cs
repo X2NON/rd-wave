@@ -156,7 +156,7 @@ namespace RdPlayer
                 if (styleArgs == null) { PlayerPrefs.Load(); styleArgs = SubStyleArgs.From(PlayerPrefs.SubStyle); }
                 List<string> list = new List<string>
                 {
-                    "--no-video-title-show", "--no-osd", "--no-snapshot-preview", "--no-stats",
+                    "--no-video-title-show", "--no-osd", "--no-snapshot-preview",   // (its counters stay on: the player watches them for a picture that stops, see Player.Watch)
                     "--file-caching=1500", "--network-caching=5000", "--avcodec-hw=any", "--no-lua",
                     // a room's catch-up speeds (0.94x / 1.06x) keep the pitch, and with a longer crossfade and a wider
                     // search than VLC's defaults (0.2 / 14 ms), voices and music don't warble while it does
