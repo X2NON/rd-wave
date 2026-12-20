@@ -44,6 +44,9 @@ $cscArgs = @(
     "/lib:$fw\WPF",
     '/r:System.dll', '/r:System.Core.dll', '/r:System.Xaml.dll', '/r:System.Drawing.dll',
     '/r:PresentationCore.dll', '/r:PresentationFramework.dll', '/r:WindowsBase.dll',
+    # Windows' media controls (MediaKeys.cs)
+    '/r:C:\Windows\System32\WinMetadata\Windows.Media.winmd', '/r:C:\Windows\System32\WinMetadata\Windows.Foundation.winmd', '/r:C:\Windows\System32\WinMetadata\Windows.Storage.winmd',
+    '/r:System.Runtime.dll', '/r:System.Runtime.InteropServices.WindowsRuntime.dll', '/r:System.Runtime.WindowsRuntime.dll',
     '/r:System.Net.Http.dll', '/r:System.Web.Extensions.dll', '/r:System.Security.dll', '/r:System.Windows.Forms.dll',
     "/r:$wvCore", "/r:$wvWpf"
 ) + $waveFiles + @("$root\src\*.cs")

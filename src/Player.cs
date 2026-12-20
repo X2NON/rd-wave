@@ -158,6 +158,15 @@ namespace RdPlayer
         DispatcherTimer nextTimer;
         /// <summary>The room's video is an episode: its player offers Next, which moves the whole room on.</summary>
         public static bool RoomNext;
+        /// <summary>In a room only the host's player moves on by itself at the end (else everyone's would ask, and skip episodes).</summary>
+        public static bool RoomHost;
+        bool CanAutoplay { get { return HasNext && req.StopSec <= 0 && (!req.Room || RoomHost); } }
+        long lastPos;              // where it last was while playing: a stream that breaks off also "ends"
+        bool autoTried;            // this ending already asked for the next one
+        DateTime autoAt;           // when the next one starts (default: not counting)
+        Border autoTrack;
+        FrameworkElement autoThumb;
+        Path autoGlyph;
         bool HasNext
         {
             get
@@ -326,6 +335,7 @@ namespace RdPlayer
                 return;
             }
             if (req.ResumeSec >= 30 && req.StartSec < 1 && !req.Room) ShowResume();
+            MediaKeys.Start(new WindowInteropHelper(win).Handle, req.Title, req.Subtitle, HasNext, MediaPress);
             tick.Interval = TimeSpan.FromMilliseconds(200);
             tick.Tick += delegate { Update(); };
             tick.Start();
@@ -338,6 +348,7 @@ namespace RdPlayer
             if (closed) return;
             closed = true;
             tick.Stop();
+            MediaKeys.Stop();
             StopSocial();
             SavePos();
             if (prefSave != null) prefSave.Stop();
@@ -478,10 +489,12 @@ namespace RdPlayer
             if (nextNote != null) Status(nextNote.Length > 0 ? nextNote : null, nextSpin);
             else if (waiting) Status(null, true);
             else if (st == VlcPlayback.Error) Status("VLC couldn't play this file.", false);
-            else if (st == VlcPlayback.Ended) Status("The end", false);
+            else if (st == VlcPlayback.Ended) AtEnd();
             else Status(null, false);
 
             bool playing = st == VlcPlayback.Playing;
+            if (playing) { autoTried = false; autoAt = default(DateTime); if (t > 0) lastPos = t; }
+            MediaKeys.State(playing || (buffering && !userPaused) ? "playing" : "paused");
             SetGlyph(playGlyph, playing || buffering ? GPause : GPlay);
             if (!scrubbing) SetBar(length > 0 ? (double)t / length : 0, downFrac);
             UpdateSkip(t / 1000.0);
@@ -495,6 +508,79 @@ namespace RdPlayer
             bool idle = (DateTime.Now - lastMove).TotalSeconds > 3 && playing && !menuOpen && resumeBox.Visibility != Visibility.Visible && !scrubbing;
             ShowControls(!idle);
             if ((DateTime.Now - lastSave).TotalSeconds > 15 && playing) { lastSave = DateTime.Now; SavePos(); }
+        }
+
+        /// <summary>The end: with Autoplay on, five seconds' notice and then the next episode (once; it isn't asked for again
+        /// if there's none). Playing again, or turning Autoplay off, stops the count.</summary>
+        void AtEnd()
+        {
+            bool really = length > 0 && lastPos >= length - Math.Max(90000, length / 30);
+            if (!PlayerPrefs.Autoplay || !CanAutoplay || autoTried || !really) { autoAt = default(DateTime); Status("The end", false); return; }
+            if (autoAt == default(DateTime)) { autoAt = DateTime.Now.AddSeconds(5); Paths.Log("player: the end, next episode in 5 s (autoplay)"); }
+            double left = (autoAt - DateTime.Now).TotalSeconds;
+            if (left > 0) { Status("Next episode in " + (int)Math.Ceiling(left), false); return; }
+            autoTried = true;
+            autoAt = default(DateTime);
+            RequestNext();
+        }
+
+        void ToggleAutoplay()
+        {
+            PlayerPrefs.Autoplay = !PlayerPrefs.Autoplay;
+            PlayerPrefs.Save();
+            autoTried = false;
+            DrawAutoplay(true);
+            Osd(PlayerPrefs.Autoplay ? "Autoplay is on" : "Autoplay is off", -1);
+        }
+
+        /// <summary>A small switch, its knob showing play (on) or pause (off).</summary>
+        Border AutoplayButton()
+        {
+            Grid g = new Grid { Width = 36, Height = 22 };
+            autoTrack = new Border { Width = 34, Height = 14, CornerRadius = new CornerRadius(7), VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
+            Grid knob = new Grid { Width = 20, Height = 20, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, RenderTransform = new TranslateTransform() };
+            knob.Children.Add(new Ellipse { Fill = Brushes.White });
+            autoGlyph = new Path { Width = 8, Height = 8, Stretch = Stretch.Uniform, Fill = Frozen(Color.FromRgb(0x12, 0x14, 0x1C), 1), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            knob.Children.Add(autoGlyph);
+            autoThumb = knob;
+            g.Children.Add(autoTrack);
+            g.Children.Add(knob);
+            Border b = Wrap(g, g, 44, delegate { ToggleAutoplay(); }, "Autoplay: the next episode starts by itself");
+            DrawAutoplay(false);
+            return b;
+        }
+
+        void DrawAutoplay(bool move)
+        {
+            if (autoTrack == null) return;
+            bool on = PlayerPrefs.Autoplay;
+            autoTrack.Background = on ? Frozen(accent, .75) : Frozen(Colors.White, .28);
+            autoGlyph.Data = Geometry.Parse(on ? GPlay : GPause);
+            Anim(autoThumb.RenderTransform, TranslateTransform.XProperty, on ? 16 : 0, move ? 160 : 0, Out);
+        }
+
+        string pressed;
+        DateTime pressedAt;
+
+        /// <summary>A media button, from Windows or as a key press in this window. Both can arrive for one press: the second is dropped.</summary>
+        void MediaPress(string b)
+        {
+            if (closed || vlc == null) return;
+            string kind = b == "play" || b == "pause" || b == "toggle" ? "toggle" : b;
+            if (kind == pressed && (DateTime.Now - pressedAt).TotalMilliseconds < 250) return;
+            pressed = kind;
+            pressedAt = DateTime.Now;
+            int st = LibVlc.libvlc_media_player_get_state(vlc.Mp);
+            bool going = !userPaused && st != VlcPlayback.Ended && st != VlcPlayback.Stopped;
+            switch (b)
+            {
+                case "toggle": Toggle(); break;
+                case "play": if (!going) Toggle(); break;
+                case "pause": case "stop": if (going) Toggle(); break;
+                case "next": RequestNext(); break;
+                case "prev": case "back": SeekBy(-10); break;
+                case "fwd": SeekBy(30); break;
+            }
         }
 
         static void SetGlyph(Path p, string g)
@@ -775,7 +861,10 @@ namespace RdPlayer
             }
             switch (k)
             {
-                case Key.Space: case Key.K: case Key.MediaPlayPause: case Key.Play: case Key.Pause: Toggle(); break;
+                case Key.Space: case Key.K: Toggle(); break;
+                case Key.MediaPlayPause: case Key.Play: case Key.Pause: MediaPress("toggle"); break;
+                case Key.MediaStop: MediaPress("stop"); break;
+                case Key.MediaPreviousTrack: MediaPress("prev"); break;
                 case Key.Left: case Key.J: SeekBy(shift ? -60 : -10); break;
                 case Key.Right: case Key.L: SeekBy(shift ? 60 : 10); break;
                 case Key.Up: SetVolume(Vol + 5, true); break;
@@ -796,7 +885,8 @@ namespace RdPlayer
                     if ((Keyboard.Modifiers & ModifierKeys.Control) != 0) { if (!penOn) return; UndoMine(); break; }   // Ctrl+Z while drawing: undo your last line
                     CycleScale(); break;
                 case Key.Home: SeekTo(0); break;
-                case Key.N: case Key.MediaNextTrack: RequestNext(); break;
+                case Key.N: RequestNext(); break;
+                case Key.MediaNextTrack: MediaPress("next"); break;
                 case Key.B: if (!req.Room) return; PostVoice("break", true); break;   // the host: a break for everyone (party.js)
                 case Key.C: CycleCrop(); break;   // as in VLC
                 case Key.T: if (!req.Room) return; win.SetPanel(true, "chat", null, true); break;
@@ -1194,6 +1284,7 @@ namespace RdPlayer
             buttons.Children.Add(left);
 
             StackPanel right = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+            if (CanAutoplay) right.Children.Add(AutoplayButton());
             right.Children.Add(IconButton("M5,6 H19 A2,2 0 0 1 21,8 V16 A2,2 0 0 1 19,18 H5 A2,2 0 0 1 3,16 V8 A2,2 0 0 1 5,6 Z M6.5,11 H10 M12,11 H17.5 M6.5,14.5 H14", 44, 22, false, delegate { ShowMenu(true); }, "Subtitles (S)"));
             right.Children.Add(IconButton("M9,18 V7 L20,5 V16 M9,18 A2.5,2.5 0 1 1 4,18 A2.5,2.5 0 1 1 9,18 Z M20,16 A2.5,2.5 0 1 1 15,16 A2.5,2.5 0 1 1 20,16 Z", 44, 21, false, delegate { ShowMenu(false); }, "Audio track (A)"));
             right.Children.Add(IconButton("M7,3 V17 H21 M3,7 H17 V21", 44, 20, false, delegate { CycleCrop(); }, "Crop (C)"));
@@ -1887,6 +1978,7 @@ namespace RdPlayer
                 case "pskip": Skip(); break;
                 case "pvol": SetVolume(int.Parse(arg, CultureInfo.InvariantCulture), true); break;
                 case "pnext": RequestNext(); break;
+                case "pauto": ToggleAutoplay(); break;
                 case "pdelay": SubDelayBy(int.Parse(arg, CultureInfo.InvariantCulture)); break;
                 case "pvopen": TestOpenVolume(); break;   // the first other person's volume, as a click on their name
                 case "pvset": TestSetVolume(arg); break;  // n (0-100) or "off", as the slider or the mute button
@@ -1926,6 +2018,7 @@ namespace RdPlayer
         public static string SubLang, SubName;   // the subtitle track last picked
         public static string AudioLang, AudioName;
         public static int Volume = -1;           // -1: never changed
+        public static bool Autoplay = true;      // at the end of an episode the next one starts by itself
         public static string SubStyle;           // how subtitles look (JSON from Settings, see SubStyleArgs)
         public static Dictionary<string, string> Pictures = new Dictionary<string, string>();   // film or show -> "aspect|crop" picked for it
         static List<string> pictureOrder = new List<string>();   // oldest first, so the list stays short
@@ -1968,6 +2061,7 @@ namespace RdPlayer
                 AudioLang = Json.S(o, "audioLang");
                 AudioName = Json.S(o, "audioName");
                 if (Json.Get(o, "volume") != null) Volume = (int)Json.L(o, "volume");
+                if (Json.Get(o, "autoplay") is bool) Autoplay = (bool)Json.Get(o, "autoplay");
                 SubStyle = Json.S(o, "subStyle");
                 Dictionary<string, object> pics = Json.Get(o, "pictures") as Dictionary<string, object>;
                 if (pics != null) foreach (KeyValuePair<string, object> kv in pics)
@@ -1992,6 +2086,7 @@ namespace RdPlayer
                 d["audioLang"] = AudioLang;
                 d["audioName"] = AudioName;
                 d["volume"] = Volume;
+                d["autoplay"] = Autoplay;
                 if (SubStyle != null) d["subStyle"] = SubStyle;
                 Dictionary<string, object> pics = new Dictionary<string, object>();
                 foreach (string k in pictureOrder) pics[k] = Pictures[k];

@@ -112,6 +112,10 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
     LinearLayout top, bottom, skipBox, resumeBox;
     FrameLayout menuLayer;
     TextView tTitle, tSub, tDate, tClock, tTime, tLeft, tStatus, tOsd, skipText;
+    AutoSwitch autoBtn;
+    boolean autoTried;   // this ending already asked for the next one
+    long autoAt;         // when the next one starts (0: not counting)
+    long lastPos;        // where it last was while playing: a stream that breaks off also "ends"
     Btn playBtn, nextBtn, skipGlyph, volBtn;
     SeekView seek;
     RingView ring;
@@ -238,6 +242,8 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         // one place to continue from per episode (the title alone is the show's, the same for every episode)
         resumeKey = "resume:" + title + (label != null ? " | " + label : file != null && EPISODE.matcher(file).find() ? " | " + file : "");
         ended = false;
+        autoTried = false;
+        autoAt = lastPos = 0;
         reported = false;
         length = 0;
         errorText = null;
@@ -271,6 +277,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
             }
             tSub.setVisibility(sub.isEmpty() ? View.GONE : View.VISIBLE);
             nextBtn.setVisibility(hasNext() ? View.VISIBLE : View.GONE);
+            autoBtn.setVisibility(hasNext() && stopSec <= 0 ? View.VISIBLE : View.GONE);
             seek.set(0);
             skipBox.setVisibility(View.GONE);
             skipBox.setAlpha(0);
@@ -379,6 +386,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         ui.removeCallbacks(tick);
         savePosition();
         wasPlaying = mp.isPlaying();
+        autoAt = 0;   // away from the player: the count starts over on coming back
         if (room) {
             // the screen went off or another app came up: everyone waits rather than this phone falling behind
             if (!userPaused) { userPaused = true; emit("pause", false, -1); }
@@ -488,6 +496,8 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
                 opening = false;
                 buffering = false;
                 ended = false;
+                autoTried = false;
+                autoAt = 0;
                 errorText = null;
                 if (nextNote != null && nextSpin) nextNote = null;   // the next episode is here
                 if (pictureDue) {
@@ -541,6 +551,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         public void run() {
             long t = mp.getTime();
             if (length <= 0) length = mp.getLength();
+            if (t > 0 && mp.isPlaying()) lastPos = t;
             if (!seek.scrubbing && length > 0) seek.set(t / (float) length);
             tTime.setText(clock(t));
             tLeft.setText(length > 0 ? "−" + clock(Math.max(0, length - t)) : "");
@@ -574,9 +585,33 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
     void refreshStatus() {
         if (nextNote != null) { status(nextNote.isEmpty() ? null : nextNote, nextSpin); return; }
         if (errorText != null) { status(errorText, false); return; }
-        if (ended) { status("The end", false); return; }
+        if (ended) { atEnd(); return; }
         boolean wait = !ended && ((opening && !(room && everShown)) || (buffering && SystemClock.uptimeMillis() - bufferSince > 450) || waitingNow);
         status(null, wait);
+    }
+
+    /** The end: with Autoplay on, five seconds' notice and then the next episode (once; it isn't asked for again if
+        there's none). Playing again, turning Autoplay off or leaving the player stops the count. */
+    void atEnd() {
+        boolean really = length > 0 && lastPos >= length - Math.max(90000, length / 30);
+        if (!autoplay() || !hasNext() || stopSec > 0 || autoTried || !really) { autoAt = 0; status("The end", false); return; }
+        long now = SystemClock.uptimeMillis();
+        if (autoAt == 0) { autoAt = now + 5000; Wlog.i(TAG, "the end, next episode in 5 s (autoplay)"); }
+        long left = autoAt - now;
+        if (left > 0) { status("Next episode in " + (left + 999) / 1000, false); return; }
+        autoTried = true;
+        autoAt = 0;
+        requestNext();
+    }
+
+    boolean autoplay() { return prefs.getBoolean("autoplay", true); }
+
+    void toggleAutoplay() {
+        prefs.edit().putBoolean("autoplay", !autoplay()).apply();
+        autoTried = false;
+        autoBtn.show(true);
+        osd(autoplay() ? "Autoplay is on" : "Autoplay is off");
+        touch();
     }
 
     void status(String s, boolean spin) {
@@ -1526,6 +1561,9 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         volBtn.setOnLongClickListener(v -> { toggleMute(); return true; });
         buttons.addView(volBtn);
         buttons.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+        autoBtn = new AutoSwitch(this);
+        autoBtn.setOnClickListener(v -> toggleAutoplay());
+        buttons.addView(autoBtn, new LinearLayout.LayoutParams((int) dp(52), (int) dp(48)));
         buttons.addView(button(Btn.SUBS, v -> showMenu(true)));
         buttons.addView(button(Btn.AUDIO, v -> showMenu(false)));
         buttons.addView(button(Btn.CROP, v -> cycleCrop()));
@@ -2025,6 +2063,40 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
     }
 
     // ------------------------------------------------------------------ line-art buttons, drawn like the PC player's
+
+    /** Autoplay: a small switch, its knob showing play (on) or pause (off). */
+    final class AutoSwitch extends View {
+        final Paint q = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Path tri = new Path();
+        float at;
+        AutoSwitch(Context c) { super(c); setClickable(true); show(false); }
+        void show(boolean move) {
+            float to = autoplay() ? 1 : 0;
+            setContentDescription(autoplay() ? "Autoplay is on" : "Autoplay is off");
+            if (!move) { at = to; invalidate(); return; }
+            android.animation.ValueAnimator v = android.animation.ValueAnimator.ofFloat(at, to).setDuration(160);
+            v.addUpdateListener(x -> { at = (Float) x.getAnimatedValue(); invalidate(); });
+            v.start();
+        }
+        @Override protected void onDraw(Canvas c) {
+            float cx = getWidth() / 2f, cy = getHeight() / 2f, w = dp(17), k = dp(10);
+            boolean on = autoplay();
+            q.setColor(on ? alpha(accent, .75f) : alpha(Color.WHITE, .28f));
+            c.drawRoundRect(cx - w, cy - dp(7), cx + w, cy + dp(7), dp(7), dp(7), q);
+            float x = cx - dp(8) + at * dp(16);
+            q.setColor(Color.WHITE);
+            c.drawCircle(x, cy, k, q);
+            q.setColor(0xFF12141C);
+            if (on) {
+                tri.reset();
+                tri.moveTo(x - dp(2.8f), cy - dp(4.2f)); tri.lineTo(x + dp(4.4f), cy); tri.lineTo(x - dp(2.8f), cy + dp(4.2f)); tri.close();
+                c.drawPath(tri, q);
+            } else {
+                c.drawRect(x - dp(3.6f), cy - dp(4), x - dp(1.1f), cy + dp(4), q);
+                c.drawRect(x + dp(1.1f), cy - dp(4), x + dp(3.6f), cy + dp(4), q);
+            }
+        }
+    }
 
     final class Btn extends View {
         static final int PLAY = 0, PAUSE = 1, BACK10 = 2, FWD30 = 3, AUDIO = 4, SUBS = 5, ASPECT = 6, BACK = 7, NEXT = 8, SKIP = 9, CROP = 10, VOLUME = 11, MUTED = 12;

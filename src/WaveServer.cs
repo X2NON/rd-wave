@@ -535,7 +535,7 @@ namespace RdPlayer
                 case "room/state": return e.OnUi<object>(() => e.RoomState());
                 case "room/busy": return e.OnUi<object>(() => e.RoomBusy());
                 case "room/pre": return e.OnUi<object>(() => e.RoomPre(Get(q, "name"), Long(q, "size"), Get(q, "keep")));
-                case "room/hasnext": return e.OnUi<object>(() => { e.RoomHasNext(Get(q, "on") == "1"); return Done(null); });
+                case "room/hasnext": return e.OnUi<object>(() => { e.RoomHasNext(Get(q, "on") == "1", Get(q, "host") == "1"); return Done(null); });
                 case "room/play": return e.OnUi<object>(() => { e.RoomPlay(Get(q, "title"), Get(q, "label")); return Done(null); });
                 case "room/playlocal": return e.OnUi<object>(() => { e.RoomPlayLocal(Get(q, "path")); return Done(null); });
                 case "room/leave": return e.OnUi<object>(() => { e.RoomLeave(); return Done(null); });

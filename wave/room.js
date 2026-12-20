@@ -1219,7 +1219,7 @@ const Room = {
   hasNext(s) {
     const v = s.video;
     const on = !!v && ((v.ctx && v.ctx.type === 'series') || !!Next.ep(v.fileName || v.name) || !!Next.ep(v.title));
-    if (Host.kind === 'pc') Host.pc('room/hasnext', { on: on ? 1 : 0 }).catch(() => null);
+    if (Host.kind === 'pc') Host.pc('room/hasnext', { on: on ? 1 : 0, host: s.host ? 1 : 0 }).catch(() => null);
     return on;
   },
 

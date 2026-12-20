@@ -323,7 +323,7 @@ namespace RdPlayer
         }
 
         /// <summary>Whether the room's player shows Next (the page knows whether the room's video is an episode).</summary>
-        public void RoomHasNext(bool on) { Player.RoomNext = on; }
+        public void RoomHasNext(bool on, bool host) { Player.RoomNext = on; Player.RoomHost = host; }
 
         /// <summary>The guest's copy: how much has come, and where the player needs it next.</summary>
         /// <summary>Whether game mode holds this PC back right now (a game runs and the setting is on): it then sends nobody else's pieces.</summary>
