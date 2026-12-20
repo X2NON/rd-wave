@@ -63,7 +63,7 @@ see `anthropic-sdk.LICENSE`), bundled with esbuild so the page needs no build st
 A release's notes carry a hidden line the apps read to update themselves:
 
 ```
-<!-- wave-update {"pc":{"version":"3.42","asset":"RDWave-Setup.exe","sha256":"…","size":…},"android":{"version":"1.52","code":58,"asset":"RDWave.apk","sha256":"…","size":…}} -->
+<!-- wave-update {"pc":{"version":"3.43","asset":"RDWave-Setup.exe","sha256":"…","size":…},"android":{"version":"1.52","code":58,"asset":"RDWave.apk","sha256":"…","size":…}} -->
 ```
 
 Attach `RDWave-Setup.exe` and `RDWave.apk` to the release under exactly those names.

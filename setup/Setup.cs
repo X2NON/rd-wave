@@ -145,37 +145,110 @@ namespace RDWaveSetup
 
         // --- install
 
+        /// <summary>Test builds only: called at each step, so a test can break things there.</summary>
+        internal static Action<string, string> Step;
+        static void At(string step, string path) { Action<string, string> s = Step; if (s != null) s(step, path); }
+
+        /// <summary>One file to put in place: where it goes, the new one (checked, waiting), and where the old one is kept meanwhile.</summary>
+        class Item { public string Name, To, New, Old; public long Size; public bool Had; }
+
+        /// <summary>
+        /// All or nothing. Every new file is first unpacked next to the installed ones and checked, with the installed
+        /// version untouched and still running. Then the files that differ are swapped in, RDWave.exe last, each old one
+        /// kept until the end. If anything goes wrong (a file in use, a full disk, an antivirus taking a file away) the
+        /// old files go back, so a failed update leaves the version that was there.
+        /// </summary>
         public static void Install(Options o, Action<double, string> report, Action<string> log)
         {
+            using (Mutex one = new Mutex(false, "RDWaveSetup"))
+            {
+                bool mine;
+                try { mine = one.WaitOne(0); } catch (AbandonedMutexException) { mine = true; }
+                if (!mine) throw new IOException("Another RD Wave setup is already running. Let it finish first.");
+                try { InstallOnce(o, report, log); }
+                finally { one.ReleaseMutex(); }
+            }
+        }
+
+        static void InstallOnce(Options o, Action<double, string> report, Action<string> log)
+        {
             string dst = o.Dir, root = Root(dst);
+            // inside the folder: the same disk, so putting a file in place is a rename, not a copy
+            string work = System.IO.Path.Combine(dst, ".update"), fresh = System.IO.Path.Combine(work, "new"), kept = System.IO.Path.Combine(work, "old");
             Directory.CreateDirectory(dst);
             report(0, "Getting ready…");
-            CloseRunning(dst);
-            foreach (string old in Directory.GetFiles(dst, "*.old", SearchOption.AllDirectories))
-            {
-                try { File.Delete(old); } catch { }
-            }
+            Restore(dst, kept, log);   // an update that was cut off (the power went): what it had set aside goes back first
+            Wipe(work);
+            Directory.CreateDirectory(fresh);
 
             long total = 0, done = 0;
-            using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))
-            using (ZipArchive zip = new ZipArchive(s, ZipArchiveMode.Read))
+            int count = 0;
+            List<Item> items = new List<Item>();
+            try
             {
-                foreach (ZipArchiveEntry e in zip.Entries) total += e.Length;
-                int n = 0;
-                foreach (ZipArchiveEntry e in zip.Entries)
+                using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))
+                using (ZipArchive zip = new ZipArchive(s, ZipArchiveMode.Read))
                 {
-                    string name = e.FullName.Replace('/', '\\');
-                    if (name.EndsWith("\\") || e.Name.Length == 0) continue;
-                    string to = System.IO.Path.GetFullPath(System.IO.Path.Combine(dst, name));
-                    if (!to.StartsWith(root, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("A file in the setup points outside the folder: " + name);
-                    Directory.CreateDirectory(System.IO.Path.GetDirectoryName(to));
-                    Write(e, to);
-                    done += e.Length;
-                    n++;
-                    report(0.92 * done / Math.Max(1, total), name.StartsWith("vlc\\", StringComparison.OrdinalIgnoreCase) ? "Copying the video player…" : "Copying RD Wave…");
+                    foreach (ZipArchiveEntry e in zip.Entries) total += e.Length;
+                    foreach (ZipArchiveEntry e in zip.Entries)
+                    {
+                        string name = e.FullName.Replace('/', '\\');
+                        if (name.EndsWith("\\") || e.Name.Length == 0) continue;
+                        string to = System.IO.Path.GetFullPath(System.IO.Path.Combine(dst, name));
+                        if (!to.StartsWith(root, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("A file in the setup points outside the folder: " + name);
+                        count++;
+                        if (!Same(e, to))   // most of the video player never changes: left alone
+                        {
+                            Item it = new Item { Name = name, To = to, New = System.IO.Path.Combine(fresh, name), Old = System.IO.Path.Combine(kept, name), Size = e.Length };
+                            Extract(e, it.New);
+                            items.Add(it);
+                            At("unpacked", it.New);
+                        }
+                        done += e.Length;
+                        report(0.85 * done / Math.Max(1, total), name.StartsWith("vlc\\", StringComparison.OrdinalIgnoreCase) ? "Getting the video player ready…" : "Getting RD Wave ready…");
+                    }
                 }
-                log("copied " + n + " files, " + total + " bytes, to " + dst);
+                // a moment for an antivirus to have its say about the new files, while the old version is still whole
+                if (items.Count > 0 && !o.Test) Thread.Sleep(1500);
+                At("checking", fresh);
+                foreach (Item it in items) Present(it.New, it);
             }
+            catch { Wipe(work); throw; }
+
+            report(0.87, "Closing RD Wave…");
+            CloseRunning(dst);
+            report(0.89, "Putting the new files in place…");
+            // the program itself last: until then the old one is still there to open
+            items.Sort((x, y) => IsApp(x.Name) != IsApp(y.Name) ? (IsApp(x.Name) ? 1 : -1) : string.CompareOrdinal(x.Name, y.Name));
+            List<Item> tried = new List<Item>();
+            try
+            {
+                foreach (Item it in items)
+                {
+                    Directory.CreateDirectory(System.IO.Path.GetDirectoryName(it.To));
+                    Directory.CreateDirectory(System.IO.Path.GetDirectoryName(it.Old));
+                    it.Had = File.Exists(it.To);
+                    tried.Add(it);
+                    At("swapping", it.To);
+                    Retry(() => Swap(it));
+                }
+                At("swapped", dst);
+                if (items.Count > 0 && !o.Test) Thread.Sleep(1500);
+                foreach (Item it in items) Present(it.To, it);
+            }
+            catch (Exception ex)
+            {
+                log("failed, putting the old files back: " + ex.Message);
+                tried.Reverse();
+                int left = 0;
+                foreach (Item it in tried)
+                    try { Retry(() => PutBack(it)); } catch (Exception e2) { left++; log("put back " + it.Name + ": " + e2.Message); }
+                if (left == 0) Wipe(work);   // else the old files stay in .update\old, and the next setup puts them back
+                throw;
+            }
+            log("copied " + items.Count + " of " + count + " files (the others were the same already) to " + dst);
+            Wipe(work);
+            foreach (string old in Directory.GetFiles(dst, "*.old", SearchOption.AllDirectories)) { try { File.Delete(old); } catch { } }   // from setups before 3.43
 
             // VLC lists its plugins once, so the first video opens quickly
             report(0.94, "Setting up the video player…");
@@ -226,29 +299,121 @@ namespace RDWaveSetup
             report(1, "Done");
         }
 
-        static void Write(ZipArchiveEntry e, string to)
+        static bool IsApp(string name) { return string.Equals(name, "RDWave.exe", StringComparison.OrdinalIgnoreCase); }
+
+        /// <summary>Puts the new file in place and keeps the old one. A file in use can still be renamed (Windows allows that for a running exe or a loaded library).</summary>
+        static void Swap(Item it)
         {
-            try { Extract(e, to); }
-            catch (IOException) { Aside(to); Extract(e, to); }
-            catch (UnauthorizedAccessException) { Aside(to); Extract(e, to); }
+            if (!File.Exists(it.New)) { if (File.Exists(it.To) && File.Exists(it.Old)) return; throw Gone(it); }
+            if (File.Exists(it.To))
+            {
+                File.SetAttributes(it.To, FileAttributes.Normal);
+                try { File.Replace(it.New, it.To, it.Old, true); return; }   // in one go: there's never a moment without the file
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                if (File.Exists(it.To)) { if (File.Exists(it.Old)) File.Delete(it.Old); File.Move(it.To, it.Old); }
+            }
+            File.Move(it.New, it.To);
         }
 
-        // a file still in use can be renamed (Windows allows that for a running exe or a loaded library)
-        static void Aside(string path)
+        static void PutBack(Item it)
         {
-            if (!File.Exists(path)) throw new IOException("Couldn't write " + path);
-            string old = path + ".old";
-            try { if (File.Exists(old)) File.Delete(old); }
-            catch { old = path + "." + DateTime.Now.Ticks + ".old"; }
-            File.SetAttributes(path, FileAttributes.Normal);
-            File.Move(path, old);
+            if (File.Exists(it.Old)) { if (File.Exists(it.To)) File.Delete(it.To); File.Move(it.Old, it.To); }
+            else if (!it.Had && File.Exists(it.To)) File.Delete(it.To);   // there was none before
+        }
+
+        /// <summary>What a cut-off update had set aside goes back where it was.</summary>
+        static void Restore(string dst, string kept, Action<string> log)
+        {
+            if (!Directory.Exists(kept)) return;
+            string from = Root(kept);
+            foreach (string f in Directory.GetFiles(kept, "*", SearchOption.AllDirectories))
+            {
+                string to = System.IO.Path.Combine(dst, f.Substring(from.Length));
+                try { if (!File.Exists(to)) { Directory.CreateDirectory(System.IO.Path.GetDirectoryName(to)); File.Move(f, to); log("put back " + to); } }
+                catch (Exception ex) { log("put back " + to + ": " + ex.Message); }
+            }
+        }
+
+        static void Wipe(string dir)
+        {
+            for (int i = 0; i < 4 && Directory.Exists(dir); i++)
+            {
+                try { Directory.Delete(dir, true); } catch { Thread.Sleep(150); }
+            }
+        }
+
+        /// <summary>Tries again for a second and a half: antivirus programs hold a new file for a moment.</summary>
+        static void Retry(Action a)
+        {
+            for (int i = 0; ; i++)
+            {
+                try { a(); return; }
+                catch (IOException) { if (i >= 5) throw; }
+                catch (UnauthorizedAccessException) { if (i >= 5) throw; }
+                Thread.Sleep(300);
+            }
+        }
+
+        static Exception Gone(Item it)
+        {
+            return new IOException(it.Name + " was taken away while it was being installed. That's most likely this PC's antivirus: look for RD Wave in its history or quarantine.");
+        }
+
+        /// <summary>The file is there, whole, and can be read.</summary>
+        static void Present(string path, Item it)
+        {
+            if (!File.Exists(path)) throw Gone(it);
+            Retry(() =>
+            {
+                if (!File.Exists(path)) throw Gone(it);
+                using (FileStream f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    if (f.Length != it.Size) throw new IOException(it.Name + " didn't come out whole. Is the disk full?");
+            });
+        }
+
+        static int Fill(Stream s, byte[] b)
+        {
+            int at = 0, n;
+            while (at < b.Length && (n = s.Read(b, at, b.Length - at)) > 0) at += n;
+            return at;
+        }
+
+        /// <summary>Whether the installed file is already this one, byte for byte.</summary>
+        static bool Same(ZipArchiveEntry e, string path)
+        {
+            try
+            {
+                if (!File.Exists(path) || new FileInfo(path).Length != e.Length) return false;
+                using (Stream a = e.Open())
+                using (FileStream b = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    return Matches(a, b);
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
+        static bool Matches(Stream a, Stream b)
+        {
+            byte[] x = new byte[1 << 16], y = new byte[1 << 16];
+            for (; ; )
+            {
+                int n = Fill(a, x), m = Fill(b, y);
+                if (n != m) return false;
+                if (n == 0) return true;
+                for (int i = 0; i < n; i++) if (x[i] != y[i]) return false;
+            }
         }
 
         static void Extract(ZipArchiveEntry e, string to)
         {
+            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(to));
             using (Stream i = e.Open())
             using (FileStream f = new FileStream(to, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
                 i.CopyTo(f, 1 << 16);
+                f.Flush(true);   // really on the disk, in case the power goes
+            }
             try { File.SetLastWriteTimeUtc(to, e.LastWriteTime.UtcDateTime); } catch { }
         }
 
@@ -627,8 +792,11 @@ namespace RDWaveSetup
             title.Text = "That didn't work";
             body.Text = ex.Message;
             body.Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0x9A, 0x9A));
-            note.Text = "Nothing else was changed. Close RD Wave if it's open and try again.";
-            Buttons("Try again", () => { body.Foreground = Soft; if (o.Uninstall) DoRemove(); else DoInstall(); }, "Close", Close);
+            bool still = !o.Uninstall && File.Exists(System.IO.Path.Combine(o.Dir, "RDWave.exe"));
+            note.Text = o.Uninstall ? "Close RD Wave if it's open and try again." : still ? "The RD Wave you had is still here and works as before." : "Nothing was installed.";
+            Action again = () => { body.Foreground = Soft; frac = 0; if (o.Uninstall) DoRemove(); else DoInstall(); };
+            if (still && !o.Test) Buttons("Open RD Wave", () => { Launch(); Close(); }, "Try again", again);
+            else Buttons("Try again", again, "Close", Close);
             Log("FAILED: " + ex);
         }
 
