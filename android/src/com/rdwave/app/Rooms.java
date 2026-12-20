@@ -241,6 +241,8 @@ final class Rooms {
                 case "room/leave": leave(); return ok(new JSONObject());
                 case "room/social": {
                     final String kind = u.getQueryParameter("kind");
+                    if ("voicehud".equals(kind)) Social.voiceHudOn = !"0".equals(u.getQueryParameter("on"));
+                    if ("quiet".equals(kind)) Social.quiet = "1".equals(u.getQueryParameter("on"));
                     if ("danmaku".equals(kind)) Social.danmaku = !"0".equals(u.getQueryParameter("on"));
                     if ("voice".equals(kind)) Social.voiceList = u.getQueryParameter("text") == null ? "" : u.getQueryParameter("text");
                     if ("talkmode".equals(kind)) Social.talkOpen = "1".equals(u.getQueryParameter("on"));

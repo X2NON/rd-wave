@@ -22,6 +22,11 @@ namespace RdPlayer
         public static int TalkVk = 81;
         public static bool TalkOpen;
         public static string VoiceList = "";
+        /// <summary>The list over the video: shown or not (O, its button, or Settings). The mic button stays either way.</summary>
+        public static bool VoiceHudOn = true;
+        Border hudBtn;
+        const string PeopleIcon = "M9,11 A3.5,3.5 0 1 0 9,4 A3.5,3.5 0 1 0 9,11 Z M2.5,19.5 C2.5,15.8 5.4,13.8 9,13.8 C12.6,13.8 15.5,15.8 15.5,19.5 M15.5,4.4 A3.5,3.5 0 0 1 15.5,10.6 M18,14.3 C20.3,15.2 21.5,17 21.5,19.5";
+        const string PeopleOffIcon = PeopleIcon + " M3,3 L21,21";
 
         bool talkHeld;
         StackPanel voiceHud;
@@ -81,6 +86,8 @@ namespace RdPlayer
                 micBtn.PreviewMouseLeftButtonUp += (s, e) => { if (TalkOpen) return; e.Handled = true; micBtn.ReleaseMouseCapture(); Talk(false); };
                 micBtn.LostMouseCapture += delegate { if (!TalkOpen) Talk(false); };
                 reactRail.Children.Add(micBtn);
+                hudBtn = RailButton(Glyph(PeopleIcon, 22, text, 1.6), "", delegate { PostVoice("hud", true); });
+                reactRail.Children.Add(hudBtn);
             }
             ov.PreviewMouseDown += (s, e) => { int vk = SideVk(e.ChangedButton); if (vk != 0 && vk == TalkVk && req.Room && !TalkOpen) { e.Handled = true; Talk(true); } };
             ov.PreviewMouseUp += (s, e) => { int vk = SideVk(e.ChangedButton); if (vk != 0 && vk == TalkVk && talkHeld) { e.Handled = true; Talk(false); } };
@@ -192,7 +199,14 @@ namespace RdPlayer
                 voiceRows.Remove(key);
             }
             bool was = voiceHud.Visibility == Visibility.Visible;
-            voiceHud.Visibility = voiceHud.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            voiceHud.Visibility = VoiceHudOn && voiceHud.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (!VoiceHudOn && pvBox != null) CloseVolume();
+            if (hudBtn != null)
+            {
+                hudBtn.Visibility = voiceHud.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+                hudBtn.Child = Glyph(VoiceHudOn ? PeopleIcon : PeopleOffIcon, 22, VoiceHudOn ? text : dim, 1.6);
+                hudBtn.ToolTip = VoiceHudOn ? "Hide who's in voice (O)" : "Show who's in voice (O)";
+            }
             if (!was && voiceHud.Visibility == Visibility.Visible)   // just appeared: below the title if the controls show
                 root.Dispatcher.BeginInvoke(new Action(() => VoiceMove(shown, 0)), DispatcherPriority.Loaded);
             if (micBtn != null)

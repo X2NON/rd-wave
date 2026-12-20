@@ -88,8 +88,11 @@ const Sfx = (() => {
     try { h.g.gain.setTargetAtTime(0, ctx.currentTime, fade / 3); h.src.stop(ctx.currentTime + fade + .05); } catch (e) { /* ended */ }
   }
 
+  /** Quiet mode: whatever is still playing fades out now. */
+  function hush() { while (playing.length) stop(playing.shift(), .2); }
+
   /** Warm up the decoder for all of them (when a room starts), so the first press isn't late. */
   function preload() { SFX.forEach(s => load(s[0])); }
 
-  return { play, preload };
+  return { play, preload, hush };
 })();

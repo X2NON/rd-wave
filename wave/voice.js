@@ -253,7 +253,7 @@ const Voice = {
   hud() {
     const s = Room.s;
     const list = [];
-    if (s && Settings.voiceHud !== false) {
+    if (s) {
       const all = s.host ? [{ id: s.id }, ...s.members.values()] : ((s.roster && s.roster.members) || []);
       for (const m of all) {
         if (m.offline || m.online === false) continue;   // gone (or not answering): not in voice
@@ -268,6 +268,9 @@ const Voice = {
     const open = !!(s && s.mine && s.mine.open);
     // one line each: name, colour, talking, muted, you, their id, your volume for them (0–100), you muted them (tabs between)
     const key = list.map(x => [String(x.n || '').replace(/[\t\n]/g, ' ').slice(0, 24), x.c, x.t, x.m, x.me, x.id, x.v, x.off].join('\t')).join('\n');
+    // shown over the video or not: the player still gets the list (its mic button goes by it)
+    const show = Settings.voiceHud !== false;
+    if (show !== this.hudShow) { this.hudShow = show; Host.pc('room/social', { kind: 'voicehud', on: show ? 1 : 0 }).catch(() => null); Side.setHud(show); }
     if (key === this.hudKey && open === this.hudOpen) return;
     this.hudKey = key;
     this.hudOpen = open;
@@ -413,6 +416,12 @@ const Voice = {
     this.hud();
     if (save && Room.cards && Room.cards.has(id)) { Room.sig = null; Room.changed(); }   // the slider on their card too (once let go)
   },
+  /** The list of who's in voice over the video, on or off (Settings, the player, or the panel beside it). */
+  setHud(on) {
+    Settings.voiceHud = !!on;
+    saveSettings();
+    this.hud();
+  },
   /** On someone's card in the Together tab: mute them, or turn them down, just for you. */
   personControl(id) {
     const name = (this.memberOf(id) || {}).name || 'them';
@@ -545,6 +554,7 @@ const Voice = {
     if (m.kind === 'talk') Voice.ptt(!!m.on);
     else if (m.kind === 'mute') { if (!Voice.on) Voice.start(); else Voice.setMuted(!Voice.muted); }
     else if (m.kind === 'pvol' && m.who) Voice.playerVolume(m.who, m.v, m.off, m.save);   // someone's volume, from over the video
+    else if (m.kind === 'hud') Voice.setHud(Settings.voiceHud === false);
     else if (m.kind === 'break' && typeof Party !== 'undefined') Party.fromPlayer();
   });
 })();

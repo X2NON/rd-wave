@@ -31,7 +31,7 @@ const Host = {
 };
 function toast() {}
 const toMain = o => { try { PH.toMain(JSON.stringify(o)); } catch (e) { /* closing */ } };
-const Room = { s: null, social(m) { toMain({ fn: 'social', m }); }, sendHost() {} };
+const Room = { s: null, social(m) { toMain({ fn: 'social', m }); }, setQuiet(on) { toMain({ fn: 'quiet', on: !!on }); }, sendHost() {} };
 window.Panel = {
   got(o) {
     const a = o.arg;
@@ -39,9 +39,14 @@ window.Panel = {
       window.synced = true;
       Room.s = a.me;
       Side.log = a.log || [];
+      Side.quiet = !!a.quiet;
+      Side.drawQuiet();
+      Side.setHud(a.hud !== false);
       Games.games = a.games || {}; Games.at = a.at || null; Games.where = a.where || {}; Games.hand = a.hand; Games.drawn = a.drawn; Games.hands = a.hands || {};
       if (Side.el) { Side.drawLog(); Games.draw(); Side.who(); }
-    } else if (o.fn === 'add') Side.add(a);
+    } else if (o.fn === 'hud') Side.setHud(!!a);
+    else if (o.fn === 'quiet') { Side.quiet = !!a; Side.drawQuiet(); }
+    else if (o.fn === 'add') Side.add(a);
     else if (o.fn === 'client') Games.client(a);
     else if (o.fn === 'reset') { Side.log = []; Games.games = {}; Games.at = null; Games.where = {}; Games.hand = null; Games.hands = {}; if (Side.el) { Side.drawLog(); Games.draw(); Side.who(); } }
   }

@@ -653,6 +653,7 @@ const Room = {
     this.keepAwake(false);
     if (Host.kind === 'pc') Host.pc('room/hasnext', { on: 0 }).catch(() => null);
     Side.clear();
+    Side.setQuiet(false);   // it was that room's
     if (Side.on) Host.pc('room/panel', { on: 0 }).catch(() => null);
     const bye = s.host ? { type: 'closed' } : { type: 'bye', to: s.hostId };
     bye.from = s.id;
@@ -762,7 +763,12 @@ const Room = {
   social(m) {
     const s = this.s;
     if (!s) return;
-    if (m.k === 'chat' && typeof Party !== 'undefined' && Party.chatCommand(s, m.text)) return;   // /break, /back
+    if (m.k === 'chat' && typeof Party !== 'undefined' && Party.chatCommand(s, m.text)) return;   // /break, /back, /quiet
+    if (Side.quiet && this.LOUD.includes(m.k)) {   // quiet mode: for everyone, the host too
+      const t = 'Quiet mode is on: no effects or soundboard';
+      if (s.mine && s.mine.open) this.cmdMine('note', 0, t); else toast(t + '.');
+      return;
+    }
     m.type = 'soc';
     m.by = s.id;
     m.who = s.name;
@@ -783,6 +789,21 @@ const Room = {
     if (slow && (this.slowN = (this.slowN || 0) + 1) % 3 === 0) s.sig.send(m).catch(() => null);
   },
   socTo(id, m) { m.type = 'soc'; this.sendTo(id, m); },
+  /** What quiet mode stops: reactions (the effects over the video) and the soundboard. */
+  LOUD: ['react', 'sfx'],
+  /** Host: quiet mode on or off for the whole room. The host stops passing them on (so it holds for guests on an older
+      RD Wave too), and everyone's app stops offering them. */
+  setQuiet(on) {
+    const s = this.s;
+    if (!s || !s.host || !!s.quiet === !!on) return;
+    s.quiet = !!on;
+    Side.setQuiet(s.quiet);
+    this.rlog('quiet mode ' + (on ? 'on' : 'off'));
+    this.toAll({ type: 'roster', roster: this.roster(s) });
+    this.note(on ? s.name + ' turned on quiet mode: no effects or soundboard.' : s.name + ' turned quiet mode off.');
+    this.command(s, 'note', 0, on ? 'Quiet mode is on' : 'Quiet mode is off').catch(() => null);
+    this.changed();
+  },
   /** Host: a line in everyone's chat ("Ana started Chess."). */
   note(text) {
     const s = this.s;
@@ -796,6 +817,7 @@ const Room = {
     if (m.k === 'vox') { if (typeof VoiceRelay !== 'undefined') VoiceRelay.got(s, m); return; }
     if (m.k === 'vote') { if (s.host && typeof Party !== 'undefined') Party.gotVote(s, m); return; }
     if (m.k === 'note') { Side.add({ note: String(m.text || '').slice(0, 160) }); return; }
+    if (Side.quiet && this.LOUD.includes(m.k)) return;   // one that was already on its way
     const mine = m.by === s.id;
     const who = mine ? s.name : String(m.who || 'Someone').slice(0, 24);
     const color = personColor(m.by);
@@ -856,6 +878,7 @@ const Room = {
       if (m.k === 'game') { Games.hostOp(mem.id, m); return; }
       if (m.k === 'music') { if (typeof Tunes !== 'undefined') Tunes.hostOp(mem.id, m); return; }
       if (m.k === 'vote') { if (typeof Party !== 'undefined') Party.gotVote(s, m); return; }   // only the host counts them
+      if (s.quiet && this.LOUD.includes(m.k)) return;   // quiet mode: not passed on to anyone
       if (m.k !== 'chat' && m.k !== 'react' && m.k !== 'draw' && m.k !== 'sfx' && m.k !== 'talk' && m.k !== 'vox') return;
       // passed on to the other guests: without the guest's "to the host" address, or every other guest drops it as not theirs
       const fwd = Object.assign({}, m);
@@ -1158,7 +1181,7 @@ const Room = {
     return { members: [me, ...others], video: this.publicVideo(s), phase: s.phase, play: s.play, at: s.playAt || 0, lastT: s.lastT, queue,
       share: s.share || [], fwd: !!s.fwd,
       brk: s.brk ? { left: Math.max(0, s.brk.until - Date.now()) } : null,   // a break (party.js): how long it still runs
-      poll: s.poll || null };
+      poll: s.poll || null, quiet: !!s.quiet };
   },
   publicVideo(s) {
     if (!s.video) return null;
@@ -1484,6 +1507,7 @@ const Room = {
     const before = s.video;
     s.roster = r;
     s.brkUntil = r.brk ? Date.now() + r.brk.left : 0;
+    Side.setQuiet(!!r.quiet);
     if (r.play) { s.play = r.play; s.playAt = r.at || 0; }
     s.lastT = r.lastT || 0;
     const wasPlaying = s.phase === 'playing';

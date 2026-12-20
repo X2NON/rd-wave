@@ -85,12 +85,15 @@ final class Social {
         rail.setOrientation(LinearLayout.VERTICAL);
         for (String rk : RAIL_KEYS) {
             final String k = rk;
-            rail.addView(railButton(GLYPHS[java.util.Arrays.asList(KEYS).indexOf(k)], v -> sendReact(k)));
+            View rb = railButton(GLYPHS[java.util.Arrays.asList(KEYS).indexOf(k)], v -> sendReact(k));
+            rail.addView(rb);
+            loud.add(rb);
         }
         // the other reactions: two columns beside the rail, behind a + that turns into an x
         moreBtn = (TextView) railButton("+", v -> showMore(more.getVisibility() != View.VISIBLE));
         moreBtn.setTextColor(0xFFF4F8FF);
         rail.addView(moreBtn);
+        loud.add(moreBtn);
         more = new LinearLayout(a);
         more.setOrientation(LinearLayout.VERTICAL);
         LinearLayout row = null;
@@ -109,6 +112,7 @@ final class Social {
         sl.gravity = Gravity.CENTER_HORIZONTAL;
         sl.setMargins(0, (int) dp(6), 0, (int) dp(6));
         rail.addView(sep, sl);
+        loud.add(sep);
         penBtn = (TextView) railButton("\u270E", v -> pen(!penOn));
         penBtn.setTextColor(0xFFF4F8FF);
         rail.addView(penBtn);
@@ -214,11 +218,21 @@ final class Social {
         }
     }
 
+    /** The room's quiet mode: no reaction buttons, and nothing plays. The page says, and it outlives one player. */
+    static volatile boolean quiet;
+    final ArrayList<View> loud = new ArrayList<>();   // what quiet mode hides on the rail
+
+    void showQuiet() {
+        for (View v : loud) v.setVisibility(quiet ? View.GONE : View.VISIBLE);
+        if (quiet) { showMore(false); fx.clear(); }
+    }
+
     /** The player switched video: the buttons only in a room. */
     void room(boolean on) {
         room = on;
         rail.setVisibility(on ? View.VISIBLE : View.GONE);
         rail.setAlpha(a.shown ? 1 : 0);
+        showQuiet();
         drawVoice();
         if (!on) { panel(false, null, null); dm.removeAllViews(); fx.clear(); pen(false); draw.clear(); showMore(false); }
     }
@@ -245,6 +259,7 @@ final class Social {
 
     /** From the page: who's in voice (one line each: name, colour, talking, muted, you; tabs between), and whether it's an open mic. */
     static volatile String voiceList = "";
+    static volatile boolean voiceHudOn = true;   // the list over the video, shown or not (the mic button stays either way)
     static volatile boolean talkOpen;
     LinearLayout voiceHud;
     TextView micBtn;
@@ -328,7 +343,8 @@ final class Social {
             voiceHud.removeView(voiceRows.get(key).el);
             voiceRows.remove(key);
         }
-        voiceHud.setVisibility(room && voiceHud.getChildCount() > 0 ? View.VISIBLE : View.GONE);
+        voiceHud.setVisibility(room && voiceHudOn && voiceHud.getChildCount() > 0 ? View.VISIBLE : View.GONE);
+        if (!voiceHudOn) closeVolume();
         voiceHud.setTranslationY(a.shown ? dp(64) : 0);   // below the title while the controls show
         micBtn.setVisibility(room && in ? View.VISIBLE : View.GONE);
         micBtn.setText(talkOpen && myMuted ? emoji(0x1F507) : emoji(0x1F399));
@@ -503,10 +519,11 @@ final class Social {
 
     /** From the room (or you): a chat line flies across, a reaction plays. */
     void social(String kind, String name, String text, String what, boolean mine, String color) {
-        if ("voice".equals(kind) || "talkmode".equals(kind)) { drawVoice(); return; }
+        if ("voice".equals(kind) || "talkmode".equals(kind) || "voicehud".equals(kind)) { drawVoice(); return; }
+        if ("quiet".equals(kind)) { showQuiet(); return; }
         if (!room) return;
         if ("chat".equals(kind)) { if (danmaku) fly(name, text, mine, color); }
-        else if ("react".equals(kind)) react(what, name, color);
+        else if ("react".equals(kind)) { if (!quiet) react(what, name, color); }
         else if ("draw".equals(kind)) draw.part(what, name, text);
     }
 

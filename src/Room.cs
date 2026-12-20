@@ -441,6 +441,8 @@ namespace RdPlayer
             Dictionary<string, object> d = new Dictionary<string, object>();
             if (kind == "danmaku") Player.Danmaku = on != "0";
             if (kind == "me") { if (!string.IsNullOrEmpty(color)) Player.MyColor = color; Player.IAmHost = on == "1"; d["ok"] = true; return d; }
+            if (kind == "voicehud") { Player.VoiceHudOn = on != "0"; if (p != null && !p.IsClosed && p.IsRoom) p.DrawVoice(); d["ok"] = true; return d; }
+            if (kind == "quiet") { Player.Quiet = on == "1"; if (p != null && !p.IsClosed && p.IsRoom) p.ShowQuiet(); d["ok"] = true; return d; }
             // voice chat: the push-to-talk key, push-to-talk or an open mic, who's in voice (the player keeps them)
             if (kind == "talkkey") { int vk; if (int.TryParse(what, out vk)) Player.TalkVk = vk; d["ok"] = true; return d; }
             if (kind == "talkmode") { Player.TalkOpen = on == "1"; if (p != null && !p.IsClosed) p.VoiceMode(); d["ok"] = true; return d; }

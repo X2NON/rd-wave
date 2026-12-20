@@ -44,6 +44,9 @@ namespace RdPlayer
         }
 
         Canvas dmLayer, fxLayer;
+        /// <summary>The room's quiet mode: no reaction buttons, and nothing plays. The page says, and it outlives one player.</summary>
+        public static bool Quiet;
+        readonly List<UIElement> loud = new List<UIElement>();   // what quiet mode hides on the rail
         StackPanel reactRail;
         System.Windows.Controls.Primitives.UniformGrid moreGrid;
         Border moreBtn;
@@ -90,13 +93,16 @@ namespace RdPlayer
             foreach (string rk in RailKeys)
             {
                 string k = rk;
-                reactRail.Children.Add(RailButton(k, ReactTips[Array.IndexOf(ReactKeys, k)], delegate { SendReact(k); }));
+                Border rb = RailButton(k, ReactTips[Array.IndexOf(ReactKeys, k)], delegate { SendReact(k); });
+                reactRail.Children.Add(rb);
+                loud.Add(rb);
             }
             // the other reactions: a grid beside the rail, behind a + that turns into an x
             moreTurn = new RotateTransform(0);
             System.Windows.Shapes.Path plus = new System.Windows.Shapes.Path { Data = Geometry.Parse("M12,4 V20 M4,12 H20"), Width = 18, Height = 18, Stretch = Stretch.Uniform, Stroke = text, StrokeThickness = 2.2, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, IsHitTestVisible = false, RenderTransform = moreTurn, RenderTransformOrigin = new Point(.5, .5) };
             moreBtn = RailButton(plus, "More reactions", delegate { ShowMore(moreGrid.Visibility != Visibility.Visible); });
             reactRail.Children.Add(moreBtn);
+            loud.Add(moreBtn);
             moreGrid = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 22 + 48 + 14, 40), Visibility = Visibility.Collapsed };
             foreach (string rk in ReactKeys)
             {
@@ -108,7 +114,10 @@ namespace RdPlayer
             }
             Panel.SetZIndex(moreGrid, 40);
             root.Children.Add(moreGrid);
-            reactRail.Children.Add(new Border { Height = 1, Margin = new Thickness(10, 8, 10, 8), Background = line });
+            Border railLine = new Border { Height = 1, Margin = new Thickness(10, 8, 10, 8), Background = line };
+            reactRail.Children.Add(railLine);
+            loud.Add(railLine);
+            ShowQuiet();
             System.Windows.Shapes.Path pen = new System.Windows.Shapes.Path { Data = Geometry.Parse(PenIcon), Width = 22, Height = 22, Stretch = Stretch.Uniform, Stroke = text, StrokeThickness = 1.7, StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, IsHitTestVisible = false };
             penBtn = RailButton(pen, "Draw on the video for everyone (D)", delegate { Pen(!penOn); });
             reactRail.Children.Add(penBtn);
@@ -127,6 +136,15 @@ namespace RdPlayer
             drawLayer.MouseLeftButtonUp += (s, e) => { e.Handled = true; EndMine(); };
             drawLayer.LostMouseCapture += delegate { EndMine(); };
             drawLayer.MouseRightButtonUp += (s, e) => { e.Handled = true; Pen(false); };
+        }
+
+        /// <summary>Quiet mode came on or went off: the reaction buttons go or come back, and what's still flying stops.</summary>
+        public void ShowQuiet()
+        {
+            foreach (UIElement e in loud) e.Visibility = Quiet ? Visibility.Collapsed : Visibility.Visible;
+            if (!Quiet) return;
+            ShowMore(false);
+            if (fxLayer != null) fxLayer.Children.Clear();
         }
 
         void ShowMore(bool on)
@@ -192,7 +210,7 @@ namespace RdPlayer
         {
             if (fxLayer == null || closed) return;
             if (kind == "chat") { if (Danmaku) Fly(name, text, mine, color); }
-            else if (kind == "react") React(what, name, color);
+            else if (kind == "react") { if (!Quiet) React(what, name, color); }
             else if (kind == "draw") DrawPart(what, name, text);
         }
 

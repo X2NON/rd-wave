@@ -63,6 +63,12 @@ const Party = {
   },
   /** The room's chat: /break, /break 10, /back. True when it was one (and so isn't sent as chat). */
   chatCommand(s, text) {
+    const q = /^\/quiet\b\s*(on|off)?/i.exec(String(text || '').trim());   // /quiet, /quiet off: quiet mode
+    if (q && s) {
+      if (!s.host) Side.add({ note: 'Only ' + (s.hostName || 'the host') + ' can turn quiet mode on or off.' });
+      else Room.setQuiet(q[1] ? q[1].toLowerCase() === 'on' : !s.quiet);
+      return true;
+    }
     const m = /^\/(break|pause|back|resume)\b\s*(\d+)?/i.exec(String(text || '').trim());
     if (!m || !s) return false;
     if (!s.host) { Side.add({ note: 'Only ' + (s.hostName || 'the host') + ' can call a break.' }); return true; }
@@ -179,7 +185,7 @@ const Party = {
     const el = this.el;
     if (!el || !el.isConnected) return;
     const p = this.poll(s);
-    const sig = JSON.stringify([s.host, s.phase, this.on(s), p && [p.id, p.items.map(x => x.id), p.votes, p.winner], s.myVote]);
+    const sig = JSON.stringify([s.host, s.phase, this.on(s), p && [p.id, p.items.map(x => x.id), p.votes, p.winner], s.myVote, Side.quiet]);
     if (sig === this.sig) { this.tickView(s); return; }
     this.sig = sig;
     el.innerHTML = '';
@@ -187,6 +193,18 @@ const Party = {
     if (brk) el.append(brk);
     const poll = this.drawPoll(s);
     if (poll) el.append(poll);
+    const quiet = this.drawQuiet(s);
+    if (quiet) el.append(quiet);
+  },
+  /** Quiet mode: the host's switch; the others only see it while it's on. */
+  drawQuiet(s) {
+    if (!s.host && !Side.quiet) return null;
+    const on = Side.quiet;
+    return h('div.panel.pquiet' + (on ? '.on' : ''), null,
+      h('div', null, h('div.t1', null, 'Quiet mode' + (on ? ' is on' : '')),
+        h('div.t3', null, s.host ? 'Nobody can use effects (reactions) or the soundboard, you included. Chat and voice still work. From the player: type /quiet in the chat.'
+          : (s.hostName || 'The host') + ' turned off effects and the soundboard for everyone. Chat and voice still work.')),
+      s.host ? h('button.chip.f' + (on ? '.on' : ''), { 'data-key': 'quiet', 'aria-pressed': on ? 'true' : 'false', onclick: () => Room.setQuiet(!on) }, on ? 'On' : 'Off') : null);
   },
   drawBreak(s) {
     if (this.on(s)) {

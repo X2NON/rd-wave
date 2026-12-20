@@ -1501,3 +1501,11 @@ body.side::after { display: none; }
 .pp-x { position: absolute; top: 4px; right: 4px; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; background: rgba(0, 0, 0, .55); color: #fff; font-size: 17px; line-height: 1; cursor: pointer; }
 .pp-x:hover { background: rgba(200, 50, 50, .8); }
 .pbreak .kicker { font-size: 12px; letter-spacing: .18em; text-transform: uppercase; color: var(--dim); }
+
+/* quiet mode (party.js, games.js) */
+.pquiet { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 14px 22px; }
+.pquiet.on { border-color: rgba(var(--glow), .45); }
+.side-quiet { display: none; margin: 8px 12px 0; padding: 9px 12px; border-radius: 12px; background: rgba(255, 255, 255, .05); color: var(--dim, rgba(244, 248, 255, .62)); font-size: 13px; }
+.side-chat.quiet .side-quiet { display: block; }
+.side-chat.quiet .side-reacts, .side-chat.quiet .sfx { display: none; }
+.side-tight { padding-top: 0; }

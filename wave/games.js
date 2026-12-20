@@ -17,7 +17,7 @@ const REACT_GLYPH = Object.fromEntries(REACTIONS.map(([k, g]) => [k, g]));
 // ================================================================== the panel
 
 const Side = {
-  on: false, tab: 'chat', wide: false, el: null, log: [], flying: Store.get('wave.danmaku', true), lastReact: 0, lastSfx: 0, sfxOpen: Store.get('wave.sfxOpen', true),
+  on: false, tab: 'chat', wide: false, el: null, quiet: false, hud: typeof Settings === 'undefined' || Settings.voiceHud !== false, log: [], flying: Store.get('wave.danmaku', true), lastReact: 0, lastSfx: 0, sfxOpen: Store.get('wave.sfxOpen', true),
 
   build() {
     if (this.el) return this.el;
@@ -34,7 +34,13 @@ const Side = {
     const sfxHead = h('button.sfx-head', { type: 'button', onclick: () => { this.sfxOpen = !this.sfxOpen; Store.set('wave.sfxOpen', this.sfxOpen); box.classList.toggle('open', this.sfxOpen); } },
       h('span.sfx-note', null, '\u266A'), h('span', null, 'Soundboard'), h('span.sfx-sub', null, 'everyone hears it'), h('span.sfx-chev', null, '\u203A'));
     const box = h('div.sfx' + (this.sfxOpen ? '.open' : ''), null, sfxHead, grid);
-    this.chatEl = h('div.side-chat', null, this.logEl, reacts, box, form, h('label.side-opt', null, fly, h('span', null, 'Show comments flying over the video')));
+    this.quietNote = h('div.side-quiet', null, 'Quiet mode is on: no effects or soundboard.');
+    this.quietBox = h('input', { type: 'checkbox', onchange: e => Room.setQuiet(e.target.checked) });
+    this.quietOpt = h('label.side-opt.side-tight', null, this.quietBox, h('span', null, 'Quiet mode: no effects or soundboard for anyone'));
+    this.hudBox = h('input', { type: 'checkbox', onchange: e => this.askHud(e.target.checked) });
+    this.hudBox.checked = this.hud;
+    const hudOpt = h('label.side-opt.side-tight', null, this.hudBox, h('span', null, 'Show who\'s in voice over the video'));
+    this.chatEl = h('div.side-chat', null, this.logEl, this.quietNote, reacts, box, form, h('label.side-opt', null, fly, h('span', null, 'Show comments flying over the video')), hudOpt, this.quietOpt);
     this.gamesEl = h('div.side-games');
     this.wideBtn = h('button.side-icon', { type: 'button', title: 'Wider panel', onclick: () => Host.pc('room/panel', { on: 1, tab: this.tab, wide: this.wide ? 0 : 1 }).catch(() => null) }, '⇔');
     this.el = h('aside', { id: 'side' },
@@ -42,6 +48,7 @@ const Side = {
         h('button.side-icon', { type: 'button', title: 'Close (back to the video)', onclick: () => Host.pc('room/panel', { on: 0 }).catch(() => null) }, '×')),
       this.chatEl, this.gamesEl);
     document.body.append(this.el);
+    this.drawQuiet();
     document.addEventListener('keydown', e => {
       if (!this.on) return;
       if (e.key === 'Escape') { e.preventDefault(); Host.pc('room/panel', { focus: 1 }).catch(() => null); return; }
@@ -51,9 +58,33 @@ const Side = {
     return this.el;
   },
 
+  /** Quiet mode (the host's, see Room.setQuiet): reactions and the soundboard go, here and in the player. */
+  setQuiet(on) {
+    if (this.quiet === !!on) return;
+    this.quiet = !!on;
+    if (Host.kind !== 'web' && Host.kind !== 'panel') Host.pc('room/social', { kind: 'quiet', on: this.quiet ? 1 : 0 }).catch(() => null);
+    if (this.quiet && typeof Sfx !== 'undefined' && Sfx.hush) Sfx.hush();
+    Mirror.send('quiet', this.quiet);
+    this.drawQuiet();
+  },
+  /** The voice list over the video, on or off (Voice.setHud keeps it). */
+  askHud(on) { if (Host.kind === 'panel') toMain({ fn: 'hud', on: !!on }); else if (typeof Voice !== 'undefined') Voice.setHud(on); },
+  setHud(on) {
+    this.hud = !!on;
+    if (this.hudBox) this.hudBox.checked = this.hud;
+    Mirror.send('hud', this.hud);
+  },
+  drawQuiet() {
+    if (!this.el) return;
+    this.chatEl.classList.toggle('quiet', this.quiet);
+    this.quietBox.checked = this.quiet;
+    this.quietOpt.hidden = !(Room.s && Room.s.host);   // the host's to turn on and off
+  },
+
   /** The app opened or closed the panel beside the player. */
   show(m) {
     this.build();
+    this.drawQuiet();
     this.on = !!m.on;
     this.wide = !!m.wide;
     document.body.classList.toggle('side', this.on);
@@ -162,7 +193,7 @@ const Mirror = {
   send(fn, arg) { if (this.on()) { try { Host.android.toPanel(JSON.stringify({ fn, arg: arg === undefined ? null : arg })); } catch (e) { /* the player closed */ } } },
   snapshot() {
     const s = Room.s;
-    return { me: s ? { id: s.id, name: s.name, host: !!s.host, quizWhy: typeof QuizNotes !== 'undefined' ? QuizNotes.why() : '' } : null, log: Side.log, games: Games.games, at: Games.at, where: Games.where, hand: Games.hand, drawn: Games.drawn, hands: Games.hands || {} };
+    return { quiet: Side.quiet, hud: Side.hud, me: s ? { id: s.id, name: s.name, host: !!s.host, quizWhy: typeof QuizNotes !== 'undefined' ? QuizNotes.why() : '' } : null, log: Side.log, games: Games.games, at: Games.at, where: Games.where, hand: Games.hand, drawn: Games.drawn, hands: Games.hands || {} };
   }
 };
 if (Host.kind !== 'panel') {
@@ -170,6 +201,8 @@ if (Host.kind !== 'panel') {
     fromPanel(j) {
       const o = JSON.parse(j);
       if (o.fn === 'social') Room.social(o.m);
+      else if (o.fn === 'quiet') Room.setQuiet(!!o.on);
+      else if (o.fn === 'hud') Voice.setHud(!!o.on);
       else if (o.fn === 'tell') Games.tell(o.op, o.d);
       else if (o.fn === 'hello') Mirror.send('sync', Mirror.snapshot());
     }
