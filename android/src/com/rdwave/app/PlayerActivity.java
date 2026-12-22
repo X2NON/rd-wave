@@ -762,7 +762,18 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
 
     // ------------------------------------------------------------------ actions
 
+    /** A TV (Android TV, Google TV, Fire TV), or a test build pretending to be one. */
+    boolean tv() {
+        try {
+            android.app.UiModeManager u = (android.app.UiModeManager) getSystemService(UI_MODE_SERVICE);
+            if (u != null && u.getCurrentModeType() == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION) return true;
+            if (getPackageManager().hasSystemFeature("android.software.leanback")) return true;
+        } catch (Exception ignored) { }
+        return debug && getSharedPreferences("wave", MODE_PRIVATE).getBoolean("tvTest", false);
+    }
+
     void toggle() {
+        if (debug) Wlog.i(TAG, "toggle: " + (mp.isPlaying() ? "pausing" : "playing"));
         if (ended) {
             ended = false;
             userPaused = false;
@@ -1375,9 +1386,11 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
             case android.view.KeyEvent.KEYCODE_MEDIA_PAUSE: if (mp.isPlaying()) toggle(); return true;
             case android.view.KeyEvent.KEYCODE_DPAD_LEFT: case android.view.KeyEvent.KEYCODE_J: case android.view.KeyEvent.KEYCODE_MEDIA_REWIND:
                 if (menuLayer.getVisibility() == View.VISIBLE) return super.onKeyDown(code, e);
+                if (onButton(code)) return alongRow(code);
                 seekBy(shift ? -60000 : -10000); return true;
             case android.view.KeyEvent.KEYCODE_DPAD_RIGHT: case android.view.KeyEvent.KEYCODE_L:
                 if (menuLayer.getVisibility() == View.VISIBLE) return super.onKeyDown(code, e);
+                if (onButton(code)) return alongRow(code);
                 seekBy(shift ? 60000 : 10000); return true;
             case android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD: seekBy(30000); return true;
             case android.view.KeyEvent.KEYCODE_MEDIA_NEXT: case android.view.KeyEvent.KEYCODE_N: requestNext(); return true;
@@ -1393,12 +1406,40 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
             case android.view.KeyEvent.KEYCODE_HOME: case android.view.KeyEvent.KEYCODE_MOVE_HOME: seekTo(0); touch(); return true;
             case android.view.KeyEvent.KEYCODE_DPAD_UP: case android.view.KeyEvent.KEYCODE_DPAD_DOWN:
             case android.view.KeyEvent.KEYCODE_DPAD_CENTER: case android.view.KeyEvent.KEYCODE_ENTER:
-                if (menuLayer.getVisibility() == View.VISIBLE || shown) return super.onKeyDown(code, e);
+                if (menuLayer.getVisibility() == View.VISIBLE) return super.onKeyDown(code, e);
+                if (shown) {
+                    touch();
+                    View f = getCurrentFocus();
+                    // nothing picked yet (or the picked one has gone): the seek bar first, as on TV apps
+                    if (f == null || !f.isShown()) { seek.requestFocusFromTouch(); return true; }
+                    if (f == seek && (code == android.view.KeyEvent.KEYCODE_DPAD_CENTER || code == android.view.KeyEvent.KEYCODE_ENTER)) { toggle(); return true; }
+                    return super.onKeyDown(code, e);
+                }
                 if (shownSeg >= 0 && (code == android.view.KeyEvent.KEYCODE_DPAD_CENTER || code == android.view.KeyEvent.KEYCODE_ENTER)) { skip(); return true; }
-                showControls(true); return true;
+                showControls(true);
+                seek.requestFocusFromTouch();
+                return true;
             case android.view.KeyEvent.KEYCODE_ESCAPE: onBackPressed(); return true;
             default: return super.onKeyDown(code, e);
         }
+    }
+
+    /** A remote's left or right while a button of the controls is picked: it moves along them (on the seek bar it seeks). */
+    boolean onButton(int code) {
+        if (resumeBox.getVisibility() == View.VISIBLE && code != android.view.KeyEvent.KEYCODE_J && code != android.view.KeyEvent.KEYCODE_L) return true;   // its two buttons
+        if (!shown || code == android.view.KeyEvent.KEYCODE_J || code == android.view.KeyEvent.KEYCODE_L || code == android.view.KeyEvent.KEYCODE_MEDIA_REWIND) return false;
+        View f = getCurrentFocus();
+        if (f == null || f == seek || !f.isShown()) return false;
+        touch();
+        return true;
+    }
+
+    /** Left or right along the buttons: they stop at the ends of their row (rather than jumping up to the seek bar). */
+    boolean alongRow(int code) {
+        View f = getCurrentFocus();
+        View next = f == null ? null : f.focusSearch(code == android.view.KeyEvent.KEYCODE_DPAD_LEFT ? View.FOCUS_LEFT : View.FOCUS_RIGHT);
+        if (next != null && next.getParent() == f.getParent()) next.requestFocus();
+        return true;
     }
 
     // ------------------------------------------------------------------ building the controls
@@ -1542,6 +1583,10 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         tLeft.setGravity(Gravity.END);
         tLeft.setPadding(0, (int) dp(14), 0, 0);
         seek = new SeekView(this);
+        seek.setFocusable(true);   // TV remotes: the seek bar takes left and right, down goes to the buttons
+        seek.setDefaultFocusHighlightEnabled(false);   // it shows being picked itself (it grows)
+        seek.setFocusedByDefault(true);   // a remote's first key lands here, not on the top bar's back arrow
+        seek.setOnFocusChangeListener((v, has) -> seek.growTo(has ? 1 : 0));
         seekRow.addView(tTime);
         seekRow.addView(seek, new LinearLayout.LayoutParams(0, (int) dp(58), 1));
         seekRow.addView(tLeft);
@@ -1551,6 +1596,9 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         buttons.setGravity(Gravity.CENTER_VERTICAL);
         playBtn = new Btn(this, Btn.PAUSE, true);
         playBtn.setOnClickListener(v -> toggle());
+        playBtn.setId(View.generateViewId());
+        seek.setNextFocusDownId(playBtn.getId());   // a remote's down from the seek bar: play / pause first
+        if (debug) root.getViewTreeObserver().addOnGlobalFocusChangeListener((was, now) -> Wlog.i(TAG, "picked: " + (now == null ? "nothing" : now == seek ? "the seek bar" : now.getContentDescription() != null && now.getContentDescription().length() > 0 ? now.getContentDescription() : now.getClass().getSimpleName() + " " + now.getLeft() + "," + now.getTop() + " " + now.getWidth() + "x" + now.getHeight() + " in " + ((View) now.getParent()).getClass().getSimpleName() + " (" + (now instanceof ViewGroup ? ((ViewGroup) now).getChildCount() + " inside" : "") + ")")));
         buttons.addView(playBtn, new LinearLayout.LayoutParams((int) dp(56), (int) dp(56)));
         buttons.addView(new View(this), new LinearLayout.LayoutParams((int) dp(8), 1));
         buttons.addView(button(Btn.BACK10, v -> seekBy(-10000)));
@@ -1620,6 +1668,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         resumeBox.setBackground(shape(panelStrong, line, 1, 26));
         resumeBox.setVisibility(View.GONE);
         resumeBox.setClickable(true);
+        resumeBox.setFocusable(false);   // its two buttons take a remote's pick, not the box
         root.addView(resumeBox, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
 
         // the audio and subtitle lists
@@ -1684,6 +1733,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
     void osd(String s) { osd(s, 1300); }
 
     void osd(String s, int ms) {
+        if (debug) Wlog.i(TAG, "osd: " + s);
         tOsd.setText(s);
         tOsd.animate().cancel();
         tOsd.animate().alpha(1).setDuration(140).start();
@@ -1711,6 +1761,10 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         row.addView(pill("From the start", false, () -> hideResume(true)));
         resumeBox.addView(row);
         resumeBox.setVisibility(View.VISIBLE);
+        if (tv()) {   // a TV remote: OK carries on (after the window's own first pick, which would take the seek bar)
+            final View go = row.getChildAt(0);
+            for (int ms : new int[] { 0, 300, 900 }) ui.postDelayed(() -> { if (resumeBox.getVisibility() == View.VISIBLE && go.isAttachedToWindow() && !go.isFocused() && (getCurrentFocus() == null || getCurrentFocus() == seek)) go.requestFocusFromTouch(); }, ms);
+        }
         resumeBox.setAlpha(0);
         resumeBox.setTranslationY(dp(14));
         resumeBox.animate().alpha(1).translationY(0).setDuration(420).setInterpolator(new DecelerateInterpolator()).start();
@@ -1734,6 +1788,14 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
         lp.setMargins((int) dp(6), 0, (int) dp(6), 0);
         t.setLayoutParams(lp);
+        t.setContentDescription(label);
+        t.setFocusable(true);
+        t.setDefaultFocusHighlightEnabled(false);
+        final android.graphics.drawable.Drawable plain = t.getBackground();
+        t.setOnFocusChangeListener((v, has) -> {   // a remote's pick: a bright ring, a little bigger
+            t.setBackground(has ? shape(primary ? accent : alpha(Color.WHITE, .16f), Color.WHITE, 2.5f, 22) : plain);
+            t.animate().scaleX(has ? 1.06f : 1).scaleY(has ? 1.06f : 1).setDuration(140).start();
+        });
         t.setOnClickListener(v -> onTap.run());
         return t;
     }
@@ -2069,7 +2131,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         final Paint q = new Paint(Paint.ANTI_ALIAS_FLAG);
         final Path tri = new Path();
         float at;
-        AutoSwitch(Context c) { super(c); setClickable(true); show(false); }
+        AutoSwitch(Context c) { super(c); setClickable(true); setFocusable(true); setOnFocusChangeListener((v, has) -> invalidate()); show(false); }
         void show(boolean move) {
             float to = autoplay() ? 1 : 0;
             setContentDescription(autoplay() ? "Autoplay is on" : "Autoplay is off");
@@ -2081,6 +2143,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         @Override protected void onDraw(Canvas c) {
             float cx = getWidth() / 2f, cy = getHeight() / 2f, w = dp(17), k = dp(10);
             boolean on = autoplay();
+            if (isFocused()) { q.setColor(alpha(Color.WHITE, .14f)); c.drawCircle(cx, cy, Math.min(cx, cy) - dp(1), q); }
             q.setColor(on ? alpha(accent, .75f) : alpha(Color.WHITE, .28f));
             c.drawRoundRect(cx - w, cy - dp(7), cx + w, cy + dp(7), dp(7), dp(7), q);
             float x = cx - dp(8) + at * dp(16);
@@ -2114,6 +2177,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
             super(c);
             this.shape = shape;
             this.primary = primary;
+            setContentDescription(NAMES[shape]);
             stroke.setStyle(Paint.Style.STROKE);
             stroke.setStrokeCap(Paint.Cap.ROUND);
             stroke.setStrokeJoin(Paint.Join.ROUND);
@@ -2123,7 +2187,10 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
             setClickable(true);
         }
 
-        void setShape(int s) { if (s != shape) { shape = s; invalidate(); } }
+        void setShape(int s) { if (s != shape) { shape = s; setContentDescription(NAMES[s]); invalidate(); } }
+        // for TV remotes (each one can be picked) and screen readers (each one says what it is)
+        { setFocusable(true); setDefaultFocusHighlightEnabled(false); }
+        final String[] NAMES = { "Play", "Pause", "Back 10 seconds", "Forward 30 seconds", "Audio track", "Subtitles", "Aspect ratio", "Back", "Next episode", "Skip", "Crop", "Volume", "Volume (muted)" };
 
         @Override
         protected void drawableStateChanged() {
@@ -2136,7 +2203,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         @Override
         protected void onDraw(Canvas c) {
             float w = getWidth(), h = getHeight(), cx = w / 2, cy = h / 2, rad = Math.min(w, h) / 2 - dp(1.5f);
-            boolean down = isPressed();
+            boolean down = isPressed() || isFocused();   // a TV remote's pick shows like a press
             if (primary) {
                 bg.setColor(alpha(accent, down ? .32f : .16f));
                 c.drawCircle(cx, cy, rad, bg);
@@ -2144,8 +2211,15 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
                 ringP.setColor(alpha(accent, .6f));
                 c.drawCircle(cx, cy, rad, ringP);
             } else if (down) {
-                bg.setColor(alpha(Color.WHITE, .1f));
+                bg.setColor(alpha(Color.WHITE, isFocused() ? .16f : .1f));
                 c.drawCircle(cx, cy, rad, bg);
+            }
+            if (isFocused()) {   // a TV remote's pick: a bright ring, seen from across the room
+                ringP.setStrokeWidth(dp(2.2f));
+                ringP.setColor(Color.WHITE);
+                ringP.setShadowLayer(dp(8), 0, 0, accent);
+                c.drawCircle(cx, cy, rad - dp(1), ringP);
+                ringP.setShadowLayer(0, 0, 0, 0);
             }
             int col = tint;
             stroke.setColor(col);

@@ -13,6 +13,11 @@
     <!-- updates from inside the app (Android asks the user before installing) -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!-- also on TVs (Android TV, Google TV, Fire TV): no touch screen, microphone or camera needed -->
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <uses-feature android:name="android.software.leanback" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+
     <queries>
         <package android:name="org.videolan.vlc" />
         <intent>
@@ -24,6 +29,7 @@
     <application
         android:label="RD Wave"
         android:icon="@mipmap/ic_launcher"
+        android:banner="@drawable/banner"
         android:roundIcon="@mipmap/ic_launcher"
         android:theme="@style/Wave"
         android:allowBackup="false"
@@ -40,6 +46,8 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+                <!-- a TV's home screen -->
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
             <!-- Tapping a magnet link anywhere offers to send it to Real-Debrid. -->
             <intent-filter>

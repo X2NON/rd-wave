@@ -520,7 +520,24 @@ public class MainActivity extends Activity {
         web.evaluateJavascript(sb.append("])").toString(), null);
     }
 
+    /** A TV (Android TV, Google TV, Fire TV): moved round with a remote, no touch. Test builds can pretend (prefs "wave" tvTest). */
+    boolean isTv() {
+        try {
+            android.app.UiModeManager u = (android.app.UiModeManager) getSystemService(UI_MODE_SERVICE);
+            if (u != null && u.getCurrentModeType() == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION) return true;
+            if (getPackageManager().hasSystemFeature("android.software.leanback")) return true;
+        } catch (Exception ignored) { }
+        return (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0 && getSharedPreferences("wave", MODE_PRIVATE).getBoolean("tvTest", false);
+    }
+
     class Bridge {
+        /** Whether this is a TV, for the page (moving round with the remote's arrows). */
+        @JavascriptInterface
+        public boolean tv() { return isTv(); }
+        /** Test builds: pretend to be a TV (takes effect when the page next loads). */
+        @JavascriptInterface
+        public void tvTest(boolean on) { if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) getSharedPreferences("wave", MODE_PRIVATE).edit().putBoolean("tvTest", on).apply(); }
+
         /** The waves want to hear the music (or not any more). */
         @JavascriptInterface
         public boolean viz(final boolean on) {

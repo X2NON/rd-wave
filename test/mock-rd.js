@@ -317,6 +317,13 @@ http.createServer(async (req, res) => {
     return json(res, 200, { access_token: TOKEN, expires_in: 3600, token_type: 'Bearer', refresh_token: 'MOCKREFRESH' });
   }
 
+  if (p.startsWith('/cinemeta/catalog/')) {   // a few made-up titles for the rows (test copies have no internet catalogue)
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    const type = p.split('/')[3] === 'series' ? 'series' : 'movie';
+    const poster = n => 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="300"><rect width="200" height="300" fill="hsl(' + (n * 47 % 360) + ',45%,32%)"/><text x="100" y="160" font-size="34" text-anchor="middle" fill="#fff" font-family="sans-serif">' + n + '</text></svg>');
+    const metas = Array.from({ length: 12 }, (_, i) => ({ id: type === 'series' && i === 0 ? SPINOFF : 'tt95000' + String(i).padStart(2, '0'), type, name: (type === 'series' ? 'Test Show ' : 'Test Film ') + (i + 1), poster: poster(i + 1), releaseInfo: '2026' }));
+    return json(res, 200, { metas });
+  }
   if (p.startsWith('/cinemeta/meta/')) {
     res.setHeader('Access-Control-Allow-Origin', '*');
     log('cinemeta', p);

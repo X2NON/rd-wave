@@ -2407,11 +2407,21 @@ const Nav = {
     if (!$('#layer').hidden) return $('#layer');
     return document;
   },
+  /** A TV (the remote's arrows are all there is): every button, field and switch, not only the marked ones. */
+  tv: !!(window.AndroidHost && AndroidHost.tv && (() => { try { return AndroidHost.tv(); } catch (e) { return false; } })()),
+  ALL: '.f, button, a[href], input:not([type=hidden]), select, textarea, [tabindex]:not([tabindex="-1"]), .poster',
   items() {
     const sc = this.scope();
-    const list = [...sc.querySelectorAll('.f')];
+    const list = [...sc.querySelectorAll(this.tv ? this.ALL : '.f')];
     if (sc === document) list.push(...document.querySelectorAll('#spine .f'));
-    return [...new Set(list)].filter(e => !e.disabled && e.offsetParent !== null);
+    return [...new Set(list)].filter(e => !e.disabled && e.offsetParent !== null && (!this.tv || this.seen(e)));
+  },
+  /** On a TV: not hidden behind something else, and not inside a closed part of the page. */
+  seen(e) {
+    const r = e.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return false;
+    const st = getComputedStyle(e);
+    return st.visibility !== 'hidden' && +st.opacity !== 0 && !e.closest('[hidden], [aria-hidden="true"]');
   },
   move(dir) {
     const items = this.items();
@@ -2435,6 +2445,8 @@ const Nav = {
       else { if (dy >= -4) continue; s = -dy + Math.abs(dx) * .55; }
       // stay in the same list when moving along it
       if ((dir === 'up' || dir === 'down') && cur.closest('#spine') && !e.closest('#spine')) s += 5000;
+      // a TV: up and down stay in the menu, or in the page (left and right go between them)
+      if (this.tv && (dir === 'up' || dir === 'down') && !cur.closest('#spine') !== !e.closest('#spine')) continue;
       if (s < score) { score = s; best = e; }
     }
     if (best) { this.focus(best); Sound.play('cursor', 0.9); }
@@ -2452,6 +2464,8 @@ const Nav = {
   }
 };
 
+if (Nav.tv) document.documentElement.classList.add('tv');   // a TV: the picked item shows clearly from across the room
+
 document.addEventListener('keydown', e => {
   const typing = /^(INPUT|TEXTAREA)$/.test(document.activeElement && document.activeElement.tagName);
   const dirs = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
@@ -2460,7 +2474,7 @@ document.addEventListener('keydown', e => {
     Nav.move(dirs[e.key]);
   } else if (e.key === 'Escape' || (e.key === 'Backspace' && !typing) || e.key === 'BrowserBack' || e.key === 'GoBack') {
     if (Nav.back()) e.preventDefault();
-  } else if ((e.key === 'Enter' || e.key === ' ') && !typing && document.activeElement && document.activeElement.classList.contains('f')) {
+  } else if ((e.key === 'Enter' || e.key === ' ') && !typing && document.activeElement && (document.activeElement.classList.contains('f') || (Nav.tv && document.activeElement !== document.body && !/^(BUTTON|A|SELECT)$/.test(document.activeElement.tagName)))) {
     e.preventDefault();
     document.activeElement.click();
   }

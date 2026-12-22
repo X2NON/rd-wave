@@ -1509,3 +1509,8 @@ body.side::after { display: none; }
 .side-chat.quiet .side-quiet { display: block; }
 .side-chat.quiet .side-reacts, .side-chat.quiet .sfx { display: none; }
 .side-tight { padding-top: 0; }
+
+/* a TV (Nav.tv): whatever the remote's arrows picked stands out from across the room */
+.tv :focus { outline: 3px solid rgb(var(--glow)) !important; outline-offset: 3px; box-shadow: 0 0 26px rgba(var(--glow), .55) !important; }
+.tv .poster:focus { outline-offset: 0; transform: scale(1.06); }
+.tv input:focus, .tv textarea:focus { outline-offset: 0; }
