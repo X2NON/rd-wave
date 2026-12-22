@@ -543,6 +543,16 @@ namespace RdPlayer
                 case "room/panel": return e.OnUi<object>(() => e.RoomPanel(Get(q, "on"), Get(q, "tab"), Get(q, "wide"), Get(q, "focus")));
                 case "room/snap": return e.OnUi<object>(() => e.RoomSnap((int)Num(Get(q, "w"))));
                 case "report": return Task.FromResult<object>(Report.Info());
+                // Play on TV (Cast.cs): look for TVs, play on one, work it, how it's going
+                case "cast/find": return Task.Run<object>(() =>
+                    {
+                        Dictionary<string, object> d = Done(null);
+                        d["tvs"] = System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Select(Cast.Find(2600), t => (object)new Dictionary<string, object> { { "id", t.Id }, { "name", t.Name }, { "model", t.Model } }));
+                        return d;
+                    });
+                case "cast/play": return Task.Run<object>(() => { Cast.Play(Get(q, "tv"), Get(q, "url"), Get(q, "path"), Get(q, "title"), Get(q, "name"), Num(Get(q, "start"))); return Done(null); });
+                case "cast/cmd": return Task.Run<object>(() => { Cast.Command(Get(q, "cmd"), Num(Get(q, "t"))); return Done(null); });
+                case "cast/state": return Task.Run<object>(() => { Dictionary<string, object> d = Cast.Status(); d["ok"] = true; return (object)d; });
                 case "log": { string pt = Get(q, "text") ?? ""; Paths.Log("page: " + (pt.Length > 300 ? pt.Substring(0, 300) : pt)); return Task.FromResult<object>(Done(null)); }
                 case "room/log": return e.OnUi<object>(() => { string lt = Get(q, "text") ?? ""; Paths.Log("room: " + (lt.Length > 300 ? lt.Substring(0, 300) : lt)); return Done(null); });
                 case "room/cmd": return e.OnUi<object>(() => e.RoomCommand(Get(q, "cmd"), Num(Get(q, "t")), Get(q, "text")));

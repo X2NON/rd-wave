@@ -722,6 +722,19 @@ public class MainActivity extends Activity {
             }
         }
 
+        /** Play on TV (Cast.java): find, play, cmd, state. These wait on the network, so they run apart and the
+            answer comes back to the page as Cast.answer(id, json). */
+        @JavascriptInterface
+        public void cast(final String cmd, final String json, final String id) {
+            if (id == null || !id.matches("[a-z0-9]{1,40}")) return;
+            new Thread(() -> {
+                JSONObject p;
+                try { p = json == null || json.isEmpty() ? new JSONObject() : new JSONObject(json); } catch (Exception e) { p = new JSONObject(); }
+                String r = Cast.command(MainActivity.this, cmd, p);
+                js("typeof Cast !== 'undefined' && Cast.answer(" + JSONObject.quote(id) + ", " + JSONObject.quote(r) + ")");
+            }, "cast " + cmd).start();
+        }
+
         /** Watch together: keeps the app going with the screen off while in a room. */
         @JavascriptInterface
         public void roomActive(boolean on) { DownloadService.room(MainActivity.this, on); }

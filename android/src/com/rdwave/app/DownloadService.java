@@ -55,8 +55,25 @@ public class DownloadService extends Service {
         }
     }
 
+    static volatile boolean casting;   // playing on a TV: the phone serves it the video, so it stays up
+
+    /** Playing on a TV (or not any more): the phone keeps serving the TV with the screen off. */
+    static void cast(Context c, boolean on, String tv) {
+        if (casting == on) return;
+        casting = on;
+        if (on) {
+            if (live == null) { lastTitle = "Playing on " + tv; lastLine = "Keep the phone on the same Wi-Fi"; lastPct = -1; }
+            start(c);
+        } else {
+            boolean busy;
+            Downloads d = Downloads.get(c);
+            synchronized (d) { busy = d.run != null; }
+            if (!busy) finish();
+        }
+    }
+
     static void finish() {
-        if (inRoom) return;
+        if (inRoom || casting) return;
         DownloadService s = live;
         if (s != null) s.stopSelf();
     }

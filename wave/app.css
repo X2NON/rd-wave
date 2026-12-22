@@ -1514,3 +1514,34 @@ body.side::after { display: none; }
 .tv :focus { outline: 3px solid rgb(var(--glow)) !important; outline-offset: 3px; box-shadow: 0 0 26px rgba(var(--glow), .55) !important; }
 .tv .poster:focus { outline-offset: 0; transform: scale(1.06); }
 .tv input:focus, .tv textarea:focus { outline-offset: 0; }
+
+/* Play on TV (cast.js): the TV button by the clock, and the bar while a TV plays */
+#castbtn { height: 38px; min-width: 38px; padding: 0 10px; border-radius: 19px; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; margin-right: 8px;
+  background: rgba(255, 255, 255, .06); border: 1px solid rgba(255, 255, 255, .16); color: var(--text); font: inherit; font-size: 13.5px; transition: background .2s, border-color .2s, box-shadow .25s; }
+#castbtn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+#castbtn:hover, #castbtn:focus-visible { background: rgba(var(--glow), .16); border-color: rgba(var(--glow), .6); box-shadow: 0 0 18px rgba(var(--glow), .45); outline: none; }
+#castbtn.on { border-color: rgba(var(--glow), .8); background: rgba(var(--glow), .18); box-shadow: 0 0 16px rgba(var(--glow), .35); }
+#castbtn span { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cast-pick .item.on { border-color: rgb(var(--glow)); background: rgba(var(--glow), .14); }
+.cast-looking { display: flex; align-items: center; gap: 10px; padding: 12px 4px; color: var(--dim); }
+.cast-none { padding: 8px 4px; line-height: 1.5; }
+#castbar { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 60; display: flex; align-items: center; gap: 10px; padding: 10px 14px 10px 18px; max-width: calc(100vw - 32px);
+  border-radius: 18px; background: rgba(8, 14, 30, .88); border: 1px solid rgba(var(--glow), .35); box-shadow: 0 12px 40px rgba(0, 0, 0, .55), 0 0 24px rgba(var(--glow), .2); backdrop-filter: blur(14px); }
+#castbar[hidden] { display: none; }
+.cast-what { min-width: 0; max-width: 300px; }
+.cast-on { font-size: 11.5px; letter-spacing: .12em; text-transform: uppercase; color: rgb(var(--glow)); }
+.cast-title { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cast-time { font-size: 13px; color: var(--dim); font-variant-numeric: tabular-nums; min-width: 96px; text-align: center; }
+.cast-b { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; background: rgba(255, 255, 255, .06); border: 1px solid rgba(255, 255, 255, .14); color: var(--text); cursor: pointer; }
+.cast-b svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.cast-b:hover, .cast-b:focus-visible { background: rgba(var(--glow), .18); border-color: rgba(var(--glow), .6); outline: none; }
+.cast-n { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+@media (max-width: 760px) {
+  #castbtn { height: 32px; min-width: 32px; padding: 0 8px; margin-right: 0; font-size: 12px; }
+  #castbtn svg { width: 16px; height: 16px; }
+  #castbtn span { max-width: 84px; }
+  #castbar { bottom: calc(84px + var(--sab, env(safe-area-inset-bottom))); left: 10px; right: 10px; transform: none; max-width: none; gap: 6px; padding: 8px 8px 8px 12px; flex-wrap: wrap; }
+  .cast-what { flex: 1 1 100%; max-width: none; }
+  .cast-time { min-width: 0; flex: 1; text-align: left; }
+  .cast-b { width: 36px; height: 36px; }
+}
