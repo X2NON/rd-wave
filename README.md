@@ -5,6 +5,10 @@ A film and series app for Windows and Android that plays what you find through y
 RD Wave asks your Stremio add-ons (such as Torrentio, which you add yourself) for sources, sends the one you
 pick to Real-Debrid, and plays it in its own player. RD Wave ships no sources of its own.
 
+![Play on TV: send films, episodes and downloads from RD Wave to the smart TV on your Wi-Fi](docs/images/3.46/play-on-tv.jpg)
+
+**New in 3.46:** Play on TV sends what you play to a smart TV on your Wi-Fi (Samsung, LG, Sony and most others), with pause, skip and stop from your PC or phone.
+
 ## Download
 
 Get the newest version from [Releases](https://github.com/X2NON/rd-wave/releases/latest):
