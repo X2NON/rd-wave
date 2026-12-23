@@ -1,0 +1,6 @@
+{
+  "name": "com.rdwave.app.service",
+  "version": "1.0.0",
+  "description": "RD Wave on LG TVs: makes the app's web requests",
+  "main": "service.js"
+}

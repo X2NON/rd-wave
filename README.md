@@ -1,11 +1,16 @@
 # RD Wave
 
-A film and series app for Windows and Android that plays what you find through your own
+A film and series app for Windows, Android and LG TVs that plays what you find through your own
 [Real-Debrid](https://real-debrid.com) account. Browse the Cinemeta catalogue, pick a film or episode, and
 RD Wave asks your Stremio add-ons (such as Torrentio, which you add yourself) for sources, sends the one you
 pick to Real-Debrid, and plays it in its own player. RD Wave ships no sources of its own.
 
-![Play on TV: send films, episodes and downloads from RD Wave to the smart TV on your Wi-Fi](docs/images/3.46/play-on-tv.jpg)
+![RD Wave on LG TVs: browse, search and play from Real-Debrid with the remote](docs/images/3.47/lg-tv.jpg)
+
+**New in 3.47:** RD Wave has an app for [LG TVs](#on-an-lg-tv), and Settings has an **Updates** tab that shows
+what's new in each update, with pictures, and installs it.
+
+![Updates in Settings: what's new with pictures, Install, and past updates](docs/images/3.47/updates.jpg)
 
 **New in 3.46:** Play on TV sends what you play to a smart TV on your Wi-Fi (Samsung, LG, Sony and most others), with pause, skip and stop from your PC or phone.
 
@@ -15,10 +20,34 @@ Get the newest version from [Releases](https://github.com/X2NON/rd-wave/releases
 
 - **Windows**: `RDWave-Setup.exe`. Installs for your Windows account (no admin) with everything it needs.
 - **Android**: `RDWave.apk`. Android asks you to allow installing apps from your browser or file manager the first time.
+- **LG TV**: `RDWave-LG.ipk`. See [On an LG TV](#on-an-lg-tv).
 
-After that, RD Wave updates itself: **Settings → About → Update** downloads the new version from this
-repository's releases, checks it against the SHA-256 the release lists, and installs it. It also tells you
-once when a new version is out.
+After that, RD Wave updates itself: **Settings → Updates** shows what's new, with pictures, and **Install**
+downloads the new version from this repository's releases, checks it against the SHA-256 the release lists,
+and installs it. It also tells you once when a new version is out, and lists the past updates.
+
+## On an LG TV
+
+RD Wave runs on LG smart TVs from 2020 on (webOS 5 and later). It streams straight from Real-Debrid, with
+subtitles, carry on where you left off and next episode, all with the remote. Downloads, Play on TV and Watch
+together stay on the PC and phone. It hasn't been tried on a real LG TV yet.
+
+LG lets you install your own apps through its free Developer Mode:
+
+1. Make a free account at [webOS TV Developer](https://webostv.developer.lge.com) and sign in to it on the TV.
+2. On the TV, install **Developer Mode** from the LG Content Store, open it, sign in, turn **Dev Mode Status**
+   on and let the TV restart. Then turn **Key Server** on.
+3. On your computer (same Wi-Fi), install [webOS Dev Manager](https://github.com/webosbrew/dev-manager-desktop),
+   add the TV with the passphrase Developer Mode shows, and install `RDWave-LG.ipk` from the
+   [Releases](https://github.com/X2NON/rd-wave/releases/latest).
+4. Open RD Wave from the TV's apps and sign in to Real-Debrid with the code it shows, on your phone or computer.
+
+Developer Mode stays on for a set time (shown in the Developer Mode app) and LG removes the app when it runs
+out, so open Developer Mode now and then and press **Extend**; webOS Dev Manager can do that for you. To update,
+install the new `RDWave-LG.ipk` the same way; your sign-ins stay. Settings → Updates on the TV says when there
+is one.
+
+Some files use a sound format the TV can't play (DTS, TrueHD); if a film is silent, pick another version of it.
 
 ## What it does
 

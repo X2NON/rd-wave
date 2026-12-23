@@ -67,7 +67,8 @@ const Host = (() => {
   if (hp.get('k')) history.replaceState(null, '', location.pathname);
 
   const A = window.AndroidHost || null;
-  const kind = A ? 'android' : (/^(127\.0\.0\.1|localhost)$/.test(location.hostname) && location.port ? 'pc' : 'web');
+  const LG = window.LGHost || null;   // the LG TV app (webos/host.js): its requests go through its own service on the TV
+  const kind = A ? 'android' : LG ? 'web' : (/^(127\.0\.0\.1|localhost)$/.test(location.hostname) && location.port ? 'pc' : 'web');
 
   /** Every outside request goes through the host, which isn't bound by the browser's CORS rules.
       A read (GET) that fails on the way, or that a server answers with a passing error, is tried again twice:
@@ -91,7 +92,7 @@ const Host = (() => {
   function hostOf(url) { try { return new URL(url).hostname; } catch (e) { return 'the server'; } }
   const PASSING = [408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524];
   function http1(url, opt, method) {
-    if (kind === 'web') return fetch(url, { method, headers: opt.headers, body: opt.body, signal: opt.signal });
+    if (kind === 'web') return (LG ? LG.fetch : fetch)(url, { method, headers: opt.headers, body: opt.body, signal: opt.signal, wait: opt.wait });
     // Percent-encoding only (no '+' for spaces), so every host decodes it the same way.
     const q = [['u', url], ['m', method]];
     if (opt.body != null) q.push(['b', opt.body]);
@@ -139,6 +140,7 @@ const Host = (() => {
     post(m) { if (wv) wv.postMessage(m); },
     emit,
     android: A,
+    lg: LG,
     openUrl(u) { if (A) A.openUrl(u); else window.open(u, '_blank', 'noopener'); },
     copy(t) {
       if (A) { A.copy(t); return Promise.resolve(); }
@@ -654,7 +656,7 @@ const OnlineSubs = {
           const ctl = new AbortController();
           const timer = setTimeout(() => ctl.abort(), 15000);
           try {
-            const r = await fetch(CFG.subtitles + '/subtitles/' + (series ? 'series' : 'movie') + '/' + encodeURIComponent(id) + '.json', { signal: ctl.signal });
+            const r = await (Host.lg ? Host.http : fetch)(CFG.subtitles + '/subtitles/' + (series ? 'series' : 'movie') + '/' + encodeURIComponent(id) + '.json', { signal: ctl.signal, once: true });
             const l = r.ok ? ((await r.json()).subtitles || []) : [];
             if (l.length) this.cache.set(id, l);
             return l;
@@ -704,6 +706,7 @@ const Player = {
     }
     const u = await RD.call('POST', '/unrestrict/link', { link: file.link });
     if (Host.android) await this.androidPlay(u.download, title || u.filename || file.name || '', skips, u.filename || file.name, ctx, file.link);
+    else if (Host.lg) await TvPlayer.open({ url: u.download, title: title || u.filename || file.name || '', file: u.filename || file.name || '', ctx, link: file.link, skips });
     else window.open(u.download, '_blank', 'noopener');
   },
 
@@ -741,6 +744,7 @@ const Player = {
       const r = await Host.pc('stream', { url, title: title || '', file: file || '', ep: ctx && ctx.type === 'series' ? '1' : '', label, skips: skips ? JSON.stringify(skips) : '', resume: Stremio.resumeFor(ctx) || null, subs });
       if (r.message) toast(r.message);
     } else if (Host.android) await this.androidPlay(url, title || '', skips, file || '', ctx, url);
+    else if (Host.lg) await TvPlayer.open({ url, title: title || '', file: file || '', ctx, link: url, skips });
     else window.open(url, '_blank', 'noopener');
   },
 
@@ -927,6 +931,7 @@ const Next = {
   say(id, text, failed) {
     if (Host.kind === 'pc') return Host.pc('next', { id, text, failed: failed ? '1' : '' }).catch(() => null);
     if (Host.android && Host.android.nextNote) Host.android.nextNote(String(text), !!failed);
+    if (Host.lg && typeof TvPlayer !== 'undefined') TvPlayer.note(String(text), !!failed);
   },
 
   /** The player's request: {id, file, title, link}. */
@@ -1888,28 +1893,95 @@ const Updates = {
    * and each file's SHA-256: <!-- wave-update {"pc":{...},"android":{...}} -->. Checked at most every six hours.
    */
   async check(force) {
-    if (!this.can()) return null;
+    if (!this.canCheck()) return null;
     const cached = Store.get('wave.update', null);
     if (!force && cached && Date.now() - (cached.at || 0) < 6 * 3600e3) return (this.info = cached.info || null);
-    const r = await Host.json(this.api(), { headers: { Accept: 'application/vnd.github+json' } });
-    const m = /<!--\s*wave-update\s*(\{[\s\S]*?\})\s*-->/.exec(r.body || '');
-    let man = null;
-    try { man = m ? JSON.parse(m[1]) : null; } catch (e) { man = null; }
-    const mine = man && man[Host.kind === 'pc' ? 'pc' : 'android'];
+    const r = this.parse(await Host.json(this.api(), { headers: { Accept: 'application/vnd.github+json' } }));
+    const mine = r.man && r.man[this.mine()];
     let info = null;
     if (mine && mine.version) {
-      const asset = (r.assets || []).find(a => a.name === mine.asset);
+      const asset = r.assets.find(a => a.name === mine.asset);
       info = {
         version: String(mine.version), size: mine.size || (asset && asset.size) || 0,
         sha256: mine.sha256 || (asset && asset.digest) || '',
         url: asset ? asset.browser_download_url : '',
-        notes: String(r.body || '').replace(/<!--[\s\S]*?-->/g, '').trim().slice(0, 700),
-        date: r.published_at || ''
+        notes: r.notes.slice(0, 8000), pics: r.pics, ref: r.ref,
+        date: r.date
       };
     }
     Store.set('wave.update', { at: Date.now(), info });
     return (this.info = info);
   },
+  /** Which app's line in the release's hidden note is this one's. */
+  mine() { return Host.kind === 'pc' ? 'pc' : Host.kind === 'android' ? 'android' : Host.lg ? 'lg' : ''; },
+  /** The LG app can't install its own updates (the TV's developer tools do), but it can say one is out. */
+  canCheck() { return this.can() || !!Host.lg; },
+
+  /**
+   * A release as GitHub gives it: its notes (the hidden note taken out) and its pictures. Pictures are listed in the
+   * hidden note ("pictures":[{"file":"docs/images/…","caption":"…"}], "ref": the tag they're at); releases from
+   * before that have them only as images in the notes.
+   */
+  parse(r) {
+    const body = String((r && r.body) || '');
+    const m = /<!--\s*wave-update\s*(\{[\s\S]*?\})\s*-->/.exec(body);
+    let man = null;
+    try { man = m ? JSON.parse(m[1]) : null; } catch (e) { man = null; }
+    const ok = f => typeof f === 'string' && /^[\w./-]+\.(jpe?g|png|webp)$/i.test(f) && !f.includes('..');
+    let pics = [], ref = (man && typeof man.ref === 'string' && /^[\w.-]+$/.test(man.ref)) ? man.ref : 'main';
+    if (man && Array.isArray(man.pictures)) pics = man.pictures.filter(p => p && ok(p.file)).map(p => ({ file: p.file, caption: String(p.caption || '') }));
+    else {
+      const re = /!\[([^\]]*)\]\(https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/raw\/([\w.-]+)\/([^)\s]+)\)/g;
+      let x;
+      while ((x = re.exec(body))) if (ok(x[3])) { pics.push({ file: x[3], caption: x[1] }); ref = x[2]; }
+    }
+    return {
+      tag: String((r && r.tag_name) || ''), name: String((r && (r.name || r.tag_name)) || ''), date: (r && r.published_at) || '',
+      notes: body.replace(/<!--[\s\S]*?-->/g, '').trim(), man, pics: pics.slice(0, 6), ref, assets: (r && r.assets) || []
+    };
+  },
+  /** Earlier releases, newest first, ten at a time (the first ten kept for six hours: GitHub allows 60 asks an hour). */
+  async history(page) {
+    const c = page === 1 ? Store.get('wave.updHist', null) : null;
+    if (c && c.v === CFG.version && Date.now() - (c.at || 0) < 6 * 3600e3) return c.list;
+    const rs = await Host.json(this.api().replace(/\/latest\/?$/, '') + '?per_page=10&page=' + page, { headers: { Accept: 'application/vnd.github+json' } });
+    const list = (Array.isArray(rs) ? rs : []).filter(r => r && !r.draft && !r.prerelease).map(r => {
+      const p = this.parse(r), mine = p.man && p.man[this.mine()];
+      return { tag: p.tag, name: p.name, date: p.date, notes: p.notes.slice(0, 8000), pics: p.pics, ref: p.ref, version: mine && mine.version ? String(mine.version) : '' };
+    });
+    if (page === 1) Store.set('wave.updHist', { at: Date.now(), v: CFG.version, list });
+    return list;
+  },
+
+  /**
+   * A picture of what's new, as a blob: address. Fetched the way the app fetches everything else (through the PC or
+   * phone app, and the PC's proxy): jsDelivr first (reachable in mainland China, where GitHub's raw file server
+   * often isn't), then GitHub itself. Kept for as long as the app is open.
+   */
+  shots: new Map(),
+  picUrls(file, ref) {
+    if (CFG.updatePicBase) return [CFG.updatePicBase.replace(/\/$/, '') + '/' + file];
+    return ['https://cdn.jsdelivr.net/gh/' + this.repo() + '@' + ref + '/' + file, 'https://github.com/' + this.repo() + '/raw/' + ref + '/' + file];
+  },
+  picture(file, ref) {
+    const k = ref + ':' + file;
+    if (!this.shots.has(k)) this.shots.set(k, (async () => {
+      let last = null;
+      for (const u of this.picUrls(file, ref)) {
+        try {
+          const r = await Host.http(u, { once: true, wait: 20000 });
+          if (r.ok) {
+            const b = await r.blob();
+            if (b.size > 200) return URL.createObjectURL(/^image\//.test(b.type) ? b : new Blob([b], { type: /\.png$/i.test(file) ? 'image/png' : 'image/jpeg' }));
+          }
+          last = new Error('The server answered ' + r.status);
+        } catch (e) { last = e; }
+      }
+      throw last || new Error('No picture');
+    })().catch(e => { this.shots.delete(k); throw e; }));
+    return this.shots.get(k);
+  },
+
   available() { return !!(this.info && this.info.url && this.newer(this.info.version, CFG.version)); },
 
   /** Downloads it, checks it and installs it; tell(state) hears how it's going. */
@@ -1938,55 +2010,242 @@ const Updates = {
       await this.check(false);
       if (!this.available() || Store.get('wave.updateTold', '') === this.info.version) return;
       Store.set('wave.updateTold', this.info.version);
-      toast('RD Wave ' + this.info.version + ' is out. Settings → About to update.');
+      toast('RD Wave ' + this.info.version + ' is out. Settings → Updates to see what\'s new' + (this.can() ? ' and install it.' : '.'));
     } catch (e) { console.warn('update check:', e.message); }
+  },
+
+  /** The first start after an update: offer once to show what's new (not on a first install). */
+  welcome() {
+    // not over the opening titles (or a film already playing): a moment after they're gone
+    if (document.body.classList.contains('booting') || document.getElementById('intro') || document.body.classList.contains('cinema')) { setTimeout(() => this.welcome(), 1500); return; }
+    const ver = String(CFG.version || '').replace(/\s.*$/, '');
+    const seen = Store.get('wave.seenVersion', null);
+    if (seen === ver || !this.canCheck()) return;
+    // users from before this was kept: the update check has left its mark
+    const before = seen || (Store.get('wave.update', null) || Store.get('wave.updateTold', null) ? 'older' : null);
+    Store.set('wave.seenVersion', ver);
+    if (!before || (seen && !this.newer(ver, seen))) return;
+    const card = h('div.panel', { id: 'whatsnew', role: 'status' },
+      h('div', null, h('div.wn-t', null, 'Updated to RD Wave ' + ver), h('div.faint', null, 'See what\'s new in this version.')),
+      h('div.wn-acts', null,
+        btn('primary', null, 'What\'s new', () => { close(); App.setCat('settings', { tab: 'updates' }); }),
+        btn('quiet', null, 'Not now', () => close())));
+    const close = () => { clearTimeout(t); card.remove(); };
+    const t = setTimeout(close, 25000);
+    document.body.append(card);
   }
 };
 
+/** Release notes as text with headings, lists and bold, built as elements (never as HTML from the notes). */
+function mdView(text) {
+  const root = h('div.md');
+  let list = null, para = [];
+  const flush = () => { if (para.length) root.append(h('p', null, mdInline(para.join(' ')))); para = []; };
+  for (const raw of String(text || '').replace(/<!--[\s\S]*?-->/g, '').replace(/\r/g, '').split('\n')) {
+    const l = raw.replace(/\s+$/, '');
+    let m;
+    if (!l.trim() || /^\s*!\[[^\]]*\]\([^)]*\)\s*$/.test(l) || /^\s*(---+|\*\*\*+)\s*$/.test(l)) { flush(); list = null; continue; }   // pictures show above
+    if ((m = /^\s*(#{1,6})\s+(.*?)\s*#*$/.exec(l))) { flush(); list = null; root.append(h(m[1].length <= 2 ? 'h4' : 'h5', null, mdInline(m[2]))); continue; }
+    if ((m = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(l))) {
+      flush();
+      const ord = /\d/.test(m[2]);
+      if (!list || list.ord !== ord) { list = { el: h(ord ? 'ol' : 'ul'), ord }; root.append(list.el); }
+      list.el.append(h('li' + (m[1].length >= 2 ? '.sub' : ''), null, mdInline(m[3])));
+      continue;
+    }
+    if (list && /^\s{2,}\S/.test(l)) { list.el.lastChild.append(' ', ...mdInline(l.trim())); continue; }
+    list = null;
+    para.push(l.trim());
+  }
+  flush();
+  return root;
+}
+function mdInline(s) {
+  const out = [], re = /\*\*(.+?)\*\*|__(.+?)__|`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|\*([^*\s][^*]*?)\*/g;
+  let at = 0, m;
+  while ((m = re.exec(s))) {
+    if (m.index > at) out.push(s.slice(at, m.index));
+    if (m[1] || m[2]) out.push(h('b', null, mdInline(m[1] || m[2])));
+    else if (m[3]) out.push(h('code', null, m[3]));
+    else if (m[4]) { const u = m[5]; out.push(h('a.f', { href: u, onclick: e => { e.preventDefault(); Host.openUrl(u); } }, m[4])); }
+    else out.push(h('i', null, m[6]));
+    at = re.lastIndex;
+  }
+  if (at < s.length) out.push(s.slice(at));
+  return out;
+}
+
+/** A row of a release's pictures; each opens full screen. If they can't load, the notes still show. */
+function updPics(pics, ref) {
+  if (!pics || !pics.length) return null;
+  const row = h('div.upd-pics'), note = h('div.faint.upd-picnote');
+  let lost = 0;
+  pics.forEach((p, i) => {
+    const b = h('button.upd-pic.f', { type: 'button', 'aria-label': (p.caption || 'Picture ' + (i + 1)) + ', full screen', onclick: () => updViewer(pics, i, ref) }, h('span.spinner'));
+    row.append(b);
+    Updates.picture(p.file, ref).then(url => { b.innerHTML = ''; b.append(h('img', { src: url, alt: '' }), p.caption ? h('span.cap', null, p.caption) : null); },
+      () => { b.remove(); lost++; note.textContent = lost === pics.length ? 'Pictures couldn\'t load.' : 'Some pictures couldn\'t load.'; });
+  });
+  return h('div.upd-gallery', null, row, note);
+}
+
+/** Pictures full screen: arrows (or a swipe) go between them, Back closes. */
+function updViewer(pics, start, ref) {
+  let i = start;
+  const img = h('img.pv-img', { alt: '' }), cap = h('div.pv-cap'), count = h('div.pv-n'), miss = h('div.faint.pv-miss');
+  const draw = () => {
+    const p = pics[i];
+    count.textContent = pics.length > 1 ? (i + 1) + ' / ' + pics.length : '';
+    cap.textContent = p.caption || '';
+    miss.textContent = '';
+    img.removeAttribute('src');
+    Updates.picture(p.file, ref).then(u => { if (pics[i] === p) img.src = u; }, () => { if (pics[i] === p) miss.textContent = 'This picture couldn\'t load.'; });
+  };
+  const go = d => { if (pics.length < 2) return; i = (i + d + pics.length) % pics.length; Sound.play('cursor', 0.9); draw(); };
+  const key = e => {
+    const d = e.keyCode === 37 || e.key === 'ArrowLeft' ? -1 : e.keyCode === 39 || e.key === 'ArrowRight' ? 1 : 0;
+    if (!d || $('#modal').hidden) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    go(d);
+  };
+  let x0 = null;
+  addEventListener('keydown', key, true);
+  return modal(done => {
+    const box = h('div.pv', {
+      ontouchstart: e => { x0 = e.touches[0].clientX; },
+      ontouchend: e => { if (x0 == null) return; const dx = e.changedTouches[0].clientX - x0; x0 = null; if (Math.abs(dx) > 50) go(dx < 0 ? 1 : -1); }
+    },
+      h('div.pv-stage', null, img, miss),
+      h('div.pv-bar', null,
+        pics.length > 1 ? btn('', null, '‹', () => go(-1)) : null,
+        h('div.pv-text', null, cap, count),
+        pics.length > 1 ? btn('', null, '›', () => go(1)) : null,
+        btn('quiet', null, 'Close', () => done(null))));
+    draw();
+    return box;
+  }).finally(() => removeEventListener('keydown', key, true));
+}
+
+/** Settings → Updates: this version, a new one with its pictures and Install, and the ones before. */
+function updatesTab() {
+  const top = h('div.section'), fresh = h('div.section.upd-new'), past = h('div.section');
+  const kindName = Host.kind === 'pc' ? 'Windows' : Host.kind === 'android' ? 'Android' : 'LG TV';
+  let busy = false, note = '', bad = false;
+  const drawTop = () => {
+    top.innerHTML = '';
+    const c = Store.get('wave.update', null);
+    const msg = h('div.dimtext.upd-msg');
+    if (note) { msg.textContent = note; if (bad) msg.style.color = 'var(--bad)'; }
+    else if (Updates.available()) msg.textContent = 'A new version is out: see below.';
+    else if (c) msg.textContent = 'You have the newest version.';
+    top.append(h('h3', null, 'This version'),
+      h('div.upd-ver', null, 'RD Wave ' + CFG.version),
+      h('div.faint', null, kindName + (c && c.at ? ' · last checked ' + new Date(c.at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '')),
+      msg);
+    const row = h('div.inline.upd-row');
+    if (!busy) row.append(btn('', 'refresh', 'Check for updates', async () => {
+      note = 'Asking GitHub…'; bad = false; drawTop();
+      try { await Updates.check(true); note = ''; }
+      catch (e) { note = 'Couldn\'t reach GitHub (' + e.message + ').' + (Host.kind === 'pc' ? ' In mainland China it may need your proxy on.' : ''); bad = true; }
+      drawTop(); drawFresh();
+    }));
+    row.append(btn('', 'link', 'Releases on GitHub', () => Host.openUrl(Updates.page())));
+    top.append(row);
+  };
+  const drawFresh = () => {
+    fresh.innerHTML = '';
+    fresh.hidden = !Updates.available();
+    if (fresh.hidden) return;
+    const u = Updates.info;
+    fresh.append(h('h3', null, 'New update'),
+      h('div.upd-ver', null, 'RD Wave ' + u.version),
+      h('div.faint', null, [fmtDate(u.date), u.size >= 1048576 ? Math.round(u.size / 1048576) + ' MB' : ''].filter(Boolean).join(' · ')));
+    const prog = h('div.dimtext.upd-msg');
+    if (Updates.can()) {
+      const go = btn('primary', 'down', 'Install ' + u.version.replace(/[<>&]/g, ''), async () => {
+        if (busy) return;
+        const ok = Host.kind === 'pc'
+          ? await confirmBox('Update RD Wave now?', 'RD Wave downloads ' + u.version + ' from GitHub, closes for a moment and opens again. Downloads pause and pick up where they left off. A video playing now stops.', 'Update')
+          : await confirmBox('Update RD Wave now?', 'RD Wave downloads ' + u.version + ' from GitHub, then Android asks you to install it. The first time, Android asks you to let RD Wave install apps: allow it, then come back.', 'Update');
+        if (!ok) return;
+        busy = true; go.disabled = true; drawTop();
+        prog.style.color = ''; prog.textContent = 'Starting…';
+        try {
+          await Updates.install(st => {
+            const pct = st.total > 0 ? ' ' + Math.floor(st.got * 100 / st.total) + '%' : '';
+            prog.textContent = st.state === 'downloading' ? 'Downloading ' + u.version + '…' + pct
+              : st.state === 'verifying' ? 'Checking the download…'
+              : st.state === 'starting' ? 'Installing. RD Wave closes and opens again in a moment…'
+              : st.state === 'installing' ? 'Android is asking you to install it.'
+              : st.state === 'ready' ? 'Downloaded and checked (test copy: not installed).' : 'Working…';
+          });
+        } catch (e) { prog.textContent = e.message; prog.style.color = 'var(--bad)'; }
+        busy = false; go.disabled = false; drawTop();
+      });
+      fresh.append(h('div.inline.upd-row', null, go), prog);
+    } else fresh.append(h('div.dimtext.upd-msg', null, 'To update, install RDWave-LG.ipk from the Releases page with webOS Dev Manager on your computer, the same way as the first time. Your sign-ins stay.'));
+    fresh.append(h('h4.upd-wn', null, 'What\'s new'), updPics(u.pics, u.ref || 'main'), mdView(u.notes));
+  };
+
+  // past updates, ten at a time; each opens to its pictures and notes
+  const list = h('div.upd-list'), pstate = h('div.dimtext.upd-msg');
+  let page = 0;
+  const more = btn('', null, 'Show more', () => load());
+  more.hidden = true;
+  const mineVer = String(CFG.version || '').replace(/\s.*$/, '');
+  const entry = r => {
+    const label = r.version ? 'RD Wave ' + r.version : r.name;
+    const extra = [fmtDate(r.date), r.version === mineVer ? 'your version' : '', r.pics.length ? r.pics.length + (r.pics.length === 1 ? ' picture' : ' pictures') : ''].filter(Boolean).join(' · ');
+    const body = h('div.upd-body');
+    body.hidden = true;
+    const head = h('button.item.f.upd-item', { type: 'button', 'aria-expanded': 'false', onclick: () => {
+      body.hidden = !body.hidden;
+      head.setAttribute('aria-expanded', body.hidden ? 'false' : 'true');
+      head.classList.toggle('open', !body.hidden);
+      if (!body.hidden && !body.firstChild) body.append(updPics(r.pics, r.ref) || '', mdView(r.notes));
+    } }, h('div.name', null, label), h('div.faint', null, extra));
+    return h('div.upd-entry', null, head, body);
+  };
+  async function load() {
+    more.hidden = true;
+    pstate.style.color = '';
+    pstate.textContent = 'Loading…';
+    try {
+      const got = await Updates.history(page + 1);
+      page++;
+      got.forEach(r => list.append(entry(r)));
+      pstate.textContent = page === 1 && !got.length ? 'No releases yet.' : '';
+      more.hidden = got.length < 10;
+    } catch (e) {
+      pstate.textContent = 'Couldn\'t load past updates (' + e.message + ').';
+      pstate.style.color = 'var(--bad)';
+      more.hidden = false;
+    }
+  }
+  past.append(h('h3', null, 'Past updates'), list, pstate, h('div.inline.upd-row', null, more));
+
+  drawTop();
+  drawFresh();
+  load();
+  if (!Updates.info) Updates.check(false).then(() => { if (top.isConnected) { drawTop(); drawFresh(); } }).catch(() => null);
+  return [top, fresh, past];
+}
+
+
 function aboutSection() {
   const sec = h('div.section');
-  const kind = Host.kind === 'pc' ? 'Windows' : Host.kind === 'android' ? 'Android' : 'browser';
+  const kind = Host.kind === 'pc' ? 'Windows' : Host.kind === 'android' ? 'Android' : Host.lg ? 'LG TV' : 'browser';
   const draw = (busy, note, bad) => {
     sec.innerHTML = '';
     sec.append(h('h3', null, 'About'), h('div.faint', null, 'RD Wave ' + CFG.version + ' · ' + kind + ' · catalogue by Cinemeta'),
       h('div.faint', { style: { fontSize: '12px', marginTop: '6px', maxWidth: '640px', lineHeight: '1.5' } },
         'Soundboard: most sounds CC0 from BigSoundBank (Joseph Sardin) and PDSounds. "Approx 800 Laugh 1" by lonemonk and "Sad Trombone" by Joe Lamb, CC BY 3.0; "DunDunDunnn" by copyc4t, CC BY 4.0; via Wikimedia Commons.'));
-    if (!Updates.can()) return;
-    const u = Updates.info;
-    const msg = h('div.dimtext', { style: { minHeight: '20px', marginTop: '10px', fontSize: '13px' } });
-    if (note) { msg.textContent = note; if (bad) msg.style.color = 'var(--bad)'; }
-    else if (Updates.available()) msg.textContent = 'RD Wave ' + u.version + ' is out' + (u.size >= 1048576 ? ' (' + Math.round(u.size / 1048576) + ' MB)' : '') + '.';
-    else if (u && !busy) msg.textContent = 'You have the newest version.';
-    sec.append(msg);
-    if (Updates.available() && u.notes && !busy) sec.append(h('div.faint', { style: { whiteSpace: 'pre-wrap', fontSize: '12px', marginTop: '6px', maxWidth: '560px' } }, u.notes));
-    const row = h('div.inline', { style: { gap: '10px', marginTop: '12px', flexWrap: 'wrap' } });
-    if (Updates.available()) row.append(btn('primary', 'down', busy ? 'Updating…' : 'Update to ' + u.version, async () => {
-      if (busy) return;
-      const ok = Host.kind === 'pc'
-        ? await confirmBox('Update RD Wave now?', 'RD Wave downloads ' + u.version + ' from GitHub, closes for a moment and opens again. Downloads pause and pick up where they left off. A video playing now stops.', 'Update')
-        : await confirmBox('Update RD Wave now?', 'RD Wave downloads ' + u.version + ' from GitHub, then Android asks you to install it. The first time, Android asks you to let RD Wave install apps: allow it, then come back.', 'Update');
-      if (!ok) return;
-      draw(true, 'Starting…');
-      try {
-        await Updates.install(st => {
-          const pct = st.total > 0 ? ' ' + Math.floor(st.got * 100 / st.total) + '%' : '';
-          draw(true, st.state === 'downloading' ? 'Downloading ' + u.version + '…' + pct
-            : st.state === 'verifying' ? 'Checking the download…'
-            : st.state === 'starting' ? 'Installing. RD Wave closes and opens again in a moment…'
-            : st.state === 'installing' ? 'Android is asking you to install it.'
-            : st.state === 'ready' ? 'Downloaded and checked (test copy: not installed).' : 'Working…');
-        });
-      } catch (e) { draw(false, e.message, true); }
-    }));
-    if (!busy) row.append(btn('', 'refresh', 'Check for updates', async () => {
-      draw(true, 'Asking GitHub…');
-      try { await Updates.check(true); draw(false); }
-      catch (e) { draw(false, 'Couldn\'t reach GitHub (' + e.message + ').' + (Host.kind === 'pc' ? ' In mainland China it may need your proxy on.' : ''), true); }
-    }), btn('', 'link', 'Releases', () => Host.openUrl(Updates.page())));
-    sec.append(row);
+    if (!Updates.canCheck()) return;
+    sec.append(h('div.inline', { style: { marginTop: '12px' } }, btn('', 'refresh', Updates.available() ? 'RD Wave ' + String(Updates.info.version).replace(/[<>&]/g, '') + ' is out: see Updates' : 'Updates', () => App.setCat('settings', { tab: 'updates' }))));
   };
   draw();
-  if (Updates.can() && !Updates.info) Updates.check(false).then(() => { if (sec.isConnected) draw(); }).catch(() => null);
+  if (Updates.canCheck() && !Updates.info) Updates.check(false).then(() => { if (sec.isConnected) draw(); }).catch(() => null);
   return sec;
 }
 
@@ -2408,7 +2667,7 @@ const Nav = {
     return document;
   },
   /** A TV (the remote's arrows are all there is): every button, field and switch, not only the marked ones. */
-  tv: !!(window.AndroidHost && AndroidHost.tv && (() => { try { return AndroidHost.tv(); } catch (e) { return false; } })()),
+  tv: !!window.LGHost || !!(window.AndroidHost && AndroidHost.tv && (() => { try { return AndroidHost.tv(); } catch (e) { return false; } })()),
   ALL: '.f, button, a[href], input:not([type=hidden]), select, textarea, [tabindex]:not([tabindex="-1"]), .poster',
   items() {
     const sc = this.scope();
@@ -2472,8 +2731,9 @@ document.addEventListener('keydown', e => {
   if (dirs[e.key] && !(typing && (e.key === 'ArrowLeft' || e.key === 'ArrowRight'))) {
     e.preventDefault();
     Nav.move(dirs[e.key]);
-  } else if (e.key === 'Escape' || (e.key === 'Backspace' && !typing) || e.key === 'BrowserBack' || e.key === 'GoBack') {
+  } else if (e.key === 'Escape' || (e.key === 'Backspace' && !typing) || e.key === 'BrowserBack' || e.key === 'GoBack' || e.keyCode === 461) {
     if (Nav.back()) e.preventDefault();
+    else if (e.keyCode === 461 && Host.lg) { e.preventDefault(); leaveLG(); }   // an LG remote's Back on the first page
   } else if ((e.key === 'Enter' || e.key === ' ') && !typing && document.activeElement && (document.activeElement.classList.contains('f') || (Nav.tv && document.activeElement !== document.body && !/^(BUTTON|A|SELECT)$/.test(document.activeElement.tagName)))) {
     e.preventDefault();
     document.activeElement.click();
@@ -2513,6 +2773,13 @@ document.addEventListener('keydown', e => {
 })();
 
 window.onAndroidBack = () => Nav.back();
+
+/** An LG TV: Back on the first page asks before leaving RD Wave. */
+async function leaveLG() {
+  if (leaveLG.open) return;
+  leaveLG.open = true;
+  try { if (await choose('Leave RD Wave?', ['Leave']) === 0) Host.lg.exit(); } finally { leaveLG.open = false; }
+}
 
 // Clicks and taps get the matching system sound (categories play theirs when they switch).
 document.addEventListener('click', e => {
@@ -3048,9 +3315,9 @@ function signInView(onDone) {
   let alive = true;
   const el = h('div.center', null, h('div.signin.panel', null,
     h('h1', null, 'Connect Real-Debrid'),
-    h('div.dimtext', null, 'Open real-debrid.com/device where you\'re signed in to Real-Debrid, and enter this code:'),
+    h('div.dimtext', null, Host.lg ? 'On your phone or computer, open real-debrid.com/device where you\'re signed in to Real-Debrid, and enter this code:' : 'Open real-debrid.com/device where you\'re signed in to Real-Debrid, and enter this code:'),
     code,
-    h('div.inline', null,
+    Host.lg ? null : h('div.inline', null,
       btn('primary', 'link', 'Open real-debrid.com/device', () => Host.openUrl('https://real-debrid.com/device')),
       btn('', 'copy', 'Copy code', () => Host.copy(code.textContent).then(() => toast('Code copied.'), () => toast('Couldn\'t copy.', true)))),
     h('div', { style: { margin: '14px 0 22px' } }, note),
@@ -3631,7 +3898,7 @@ function viewSettings() {
 
   const where = Host.kind === 'pc'
     ? 'Play downloads the file to this PC over many connections (through your Windows proxy if one is on) and starts playing as soon as the start is in. Stream plays it straight from Real-Debrid without keeping it.'
-    : Host.kind === 'android' ? 'Play streams the file straight from Real-Debrid. Download keeps it on your phone to watch offline.' : 'Play opens the Real-Debrid link in a new tab.';
+    : Host.kind === 'android' ? 'Play streams the file straight from Real-Debrid. Download keeps it on your phone to watch offline.' : Host.lg ? 'Play streams the file straight from Real-Debrid on this TV. Some files need a sound format the TV can\'t play (DTS, TrueHD): pick another version of the film if one is silent.' : 'Play opens the Real-Debrid link in a new tab.';
 
   const T = Host.kind;
   // Each tab is built only when it's shown (the voice meter and the like run only while they're on screen).
@@ -3640,7 +3907,7 @@ function viewSettings() {
       h('div.section', null, h('h3', null, 'Real-Debrid'), acct,
         h('div', { style: { marginTop: '12px' } }, RD.hasAuth()
           ? btn('danger', null, 'Sign out', async () => {
-            if (!await confirmBox('Sign out of Real-Debrid?', 'You can sign in again any time with a new code. Downloads already on ' + Downloads.where() + ' stay.', 'Sign out', true)) return;
+            if (!await confirmBox('Sign out of Real-Debrid?', 'You can sign in again any time with a new code.' + (Host.kind === 'web' ? '' : ' Downloads already on ' + Downloads.where() + ' stay.'), 'Sign out', true)) return;
             try { await RD.signOut(); } catch (e) { fail(e); }
             App.setCat('settings', { force: true });
           })
@@ -3706,11 +3973,12 @@ function viewSettings() {
         h('div.inline', { style: { gap: '14px', marginTop: '12px' } }, toggle('sounds'), h('span.dimtext', null, 'Sound effects')),
         h('div.inline', { style: { gap: '14px', marginTop: '12px' } }, toggle('sfx'), h('span.dimtext', null, 'Soundboard in rooms (what others press plays here)'), sfxVolume()),
         h('div.inline', { style: { gap: '14px', marginTop: '12px' } }, toggle('intro'), h('span.dimtext', null, 'Intro when RD Wave starts')))]],
+    ['updates', 'Updates', () => updatesTab()],
     ['about', 'About', () => [
       typeof Report !== 'undefined' && Report.can() ? Report.section() : null,
       aboutSection()]]
   ].map(([id, name, build]) => ({ id, name, build }))
-    .filter(t => t.id === 'downloads' ? T === 'pc' || Downloads.available() : t.id === 'together' ? T !== 'web' : true);
+    .filter(t => t.id === 'downloads' ? T === 'pc' || Downloads.available() : t.id === 'together' ? T !== 'web' : t.id === 'updates' ? Updates.canCheck() : true);
 
   let cur = App.settingsTab || Store.get('wave.settingsTab', 'accounts');
   App.settingsTab = null;
@@ -3764,6 +4032,7 @@ function boot() {
   App.setCat('movies');
   if (RD.hasAuth()) RD.loadUser().catch(() => null);
   setTimeout(() => Updates.quietly(), 8000);
+  setTimeout(() => Updates.welcome(), 4000);
   if (Host.kind === 'pc') {
     Host.pc('prefs', { skipIntro: Settings.skipIntro !== false ? '1' : '0', autoDelete: Settings.autoDelete ? '1' : '0', gentle: Settings.gentle !== false ? '1' : '0', gameMode: Settings.gameMode !== false ? '1' : '0' }).catch(() => null);
     SubStyle.send();

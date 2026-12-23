@@ -205,7 +205,7 @@ class PolySim {
       for (const q of this.live()) if (q !== p) { if (v > 0) this.pay(q, p, v, 'card'); else this.pay(p, q, -v, 'card'); }
     } else if (k === 'cin' || k === 'util') {
       const list = k === 'cin' ? BO_CINEMAS : BO_UTILS;
-      const to = list.find(x => x > p.pos) ?? list[0];
+      const later = list.find(x => x > p.pos), to = later != null ? later : list[0];
       const steps = ((to - p.pos) % 40 + 40) % 40;
       const from = p.pos;
       if (to < from) { this.gain(p, 200); }
@@ -589,7 +589,7 @@ class PolyView {
       } else {
         const dir = e.n < 0 ? -1 : 1;
         for (let s = 0; s < Math.abs(e.n); s++) {
-          this.shownPos[e.by] = ((this.shownPos[e.by] ?? e.from) + dir + 40) % 40;
+          this.shownPos[e.by] = ((this.shownPos[e.by] != null ? this.shownPos[e.by] : e.from) + dir + 40) % 40;
           this.place(e.by, false, true);
           if (tok) tok.animate([{ translate: '0 0' }, { translate: '0 -' + Math.round(this.cs() * .35) + 'px' }, { translate: '0 0' }], { duration: 150, easing: 'ease-out', composite: 'add' });
           await this.wait(150);
@@ -597,8 +597,8 @@ class PolyView {
       }
       this.shownPos[e.by] = e.to;
     } else if (e.k === 'pay') {
-      if (e.from) { this.shownCash[e.from] = (this.shownCash[e.from] ?? 0) - e.n; this.floatMoney(e.from, -e.n); }
-      if (e.to) { this.shownCash[e.to] = (this.shownCash[e.to] ?? 0) + e.n; this.floatMoney(e.to, e.n); }
+      if (e.from) { this.shownCash[e.from] = (this.shownCash[e.from] || 0) - e.n; this.floatMoney(e.from, -e.n); }
+      if (e.to) { this.shownCash[e.to] = (this.shownCash[e.to] || 0) + e.n; this.floatMoney(e.to, e.n); }
       if (e.from && e.to) this.flyCoins(e.from, e.to);
       this.renderChips();
       await this.wait(e.from && e.to ? 500 : 260);
@@ -648,9 +648,9 @@ class PolyView {
   place(id, fly, step) {
     const t = this.tok(id), st = this.st;
     if (!t || !st) return;
-    const pos = this.shownPos[id] ?? 0, cell = this.cells[pos], body = cell.querySelector('.bo-body') || cell;
+    const pos = this.shownPos[id] || 0, cell = this.cells[pos], body = cell.querySelector('.bo-body') || cell;
     const cx = cell.offsetLeft + (body === cell ? 0 : body.offsetLeft) + body.offsetWidth / 2, cy = cell.offsetTop + (body === cell ? 0 : body.offsetTop) + body.offsetHeight / 2;
-    const here = st.players.filter(p => !p.out && (this.shownPos[p.id] ?? p.pos) === pos);
+    const here = st.players.filter(p => !p.out && (this.shownPos[p.id] != null ? this.shownPos[p.id] : p.pos) === pos);
     const k = Math.max(0, here.findIndex(p => p.id === id)), n = here.length;
     const cs = this.cs(), ts = Math.max(14, cs * .42);
     t.style.width = t.style.height = ts + 'px';
@@ -687,7 +687,7 @@ class PolyView {
     const st = this.st, me = Games.meId();
     this.chips.innerHTML = '';
     for (const p of st.players) {
-      const cash = this.shownCash[p.id] ?? p.cash;
+      const cash = this.shownCash[p.id] != null ? this.shownCash[p.id] : p.cash;
       this.chips.append(h('div.bo-chip' + (st.turn === p.id ? '.turn' : '') + (p.out ? '.out' : '') + (p.id === me ? '.me' : '') + (cash < 0 ? '.debt' : ''), { style: { '--c': p.c }, 'data-id': p.id },
         h('span.bo-dot', null, (p.n || '?').trim().charAt(0).toUpperCase()),
         h('b', null, p.id === me ? 'You' : p.n),

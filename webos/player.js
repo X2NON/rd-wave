@@ -1,0 +1,472 @@
+'use strict';
+/* RD Wave on LG TVs: the player (loaded after app.js). The TV plays the video itself (its own decoder, so MKV,
+   4K and HDR play as in LG's own apps); this is the screen around it, worked with the remote:
+   OK shows the controls with the time bar picked, left and right skip, down goes to the buttons, Back hides the
+   controls and then leaves. The remote's play, pause, stop, rewind and fast-forward keys work too. */
+
+const TvPlayer = {
+  el: null, v: null, o: null, osdT: 0, pick: -1, menu: null, cues: null, subOn: null, ended: false,
+
+  // ------------------------------------------------------------------ opening
+
+  /** {url, title, file, ctx, link, skips}. A second open while playing (Next episode) changes the video. */
+  async open(o) {
+    if (this.v && this.o) this.report(false);
+    this.build();
+    const was = document.activeElement;
+    if (was && !this.el.contains(was) && was !== document.body) this.backTo = was;   // where the remote goes after
+    this.o = o;
+    this.ended = false;
+    this.cues = null; this.subOn = null; this.subs = null;
+    this.closeMenu();
+    this.hideUpNext();
+    this.el.hidden = false;
+    this.titleEl.textContent = o.title || o.file || '';
+    this.labelEl.textContent = '';
+    Eps.labelFor(o.ctx).then(l => { if (this.o === o) this.labelEl.textContent = l || ''; }).catch(() => {});
+    this.nextBtn.hidden = !this.isEpisode();
+    this.spin(true);
+    Host.emit({ type: 'cinema', on: true });
+    document.body.classList.add('tvp-on');
+    const v = this.v;
+    v.removeAttribute('src');
+    v.load();
+    v.src = o.url;
+    const resume = Stremio.resumeFor(o.ctx) || 0;
+    await new Promise(ok => {
+      const done = () => { v.removeEventListener('loadedmetadata', done); v.removeEventListener('error', done); ok(); };
+      v.addEventListener('loadedmetadata', done);
+      v.addEventListener('error', done);
+    });
+    if (this.o !== o || v.error) return;
+    const len = this.len();
+    if (resume >= 30 && (!len || resume < len - 60)) this.askResume(resume);
+    else this.start(0);
+    // subtitles: the online list (fetched in the background), and any the file has inside it
+    OnlineSubs.find(o.ctx, o.file).then(list => { if (this.o === o) { this.subs = list; this.autoSubs(); } }).catch(() => {});
+    this.watchTextTracks();
+  },
+
+  start(at) {
+    const v = this.v;
+    if (at > 0) try { v.currentTime = at; } catch (e) { /* before it can seek: from the start */ }
+    const p = v.play();
+    if (p && p.catch) p.catch(() => {});
+    this.showOsd(true);
+  },
+
+  askResume(at) {
+    this.resumeBox.hidden = false;
+    this.resumeBox.querySelector('.tvp-rq').textContent = 'Carry on from ' + clock(at) + '?';
+    this.resumeAt = at;
+    this.resumePick = 0;
+    this.drawResume();
+    this.spin(false);
+  },
+  drawResume() { [...this.resumeBox.querySelectorAll('button')].forEach((b, i) => b.classList.toggle('on', i === this.resumePick)); },
+  answerResume(yes) {
+    this.resumeBox.hidden = true;
+    this.start(yes ? this.resumeAt : 0);
+  },
+
+  // ------------------------------------------------------------------ closing
+
+  close() {
+    if (!this.el || this.el.hidden) return;
+    this.report(this.ended);
+    this.closeMenu();
+    this.hideUpNext();
+    const v = this.v;
+    v.pause();
+    v.removeAttribute('src');
+    v.load();
+    this.el.hidden = true;
+    this.o = null;
+    document.body.classList.remove('tvp-on');
+    Host.emit({ type: 'cinema', on: false });
+    const back = this.backTo;
+    this.backTo = null;
+    if (back && document.contains(back)) Nav.focus(back);
+  },
+
+  /** How far it got, for "carry on" and Stremio (as the other players say it). */
+  report(ended) {
+    const o = this.o, v = this.v;
+    if (!o || !v) return;
+    const len = this.len(), sec = ended ? len : (v.currentTime || 0);
+    if (!(len > 0) || sec < 5) return;
+    Host.emit({ type: 'played', link: o.link || o.url, file: o.file || '', sec, len, watched: ended || sec > len * 0.9 });
+  },
+
+  len() { const d = this.v && this.v.duration; return isFinite(d) && d > 0 ? d : 0; },
+  isEpisode() { const o = this.o; return !!o && ((o.ctx && o.ctx.type === 'series') || !!Next.ep(o.file) || !!Next.ep(o.title)); },
+
+  // ------------------------------------------------------------------ the screen
+
+  build() {
+    if (this.el) return;
+    const b = (cls, label, text, fn) => {
+      const e = h('button.tvp-b' + cls, { type: 'button', title: label, 'aria-label': label, onclick: ev => { ev.stopPropagation(); fn(); this.showOsd(); } });
+      e.innerHTML = text;
+      return e;
+    };
+    this.v = h('video.tvp-v', { playsinline: true, preload: 'auto' });
+    this.subEl = h('div.tvp-sub');
+    this.titleEl = h('div.tvp-title');
+    this.labelEl = h('div.tvp-label');
+    this.timeEl = h('span.tvp-time', null, '0:00');
+    this.lenEl = h('span.tvp-time.r', null, '');
+    this.fill = h('div.tvp-fill');
+    this.buf = h('div.tvp-buf');
+    this.knob = h('div.tvp-knob');
+    this.bar = h('div.tvp-bar', { onclick: ev => { const r = this.bar.getBoundingClientRect(); this.seekTo(this.len() * (ev.clientX - r.left) / r.width); } }, this.buf, this.fill, this.knob);
+    this.playBtn = b('.big', 'Pause', icon('pause'), () => this.toggle());
+    this.nextBtn = b('', 'Next episode', icon('next') + '<span>Next</span>', () => this.next());
+    this.audioBtn = b('', 'Audio', '<span>Audio</span>', () => this.audioMenu());
+    this.subBtn = b('', 'Subtitles', '<span>Subtitles</span>', () => this.subMenu());
+    this.autoBtn = b('.sw', 'Autoplay', '<span>Autoplay</span><i></i>', () => this.setAuto(!this.auto()));
+    this.btns = [b('', 'Back 10 seconds', '<span>−10</span>', () => this.skip(-10)), this.playBtn, b('', 'Forward 30 seconds', '<span>+30</span>', () => this.skip(30)),
+      this.nextBtn, this.audioBtn, this.subBtn, this.autoBtn];
+    this.osd = h('div.tvp-osd', null,
+      h('div.tvp-head', null, this.titleEl, this.labelEl),
+      h('div.tvp-seek', null, this.timeEl, this.bar, this.lenEl),
+      h('div.tvp-row', null, ...this.btns));
+    this.noteEl = h('div.tvp-note', { hidden: true });
+    this.skipEl = h('button.tvp-skip', { type: 'button', hidden: true, onclick: () => this.skipIntro() }, 'Skip intro');
+    this.spinEl = h('div.tvp-spin', null, h('span.spinner'));
+    this.resumeBox = h('div.tvp-resume', { hidden: true }, h('div.tvp-rq'),
+      h('div.tvp-ra', null,
+        h('button.tvp-b', { type: 'button', onclick: () => this.answerResume(true) }, 'Continue'),
+        h('button.tvp-b', { type: 'button', onclick: () => this.answerResume(false) }, 'Start over')));
+    this.upNext = h('div.tvp-upnext', { hidden: true });
+    this.menuEl = h('div.tvp-menu', { hidden: true });
+    this.el = h('div', { id: 'tvp', hidden: true }, this.v, this.subEl, this.spinEl, this.osd, this.skipEl, this.noteEl, this.resumeBox, this.upNext, this.menuEl);
+    document.body.append(this.el);
+
+    const v = this.v;
+    v.addEventListener('timeupdate', () => this.tick());
+    v.addEventListener('progress', () => this.drawBuffered());
+    v.addEventListener('waiting', () => this.spin(true));
+    v.addEventListener('playing', () => { this.spin(false); this.drawPlay(); });
+    v.addEventListener('pause', () => { this.drawPlay(); this.showOsd(true); });
+    v.addEventListener('play', () => this.drawPlay());
+    v.addEventListener('ended', () => this.finished());
+    v.addEventListener('error', () => this.failed());
+    v.addEventListener('loadedmetadata', () => { this.drawAudio(); this.tick(); });
+    this.el.addEventListener('mousemove', () => this.showOsd());   // the Magic Remote's pointer
+    addEventListener('keydown', e => this.key(e), true);
+    this.drawAuto();
+  },
+
+  spin(on) { this.spinEl.hidden = !on; },
+  drawPlay() {
+    const p = this.v.paused;
+    this.playBtn.innerHTML = icon(p ? 'play' : 'pause');
+    this.playBtn.title = p ? 'Play' : 'Pause';
+  },
+  tick() {
+    const v = this.v, len = this.len(), t = v.currentTime || 0;
+    this.timeEl.textContent = clock(t);
+    this.lenEl.textContent = len ? clock(len) : '';
+    const f = len ? Math.min(1, t / len) : 0;
+    this.fill.style.width = (f * 100) + '%';
+    this.knob.style.left = (f * 100) + '%';
+    this.drawSub(t);
+    this.drawSkip(t);
+  },
+  drawBuffered() {
+    const v = this.v, len = this.len();
+    if (!len || !v.buffered.length) return;
+    let end = 0;
+    for (let i = 0; i < v.buffered.length; i++) if (v.buffered.start(i) <= v.currentTime + 1) end = Math.max(end, v.buffered.end(i));
+    this.buf.style.width = Math.min(100, end / len * 100) + '%';
+  },
+
+  showOsd(stay) {
+    this.osd.classList.add('on');
+    this.el.classList.add('osd');
+    clearTimeout(this.osdT);
+    if (!stay && !this.v.paused) this.osdT = setTimeout(() => this.hideOsd(), 5000);
+    else if (stay && !this.v.paused) this.osdT = setTimeout(() => this.hideOsd(), 6000);
+    this.drawPick();
+  },
+  hideOsd() {
+    if (this.v.paused || this.menu) return;
+    clearTimeout(this.osdT);
+    this.osd.classList.remove('on');
+    this.el.classList.remove('osd');
+  },
+  osdOn() { return this.osd.classList.contains('on'); },
+
+  /** What the remote has picked: -1 the time bar, 0.. a button. */
+  drawPick() {
+    this.bar.classList.toggle('on', this.pick === -1);
+    this.btns.forEach((b, i) => b.classList.toggle('on', i === this.pick));
+  },
+  shown() { return this.btns.map((b, i) => i).filter(i => !this.btns[i].hidden); },
+  along(dir) {
+    const s = this.shown();
+    const at = s.indexOf(this.pick);
+    const n = at < 0 ? 1 : Math.max(0, Math.min(s.length - 1, at + dir));
+    this.pick = s[n];
+    this.drawPick();
+  },
+
+  note(text, failed) {
+    if (!this.el || this.el.hidden) return;
+    this.noteEl.hidden = false;
+    this.noteEl.textContent = text;
+    this.noteEl.classList.toggle('bad', !!failed);
+    clearTimeout(this.noteT);
+    this.noteT = setTimeout(() => { this.noteEl.hidden = true; }, failed ? 8000 : 5000);
+  },
+
+  failed() {
+    const e = this.v.error;
+    if (!this.o || !e) return;
+    this.spin(false);
+    const why = e.code === 4 ? 'This TV can\'t play this file\'s format. Try another source: MP4 or MKV with H.264 or H.265 video and AAC or Dolby Digital sound play on every LG TV.'
+      : e.code === 2 ? 'The video stopped coming in. Check the TV\'s internet connection, then try again.'
+      : 'The TV couldn\'t play this (error ' + e.code + '). Try another source.';
+    this.note(why, true);
+    this.showOsd(true);
+  },
+
+  // ------------------------------------------------------------------ playing
+
+  toggle() {
+    const v = this.v;
+    if (v.paused) { const p = v.play(); if (p && p.catch) p.catch(() => {}); }
+    else v.pause();
+  },
+  skip(sec) { this.seekTo((this.v.currentTime || 0) + sec); },
+  seekTo(t) {
+    const len = this.len();
+    t = Math.max(0, len ? Math.min(len - 1, t) : t);
+    try { this.v.currentTime = t; } catch (e) { return; }
+    this.tick();
+  },
+  next() {
+    if (!this.o) return;
+    this.hideUpNext();
+    this.note('Next episode…');
+    Next.go({ id: Date.now(), file: this.o.file || '', title: this.o.title || '', link: this.o.link || '' });
+  },
+  finished() {
+    this.ended = true;
+    this.report(true);
+    if (this.isEpisode() && this.auto()) this.countdown();
+    else setTimeout(() => { if (this.ended) this.close(); }, 1500);
+  },
+
+  auto() { return Store.get('wave.tvAutoplay', true) !== false; },
+  setAuto(on) { Store.set('wave.tvAutoplay', !!on); this.drawAuto(); },
+  drawAuto() { this.autoBtn.classList.toggle('yes', this.auto()); },
+
+  countdown() {
+    let n = 10;
+    this.upNext.hidden = false;
+    const draw = () => { this.upNext.innerHTML = ''; this.upNext.append(h('div.tvp-un1', null, 'Next episode in ' + n), h('div.tvp-un2', null, 'OK: start now   ·   Back: stop')); };
+    draw();
+    clearInterval(this.unT);
+    this.unT = setInterval(() => {
+      if (--n <= 0) { this.hideUpNext(); this.ended = false; this.next(); return; }
+      draw();
+    }, 1000);
+  },
+  hideUpNext() { clearInterval(this.unT); if (this.upNext) this.upNext.hidden = true; },
+
+  drawSkip(t) {
+    const s = this.o && this.o.skips;
+    const seg = s && ['recap', 'intro'].map(k => s[k] && t >= s[k][0] && t < s[k][1] - 2 ? [k, s[k]] : null).find(Boolean);
+    this.skipSeg = seg ? seg[1] : null;
+    this.skipEl.hidden = !seg;
+    if (seg) this.skipEl.textContent = 'OK: Skip ' + (seg[0] === 'recap' ? 'recap' : 'intro');
+  },
+  skipIntro() { if (this.skipSeg) this.seekTo(this.skipSeg[1]); },
+
+  // ------------------------------------------------------------------ audio
+
+  tracks() { const a = this.v.audioTracks; return a && a.length ? [...Array(a.length).keys()].map(i => a[i]) : []; },
+  drawAudio() { this.audioBtn.hidden = this.tracks().length < 2; },
+  audioMenu() {
+    const t = this.tracks();
+    if (t.length < 2) { this.note('This video has one sound track.'); return; }
+    this.openMenu('Audio', t.map((x, i) => ({ label: trackName(x, i), on: x.enabled, pick: () => { t.forEach((y, j) => { y.enabled = j === i; }); } })));
+  },
+
+  // ------------------------------------------------------------------ subtitles
+
+  /** The ones inside the file, when the TV shows them to the page. */
+  watchTextTracks() {
+    const tt = this.v.textTracks;
+    if (!tt) return;
+    for (let i = 0; i < tt.length; i++) tt[i].mode = 'disabled';
+  },
+  inFile() {
+    const tt = this.v.textTracks, out = [];
+    if (tt) for (let i = 0; i < tt.length; i++) if (/subtitles|captions/.test(tt[i].kind) || !tt[i].kind) out.push(tt[i]);
+    return out;
+  },
+  subMenu() {
+    const items = [{ label: 'Off', on: !this.subOn, pick: () => this.setSub(null) }];
+    this.inFile().forEach((t, i) => items.push({ label: trackName(t, i) + '  ·  in the file', on: this.subOn === t, pick: () => this.setSub(t) }));
+    (this.subs || []).forEach(s => items.push({ label: s.l + (s.r ? '  ·  ' + s.r : ''), on: this.subOn === s, pick: () => this.setSub(s) }));
+    if (items.length === 1) items.push({ label: this.subs ? 'No subtitles found for this one' : 'Still looking for subtitles…', on: false, pick: () => {} });
+    this.openMenu('Subtitles', items);
+  },
+  autoSubs() {
+    const want = Store.get('wave.tvSubLang', '');
+    if (!want || this.subOn) return;
+    const s = (this.subs || []).find(x => x.c === want);
+    if (s) this.setSub(s, true);
+  },
+  async setSub(s, quiet) {
+    this.inFile().forEach(t => { t.mode = 'disabled'; t.oncuechange = null; });
+    this.cues = null;
+    this.subOn = s;
+    this.subEl.textContent = '';
+    if (!s) { Store.set('wave.tvSubLang', ''); return; }
+    if (s.mode !== undefined) {   // a track in the file: the TV reads it, the page shows it
+      s.mode = 'hidden';
+      s.oncuechange = () => { const c = s.activeCues; this.subEl.textContent = c && c.length ? [...Array(c.length).keys()].map(i => c[i].text).join('\n').replace(/<[^>]+>/g, '') : ''; };
+      return;
+    }
+    Store.set('wave.tvSubLang', s.c);
+    try {
+      const r = await Host.http(s.u, { once: true, wait: 20000 });
+      if (!r.ok) throw new Error('answer ' + r.status);
+      const text = new TextDecoder('utf-8').decode(await r.arrayBuffer());
+      if (this.subOn !== s) return;
+      this.cues = parseSubs(text);
+      if (!quiet) this.note(s.l + ' subtitles on');
+      this.drawSub(this.v.currentTime || 0);
+    } catch (e) {
+      if (this.subOn === s) { this.subOn = null; this.note('Couldn\'t get those subtitles. Try another.', true); }
+    }
+  },
+  drawSub(t) {
+    if (!this.cues) return;
+    let lo = 0, hi = this.cues.length - 1, hit = null;
+    while (lo <= hi) {
+      const m = (lo + hi) >> 1, c = this.cues[m];
+      if (t < c.a) hi = m - 1; else if (t >= c.b) lo = m + 1; else { hit = c; break; }
+    }
+    const text = hit ? hit.t : '';
+    if (this.subEl.textContent !== text) this.subEl.textContent = text;
+  },
+
+  // ------------------------------------------------------------------ lists (audio, subtitles)
+
+  openMenu(title, items) {
+    this.menu = { items, at: Math.max(0, items.findIndex(x => x.on)) };
+    this.menuEl.hidden = false;
+    this.menuTitle = title;
+    this.drawMenu();
+    clearTimeout(this.osdT);
+  },
+  drawMenu() {
+    const m = this.menu;
+    this.menuEl.innerHTML = '';
+    this.menuEl.append(h('div.tvp-mt', null, this.menuTitle));
+    const list = h('div.tvp-ml');
+    m.items.forEach((x, i) => list.append(h('button.tvp-mi' + (i === m.at ? '.at' : '') + (x.on ? '.yes' : ''), { type: 'button', onclick: ev => { ev.stopPropagation(); m.at = i; this.menuOk(); } }, x.label)));
+    this.menuEl.append(list);
+    const at = list.children[m.at];
+    if (at) at.scrollIntoView({ block: 'nearest' });
+  },
+  menuOk() { const m = this.menu, x = m && m.items[m.at]; this.closeMenu(); if (x) x.pick(); this.showOsd(); },
+  closeMenu() { this.menu = null; if (this.menuEl) this.menuEl.hidden = true; },
+
+  // ------------------------------------------------------------------ the remote
+
+  key(e) {
+    if (!this.el || this.el.hidden) return;
+    const k = e.keyCode;
+    const name = { 37: 'left', 38: 'up', 39: 'right', 40: 'down', 13: 'ok', 461: 'back', 27: 'back', 8: 'back',
+      415: 'play', 19: 'pause', 413: 'stop', 417: 'ff', 412: 'rw', 179: 'toggle', 32: 'ok' }[k] || ({ MediaPlayPause: 'toggle', MediaPlay: 'play', MediaPause: 'pause', MediaStop: 'stop', MediaFastForward: 'ff', MediaRewind: 'rw', GoBack: 'back' })[e.key];
+    if (!name) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const hold = e.repeat ? (this.holdN = (this.holdN || 0) + 1) : (this.holdN = 0);
+    const step = hold > 12 ? 60 : hold > 4 ? 30 : 10;
+
+    if (name === 'play') { if (this.v.paused) this.toggle(); this.showOsd(); return; }
+    if (name === 'pause') { if (!this.v.paused) this.toggle(); return; }
+    if (name === 'toggle') { this.toggle(); this.showOsd(); return; }
+    if (name === 'stop') { this.close(); return; }
+    if (name === 'ff') { this.skip(30); this.showOsd(); return; }
+    if (name === 'rw') { this.skip(-10); this.showOsd(); return; }
+
+    if (!this.upNext.hidden) {
+      if (name === 'ok') { this.hideUpNext(); this.ended = false; this.next(); }
+      else if (name === 'back') { this.hideUpNext(); this.close(); }
+      return;
+    }
+    if (!this.resumeBox.hidden) {
+      if (name === 'left' || name === 'right') { this.resumePick = name === 'left' ? 0 : 1; this.drawResume(); }
+      else if (name === 'ok') this.answerResume(this.resumePick === 0);
+      else if (name === 'back') { this.resumeBox.hidden = true; this.close(); }
+      return;
+    }
+    if (this.menu) {
+      const m = this.menu;
+      if (name === 'up') { m.at = Math.max(0, m.at - 1); this.drawMenu(); }
+      else if (name === 'down') { m.at = Math.min(m.items.length - 1, m.at + 1); this.drawMenu(); }
+      else if (name === 'ok') this.menuOk();
+      else if (name === 'back') { this.closeMenu(); this.showOsd(); }
+      return;
+    }
+    if (name === 'back') {
+      if (this.osdOn() && !this.v.paused) this.hideOsd();
+      else this.close();
+      return;
+    }
+    if (!this.osdOn()) {
+      if (name === 'ok' && !this.skipEl.hidden) { this.skipIntro(); return; }
+      if (name === 'left') { this.skip(-step); this.flash(); return; }
+      if (name === 'right') { this.skip(step); this.flash(); return; }
+      this.pick = -1;
+      this.showOsd();
+      return;
+    }
+    if (this.pick === -1) {
+      if (name === 'left') this.skip(-step);
+      else if (name === 'right') this.skip(step);
+      else if (name === 'ok') this.toggle();
+      else if (name === 'down') { this.pick = this.shown()[1] != null ? 1 : 0; }
+      this.showOsd();
+      return;
+    }
+    if (name === 'left') this.along(-1);
+    else if (name === 'right') this.along(1);
+    else if (name === 'up') this.pick = -1;
+    else if (name === 'ok') this.btns[this.pick].click();
+    this.showOsd();
+  },
+
+  /** A skip with the controls hidden: the time bar shows for a moment. */
+  flash() { this.pick = -1; this.showOsd(); }
+};
+
+function trackName(t, i) {
+  const lang = t.language && (OnlineSubs.LANGS[t.language] || t.language.toUpperCase());
+  return t.label && t.label !== t.language ? t.label + (lang ? ' (' + lang + ')' : '') : lang || 'Track ' + (i + 1);
+}
+
+/** SRT or WebVTT -> [{a, b, t}] sorted by start, in seconds. */
+function parseSubs(text) {
+  const out = [];
+  const time = s => { const m = /(?:(\d+):)?(\d{1,2}):(\d{2})[,.](\d{1,3})/.exec(s); return m ? (+(m[1] || 0)) * 3600 + (+m[2]) * 60 + (+m[3]) + (+m[4].padEnd(3, '0')) / 1000 : null; };
+  String(text).replace(/\r/g, '').split(/\n\s*\n/).forEach(block => {
+    const lines = block.split('\n').filter(l => l.trim() !== '');
+    const i = lines.findIndex(l => l.indexOf('-->') >= 0);
+    if (i < 0) return;
+    const [x, y] = lines[i].split('-->');
+    const a = time(x), b = time(y);
+    if (a == null || b == null) return;
+    const t = lines.slice(i + 1).join('\n').replace(/<[^>]+>/g, '').replace(/\{\\[^}]*\}/g, '').trim();
+    if (t) out.push({ a, b, t });
+  });
+  return out.sort((p, q) => p.a - q.a);
+}

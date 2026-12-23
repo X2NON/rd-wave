@@ -1,0 +1,14 @@
+{
+  "id": "com.rdwave.app.service",
+  "description": "RD Wave on LG TVs: makes the app's web requests",
+  "services": [
+    {
+      "name": "com.rdwave.app.service",
+      "description": "RD Wave on LG TVs: makes the app's web requests",
+      "commands": [
+        { "name": "http", "description": "One web request: {url, method, headers, body, wait} -> {status, headers, body or b64}" },
+        { "name": "ping", "description": "Answers {ok: true}" }
+      ]
+    }
+  ]
+}

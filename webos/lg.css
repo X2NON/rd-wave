@@ -1,0 +1,84 @@
+/* RD Wave on LG TVs: the player (player.js), and what older LG browsers need. */
+
+/* LG TVs from 2020-2022 don't know aspect-ratio: the shapes are given by height there. */
+@supports not (aspect-ratio: 1) {
+  .poster { height: calc(var(--poster-w) * 1.5); }
+  .ep .thumb { height: 63px; }
+  .pp-card img, .pp-card .pp-noart { height: 0; padding-bottom: 150%; }
+  .ss-preview { height: 292px; }
+}
+
+body.tvp-on #app, body.tvp-on #castbar, body.tvp-on canvas { visibility: hidden; }
+
+#tvp { position: fixed; left: 0; top: 0; right: 0; bottom: 0; z-index: 400; background: #000; overflow: hidden; cursor: none; }
+#tvp[hidden] { display: none; }
+#tvp.osd { cursor: default; }
+.tvp-v { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+
+.tvp-sub { position: absolute; left: 8%; right: 8%; bottom: 7%; text-align: center; white-space: pre-line; pointer-events: none;
+  font: 500 46px/1.25 sans-serif; color: #fff; text-shadow: 0 0 6px #000, 0 2px 4px #000, 0 0 2px #000; transition: bottom .25s; }
+#tvp.osd .tvp-sub { bottom: 300px; }
+
+.tvp-spin { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); }
+.tvp-spin[hidden] { display: none; }
+.tvp-spin .spinner { width: 64px; height: 64px; border-width: 5px; }
+
+.tvp-osd { position: absolute; left: 0; right: 0; bottom: 0; padding: 120px 90px 56px; opacity: 0; transform: translateY(24px);
+  transition: opacity .25s, transform .25s; pointer-events: none;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0), rgba(2, 6, 16, .78) 45%, rgba(2, 6, 16, .94)); }
+.tvp-osd.on { opacity: 1; transform: none; pointer-events: auto; }
+.tvp-title { font-size: 40px; font-weight: 300; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tvp-label { font-size: 24px; color: rgba(var(--glow), 1); margin-top: 6px; min-height: 30px; letter-spacing: .04em; }
+
+.tvp-seek { display: flex; align-items: center; margin: 26px 0 30px; }
+.tvp-time { font-size: 26px; color: #dfe8ff; min-width: 120px; font-variant-numeric: tabular-nums; }
+.tvp-time.r { text-align: right; }
+.tvp-bar { position: relative; flex: 1; height: 8px; margin: 0 24px; border-radius: 4px; background: rgba(255, 255, 255, .18); cursor: pointer; transition: height .15s; }
+.tvp-bar.on { height: 14px; box-shadow: 0 0 0 3px rgba(255, 255, 255, .9), 0 0 26px rgba(var(--glow), .7); }
+.tvp-buf, .tvp-fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: inherit; }
+.tvp-buf { background: rgba(255, 255, 255, .25); }
+.tvp-fill { background: rgb(var(--glow)); box-shadow: 0 0 14px rgba(var(--glow), .7); }
+.tvp-knob { position: absolute; top: 50%; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%; background: #fff; opacity: 0; transition: opacity .15s; }
+.tvp-bar.on .tvp-knob { opacity: 1; }
+
+.tvp-row { display: flex; align-items: center; justify-content: center; }
+.tvp-b { height: 66px; min-width: 66px; padding: 0 26px; margin: 0 9px; border-radius: 33px; display: inline-flex; align-items: center; justify-content: center;
+  background: rgba(255, 255, 255, .08); border: 2px solid rgba(255, 255, 255, .16); color: #eef3ff; font: 500 24px sans-serif; cursor: pointer;
+  transition: transform .15s, background .15s, box-shadow .15s, border-color .15s; }
+.tvp-b[hidden] { display: none; }
+.tvp-b svg { width: 30px; height: 30px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.tvp-b svg + span { margin-left: 10px; }
+.tvp-b.big { width: 84px; height: 84px; border-radius: 50%; padding: 0; }
+.tvp-b.big svg { width: 38px; height: 38px; }
+.tvp-b.on, .tvp-b:hover { transform: scale(1.1); background: rgba(var(--glow), .28); border-color: #fff; box-shadow: 0 0 0 2px #fff, 0 0 30px rgba(var(--glow), .75); outline: none; }
+.tvp-b.sw i { width: 44px; height: 24px; margin-left: 14px; border-radius: 12px; background: rgba(255, 255, 255, .25); position: relative; transition: background .2s; }
+.tvp-b.sw i::after { content: ''; position: absolute; left: 3px; top: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: left .2s; }
+.tvp-b.sw.yes i { background: rgb(var(--glow)); }
+.tvp-b.sw.yes i::after { left: 23px; }
+
+.tvp-skip { position: absolute; right: 90px; bottom: 120px; height: 64px; padding: 0 30px; border-radius: 32px; border: 2px solid #fff;
+  background: rgba(2, 6, 16, .8); color: #fff; font: 500 24px sans-serif; box-shadow: 0 0 26px rgba(var(--glow), .6); cursor: pointer; }
+.tvp-skip[hidden] { display: none; }
+#tvp.osd .tvp-skip { bottom: 330px; }
+
+.tvp-note { position: absolute; right: 70px; top: 60px; max-width: 820px; padding: 18px 28px; border-radius: 18px; font-size: 26px; line-height: 1.35; color: #fff;
+  background: rgba(2, 6, 16, .86); border: 1px solid rgba(var(--glow), .5); box-shadow: 0 10px 40px rgba(0, 0, 0, .5); }
+.tvp-note[hidden] { display: none; }
+.tvp-note.bad { border-color: rgba(255, 138, 138, .8); }
+
+.tvp-resume, .tvp-upnext { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 44px 56px; border-radius: 26px; text-align: center;
+  background: rgba(2, 6, 16, .92); border: 1px solid rgba(var(--glow), .45); box-shadow: 0 20px 60px rgba(0, 0, 0, .6); }
+.tvp-resume[hidden], .tvp-upnext[hidden] { display: none; }
+.tvp-rq, .tvp-un1 { font-size: 36px; font-weight: 300; color: #fff; margin-bottom: 30px; }
+.tvp-un1 { margin-bottom: 14px; }
+.tvp-un2 { font-size: 24px; color: #aab8d8; }
+
+.tvp-menu { position: absolute; right: 70px; bottom: 170px; width: 760px; max-height: 640px; display: flex; flex-direction: column; padding: 26px 0 18px; border-radius: 24px;
+  background: rgba(2, 6, 16, .94); border: 1px solid rgba(var(--glow), .45); box-shadow: 0 20px 60px rgba(0, 0, 0, .6); }
+.tvp-menu[hidden] { display: none; }
+.tvp-mt { font-size: 22px; letter-spacing: .16em; text-transform: uppercase; color: rgb(var(--glow)); padding: 0 34px 14px; }
+.tvp-ml { overflow-y: auto; }
+.tvp-mi { display: block; width: 100%; text-align: left; padding: 16px 34px 16px 70px; border: 0; background: none; color: #dfe8ff; font: 26px sans-serif; position: relative; cursor: pointer;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tvp-mi.yes::before { content: ''; position: absolute; left: 34px; top: 50%; width: 14px; height: 14px; margin-top: -7px; border-radius: 50%; background: rgb(var(--glow)); box-shadow: 0 0 10px rgba(var(--glow), .8); }
+.tvp-mi.at, .tvp-mi:hover { background: rgba(var(--glow), .24); color: #fff; box-shadow: inset 4px 0 0 #fff; }
