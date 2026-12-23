@@ -3611,6 +3611,9 @@ function clock(s) {
 
 // ------------------------------------------------------------------ sources (Stremio addons)
 
+/** The plain Torrentio add-on, offered on the Sources page while no sources have been added. */
+const TORRENTIO_URL = 'https://torrentio.strem.fun/manifest.json';
+
 function viewSources() {
   const field = h('input.field.f', { placeholder: 'https://…/manifest.json  or  stremio://…', autocomplete: 'off', spellcheck: false });
   const list = h('div.list');
@@ -3621,7 +3624,26 @@ function viewSources() {
         h('div.addon-logo', { style: { display: 'grid', placeItems: 'center' }, html: icon('film') }),
         h('div', { style: { minWidth: 0 } }, h('div.name', null, 'Cinemeta'), h('div.sub', null, 'Built in · posters, details and episode lists'))),
       h('div.side', null, 'Catalogue')));
-    if (!Addons.list.length) list.append(h('div.empty', null, 'No stream sources yet. In Stremio, open Addons, find one that provides streams, and use its "Copy link" (or share) option. Paste that link above.'));
+    if (!Addons.list.length) {
+      // only while there are none: one press adds plain Torrentio (nothing is added without it)
+      const quick = btn('primary', 'plus', 'Add Torrentio', async () => {
+        if (quick.disabled) return;
+        quick.disabled = true;
+        quick.querySelector('span').textContent = 'Adding Torrentio…';
+        try {
+          const a = await Addons.install(TORRENTIO_URL);
+          toast('Added ' + (a.manifest.name || 'Torrentio') + '.');
+          draw();
+        } catch (e) {
+          quick.disabled = false;
+          quick.querySelector('span').textContent = 'Add Torrentio';
+          fail(e);
+        }
+      });
+      list.append(h('div.empty', null,
+        h('div', null, 'No stream sources yet. Add Torrentio, or in Stremio open Addons, find one that provides streams, and use its "Copy link" (or share) option. Paste that link above.'),
+        h('div.inline', { style: { marginTop: '16px' } }, quick)));
+    }
     Addons.list.forEach(a => {
       const m = a.manifest;
       list.append(h('div.item', { style: { cursor: 'default' } },

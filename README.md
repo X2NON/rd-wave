@@ -1,9 +1,15 @@
+<img src="wave/icon.svg" alt="RD Wave logo" width="96" height="96">
+
 # RD Wave
 
 A film and series app for Windows, Android and LG TVs that plays what you find through your own
 [Real-Debrid](https://real-debrid.com) account. Browse the Cinemeta catalogue, pick a film or episode, and
 RD Wave asks your Stremio add-ons (such as Torrentio, which you add yourself) for sources, sends the one you
 pick to Real-Debrid, and plays it in its own player. RD Wave ships no sources of its own.
+
+**New in 3.49:** with no sources added yet, **Add Torrentio** on the Sources page adds Torrentio in one press, and the app's icon is now its logo at the top of the app too.
+
+![Add Torrentio on the Sources page](docs/images/3.49/sources.jpg)
 
 **New in 3.48:** Settings → Updates goes all the way back, to the first RD Player, and there's a
 [setup guide](docs/SETUP.md) for each version, with a section on [setting up Torrentio](docs/SETUP.md#setting-up-torrentio).

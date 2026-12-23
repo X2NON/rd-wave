@@ -66,25 +66,8 @@ img { -webkit-user-drag: none; }
   padding: 0 34px 0 30px;
 }
 #brand { display: flex; align-items: center; gap: 12px; font-size: 15px; letter-spacing: .24em; text-transform: uppercase; color: var(--dim); }
-/* the mark: two ribbons of light, a spark riding the front of the brighter one, and now and then a glint running along it */
-#brand .mark { width: 38px; height: 24px; overflow: visible; filter: drop-shadow(0 0 5px rgba(var(--glow), .55)); }
-#brand .mark path { fill: none; stroke-linecap: round; stroke-linejoin: round; }
-#brand .mark .w1 { stroke: rgba(var(--glow), .95); stroke-width: 2; }
-#brand .mark .w2 { stroke: rgba(var(--glow), .42); stroke-width: 1.4; }
-#brand .mark .glint { stroke: #fff; stroke-width: 2.2; stroke-dasharray: 14 200; stroke-dashoffset: 14; opacity: 0; animation: glint 9s ease-in-out 3s infinite; }
-#brand .mark .spark { fill: #fff; filter: drop-shadow(0 0 3px rgba(var(--glow), 1)); animation: spark 9s ease-in-out 3s infinite; }
-@keyframes glint {
-  0% { stroke-dashoffset: 14; opacity: 0; }
-  4% { opacity: .95; }
-  16% { opacity: .95; }
-  20%, 100% { stroke-dashoffset: -100; opacity: 0; }
-}
-@keyframes spark {
-  0%, 15% { opacity: .75; transform: none; }
-  20% { opacity: 1; transform: scale(1.35); }
-  30%, 100% { opacity: .75; transform: none; }
-}
-#brand .mark .spark { transform-box: fill-box; transform-origin: center; }
+/* the logo: the same night-blue tile, waves and moon as the app's icons */
+#brand .logo { width: 34px; height: 34px; flex: none; filter: drop-shadow(0 0 6px rgba(var(--glow), .35)); }
 #clock { font-size: 15px; color: var(--dim); text-align: right; letter-spacing: .04em; white-space: nowrap; }
 #clock b { font-weight: 300; color: var(--text); font-size: 22px; margin-left: 12px; text-shadow: 0 0 12px rgba(var(--glow), .35); }
 #corner { display: flex; align-items: center; gap: 20px; }
@@ -394,7 +377,8 @@ body.layered #spine { opacity: .35; }
   #app { grid-template-columns: 1fr; grid-template-rows: 52px 1fr 74px; grid-template-areas: "top" "stage" "spine"; }
   #app { padding-top: var(--sat, env(safe-area-inset-top)); padding-bottom: var(--sab, env(safe-area-inset-bottom)); }
   #top { padding: 0 18px; }
-  #brand { font-size: 12px; letter-spacing: .18em; }
+  #brand { font-size: 12px; letter-spacing: .18em; gap: 10px; }
+  #brand .logo { width: 26px; height: 26px; }
   #clock { font-size: 12px; }
   #clock b { font-size: 17px; margin-left: 8px; }
   #corner { gap: 12px; }
@@ -482,10 +466,8 @@ body.booting #app { opacity: 0; }
 @media (prefers-reduced-motion: reduce) {
   .view, #layer { animation: none; }
   .poster:focus::after { animation: none; display: none; }
-  #brand .mark .glint, #brand .mark .spark { animation: none; }
 }
 body.calm .view, body.calm #layer { animation: none; }
-body.calm #brand .mark .glint, body.calm #brand .mark .spark { animation: none; }
 body.calm .poster:focus::after { display: none; }
 
 /* ---------------------------------------------------------------- downloads */

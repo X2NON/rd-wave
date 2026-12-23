@@ -108,7 +108,8 @@ it.
    - You can paste an API token from real-debrid.com/apitoken instead.
    - On Windows and Android you can skip this step and use [Torrentio without
      Real-Debrid](#without-real-debrid-windows-and-android).
-3. **Add a source.** See [Setting up Torrentio](#setting-up-torrentio).
+3. **Add a source.** On the **Sources** page, **Add Torrentio** adds plain Torrentio in one press. See
+   [Setting up Torrentio](#setting-up-torrentio) for the other ways.
 4. **Optional: Stremio.** Go to **Settings → Stremio**, then use **Sign in with a code** or **Email and
    password**. This brings in your library and Continue Watching, and what you watch is saved back to Stremio.
    **Use my Stremio add-ons** copies the add-ons you already have in Stremio into RD Wave's sources.
@@ -120,19 +121,22 @@ it.
 
 ## Setting up Torrentio
 
-Torrentio is a free Stremio add-on that finds torrents for films and episodes. RD Wave doesn't include it or any
-other source; you add it yourself. You can set it up two ways. Both work, so pick one.
+Torrentio is a free Stremio add-on that finds torrents for films and episodes. RD Wave doesn't add it or any
+other source by itself. You add it, with one button on the Sources page or with a link. You can set it up two
+ways. Both work, so pick one.
 
 ### Plain Torrentio (simplest)
 
 1. In RD Wave, open **Sources**. On a phone, it's under **Settings → Sources**.
-2. Paste this into the box and press **Add**:
+2. If you haven't added any sources yet, press **Add Torrentio**. That's all: it adds plain Torrentio for you.
+   The button shows only while the list is empty.
+3. If you already have other sources, paste this into the box and press **Add** instead:
 
    ```
    https://torrentio.strem.fun/manifest.json
    ```
 
-3. Open any film. Torrentio's results appear in its source list, with quality, size and seeders. When you press
+4. Open any film. Torrentio's results appear in its source list, with quality, size and seeders. When you press
    Play, RD Wave adds the torrent to your Real-Debrid and plays the file once Real-Debrid has it. Torrents
    Real-Debrid already has start straight away.
 
@@ -173,8 +177,12 @@ in Watch together rooms. Things to know:
 
 ### Changing or removing it
 
-- To change Torrentio's settings, set it up again on the configure page, then add the new link in **Sources**.
-- To remove the old one, press **Remove** next to it in Sources.
+- **To change Torrentio's settings:** set it up again on the configure page, then add the new link in
+  **Sources**.
+- **To remove the old one:** press **Remove** next to it in Sources. Keep only one Torrentio, so each film
+  doesn't ask Torrentio twice.
+- **To switch from plain Torrentio to the Real-Debrid one:** add the configured link, then remove the plain one.
+- **If you remove every source:** the **Add Torrentio** button comes back.
 
 ## Updating
 
