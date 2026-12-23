@@ -119,7 +119,7 @@ namespace RdPlayer
                     "--summary-interval=0",
                     "--show-console-readout=false"
                 });
-                // Networks whose IPv6 leads nowhere (some in mainland China): aria2 would wait on it first.
+                // Networks whose IPv6 leads nowhere (there are some): aria2 would wait on it first.
                 if (!await Ipv6.Works())
                 {
                     args += " --disable-ipv6=true";

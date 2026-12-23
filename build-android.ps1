@@ -1,7 +1,9 @@
 # Builds dist\RDWave.apk straight from the Android SDK tools (no Gradle):
 # aapt2 (resources + the RD Wave interface as assets) -> javac -> d8 -> zipalign -> apksigner.
 # The built-in player is libVLC for Android (VideoLAN), unpacked from its .aar under android\vendor;
-# only its 64-bit ARM libraries go into the app.
+# its ARM libraries go into the app: 64-bit for phones, and 32-bit for the many TVs and TV boxes (Chromecast with
+# Google TV, most Sony / TCL / Hisense) that run 32-bit Android even on 64-bit chips. Test builds add x86 and x86_64
+# for emulators.
 # -Test points the app at the mock Real-Debrid server (via adb reverse) and makes it debuggable.
 # -NoSounds leaves out wave\sound (the owner's own files, not published); the app keeps playing the ones it saved.
 param([switch]$Test, [int]$VersionCode = 2, [string]$VersionName = '1.1', [switch]$NoSounds)
@@ -86,11 +88,12 @@ with zipfile.ZipFile(src) as zin, zipfile.ZipFile(dst, 'w') as zout:
         zout.writestr(item, zin.read(item.filename), compress_type=item.compress_type)
     zout.write(dex, 'classes.dex', compress_type=zipfile.ZIP_DEFLATED)
     for so in sys.argv[4:]:
-        name = so.replace('\\', '/').split('/')[-1]
-        zout.write(so, 'lib/arm64-v8a/' + name, compress_type=zipfile.ZIP_DEFLATED)
+        parts = so.replace('\\', '/').split('/')
+        zout.write(so, 'lib/' + parts[-2] + '/' + parts[-1], compress_type=zipfile.ZIP_DEFLATED)
 '@
 Set-Content -Path "$out\merge.py" -Value $py -Encoding ascii
-$libs = @(Get-ChildItem "$vlc\jni\arm64-v8a" -Filter *.so | ForEach-Object FullName)
+$abis = @('arm64-v8a', 'armeabi-v7a') + $(if ($Test) { @('x86', 'x86_64') } else { @() })
+$libs = @(foreach ($abi in $abis) { Get-ChildItem "$vlc\jni\$abi" -Filter *.so | ForEach-Object FullName })
 python -I "$out\merge.py" "$out\base.apk" "$out\dex\classes.dex" "$out\unaligned.apk" @libs
 if ($LASTEXITCODE) { throw 'merge failed' }
 & "$bt\zipalign.exe" -p -f 4 "$out\unaligned.apk" "$out\aligned.apk"

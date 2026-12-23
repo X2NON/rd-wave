@@ -534,6 +534,14 @@ public class MainActivity extends Activity {
         /** Whether this is a TV, for the page (moving round with the remote's arrows). */
         @JavascriptInterface
         public boolean tv() { return isTv(); }
+        /** A TV: the page made a text box typeable after OK on the remote; bring up the on-screen keyboard for it. */
+        @JavascriptInterface
+        public void showKeyboard() {
+            runOnUiThread(() -> {
+                android.view.inputmethod.InputMethodManager im = (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                if (im != null) im.showSoftInput(web, 0);
+            });
+        }
         /** Test builds: pretend to be a TV (takes effect when the page next loads). */
         @JavascriptInterface
         public void tvTest(boolean on) { if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) getSharedPreferences("wave", MODE_PRIVATE).edit().putBoolean("tvTest", on).apply(); }

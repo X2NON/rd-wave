@@ -40,7 +40,7 @@ import java.util.regex.Pattern;
 /** Play on TV, the phone's side (the PC's is Cast.cs). Samsung, LG, Sony, Philips and most other smart TVs play a
     video another device on the same Wi-Fi hands them (DLNA / UPnP "media renderer"). This finds them (SSDP), serves
     them the video from the phone (a download, or a link the phone fetches for them: plain http works on every TV, and
-    a TV in mainland China can't reach Real-Debrid itself), and works their play, pause, jump and stop (SOAP). */
+    a TV on some networks can't reach Real-Debrid itself), and works their play, pause, jump and stop (SOAP). */
 final class Cast {
     private Cast() { }
 

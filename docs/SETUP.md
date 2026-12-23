@@ -59,7 +59,8 @@ Downloads made on the phone go to **Movies › RD Wave**.
 ## Android TV and Google TV
 
 The Android app also runs on Android TV and Google TV boxes and TVs. It shows on the TV's home screen and works
-with the remote.
+with the remote. Many TVs and boxes run 32-bit Android even on newer chips; RD Wave installs on those from
+Android 1.59 (RD Wave 3.50). If an older `RDWave.apk` said "App not installed" on your TV, get the latest one.
 
 1. On the TV, install a file manager or downloader app from the Play Store.
 2. In that app, open the [latest release](https://github.com/X2NON/rd-wave/releases/latest) page and download
@@ -70,7 +71,9 @@ with the remote.
 Use the remote to get around:
 
 - arrows to move, **OK** to choose, **Back** to go back;
-- in the player, **OK** pauses and left/right skip.
+- to type (a search, a link, a sign-in), move to the box and press **OK** for the keyboard. **Back** closes the
+  keyboard, and the arrows move on from the box;
+- in the player, **OK** brings up the controls, then pauses; left and right skip 10 seconds.
 
 ## LG TVs
 
@@ -207,7 +210,7 @@ Your sign-ins, sources and settings stay through updates.
 - **"Connect Real-Debrid first":** connect it, or on Windows and Android use plain Torrentio without
   Real-Debrid.
 - **Purple and green picture:** that release is Dolby Vision only (marked **DV only**). Pick another one.
-- **Slow on your connection:** in mainland China, Torrentio, Real-Debrid and GitHub can be slow at times. A
+- **Slow on your connection:** Torrentio, Real-Debrid and GitHub can be slow on some networks. A
   proxy set in Windows' settings is used for downloads and updates.
 - **Anything else:** use **Settings → Report a problem**. It collects what's needed with keys, links and
   addresses taken out, and you can read all of it before sending it as an

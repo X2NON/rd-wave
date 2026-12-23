@@ -15,7 +15,7 @@ using System.Threading.Tasks;
 namespace RdPlayer
 {
     /// <summary>
-    /// Posters and artwork for RD Wave (/img?u=…), kept on this PC once fetched. Mainland China blocks
+    /// Posters and artwork for RD Wave (/img?u=…), kept on this PC once fetched. Some networks block
     /// the servers Cinemeta's artwork comes from (metahub.space, TMDB's image server); when one can't
     /// be reached (no proxy or VPN on), a poster comes from IMDb's image server instead.
     /// </summary>
@@ -252,8 +252,8 @@ namespace RdPlayer
 
     /// <summary>
     /// The built-in player opens links through this: libVLC asks 127.0.0.1, and this fetches the file on
-    /// one connection, adding helper connections when that one is slow. Some routes (mainland China,
-    /// for one) give each connection to Real-Debrid only so much speed, and libVLC uses one connection.
+    /// one connection, adding helper connections when that one is slow. Some routes
+    /// give each connection to Real-Debrid only so much speed, and libVLC uses one connection.
     /// Follows the Windows proxy like the rest of the app.
     /// </summary>
     public class Relay

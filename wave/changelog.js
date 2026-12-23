@@ -106,9 +106,7 @@ The phone got this in Android 1.20.`
 - **What it knows:** while you host, the app reads the film's own subtitles and takes a small picture every minute.
 - **Playing:** "Pop quiz" is in Games, and only the host can start it. You get 5 multiple-choice questions; the film pauses for everyone, each person answers on their own screen within 20 seconds, and faster right answers score more.
 - After each question it shows the right answer and the subtitle line that proves it. A scoreboard and a winner come at the end, then the film carries on.
-- A question is thrown out unless its proof really is in the subtitles, and anything about a later scene is thrown out too.
-
-In mainland China the quiz needs your proxy on.`
+- A question is thrown out unless its proof really is in the subtitles, and anything about a later scene is thrown out too.`
   },
   {
     pc: '3.4', android: '1.15', date: '2026-12-10T20:34:00+08:00', name: 'RD Wave 3.4 / Android 1.15',

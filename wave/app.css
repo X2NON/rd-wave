@@ -57,7 +57,7 @@ img { -webkit-user-drag: none; }
   padding-left: var(--sal, 0px); padding-right: var(--sar, 0px);   /* the Android app reports its cutout */
   display: grid;
   grid-template-columns: var(--spine-w) 1fr;
-  grid-template-rows: 64px 1fr;
+  grid-template-rows: 64px minmax(0, 1fr);   /* the page fits the screen even when the menu is taller */
   grid-template-areas: "top top" "spine stage";
 }
 #top {
@@ -110,6 +110,12 @@ body .phoneonly { display: none; }   /* shown by the phone layout below */
 .cat .count {
   margin-left: 4px; font-size: 11px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
   display: inline-grid; place-items: center; background: rgba(var(--glow), .9); color: #061026; font-weight: 600;
+}
+
+/* short screens (a 1080p TV is 960 x 540 here): the whole menu fits */
+@media (max-height: 620px) and (min-width: 761px) {
+  #spine { padding-bottom: 8px; gap: 2px; }
+  .cat { padding-top: 7px; padding-bottom: 7px; }
 }
 
 /* ---------------------------------------------------------------- stage */
@@ -335,6 +341,9 @@ body.layered #spine { opacity: .35; }
 
 #modal { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(0, 0, 8, .55); backdrop-filter: blur(4px); z-index: 20; padding: 20px; }
 #modal .box { width: min(460px, 100%); padding: 26px; }
+/* a TV's on-screen keyboard covers the bottom half: the box being typed in goes up top */
+body.tvtyping #stage, body.tvtyping #layer { padding-bottom: 70vh; }
+body.tvtyping #modal { place-items: start center; }
 #modal h2 { margin: 0 0 8px; font-weight: 300; font-size: 22px; }
 #modal p { margin: 0 0 18px; color: var(--dim); line-height: 1.5; word-break: break-word; }
 #modal .box.rp { width: min(760px, 100%); max-height: calc(100vh - 40px); overflow: auto; }

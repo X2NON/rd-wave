@@ -41,7 +41,7 @@ const Gemini = {
         });
       } catch (e) {
         if (ctl.signal.aborted) throw slow();
-        throw Object.assign(new Error('Couldn\'t reach Gemini. In mainland China it only works while your proxy (SakuraCat) is on.'), { net: true });
+        throw Object.assign(new Error('Couldn\'t reach Gemini. Check your connection and try again.'), { net: true });
       }
       try { j = await r.json(); } catch (e) { if (ctl.signal.aborted) throw slow(); /* not JSON */ }
     } finally { clearTimeout(timer); }
@@ -111,7 +111,7 @@ const Gemini = {
         if (e.slow && ++slow >= 2) break;   // two models in a row too slow: it's the connection, not the model
       }
     }
-    if (last && last.slow) throw new Error('Gemini didn\'t answer in time. Check your connection (in mainland China, that SakuraCat is on) and try again.');
+    if (last && last.slow) throw new Error('Gemini didn\'t answer in time. Check your connection and try again.');
     throw last || new Error('Gemini is busy. Try again in a minute.');
   },
 
@@ -186,8 +186,8 @@ const Claude = {
     if (e instanceof A.PermissionDeniedError) return new Error('This Claude key isn\'t allowed to do that: ' + said);
     if (e instanceof A.NotFoundError) return new Error(this.modelName(this.model()) + ' isn\'t available to this key. Pick another model in Settings.');
     if (e instanceof A.RateLimitError) return Object.assign(new Error('Claude is rate-limiting this key for now. Try again in a minute.'), { busy: true });
-    if (e instanceof A.APIConnectionTimeoutError) return Object.assign(new Error('Claude didn\'t answer in time. Check your connection (in mainland China, that SakuraCat is on) and try again.'), { slow: true });
-    if (e instanceof A.APIConnectionError) return Object.assign(new Error('Couldn\'t reach Claude. In mainland China it only works while your proxy (SakuraCat) is on.'), { net: true });
+    if (e instanceof A.APIConnectionTimeoutError) return Object.assign(new Error('Claude didn\'t answer in time. Check your connection and try again.'), { slow: true });
+    if (e instanceof A.APIConnectionError) return Object.assign(new Error('Couldn\'t reach Claude. Check your connection and try again.'), { net: true });
     if (e instanceof A.APIError && (e.status === 529 || e.status >= 500)) return Object.assign(new Error('Claude is very busy right now. Try again in a minute.'), { busy: true });
     if (e instanceof A.APIError) return new Error('Claude: ' + said);
     return e;

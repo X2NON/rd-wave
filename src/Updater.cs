@@ -114,7 +114,7 @@ namespace RdPlayer
                 lock (gate)
                 {
                     state = "error";
-                    error = ex is WebException ? "Couldn't download the update (" + ex.Message + "). In mainland China, GitHub may need your proxy on." : ex.Message;
+                    error = ex is WebException ? "Couldn't download the update (" + ex.Message + ")." : ex.Message;
                 }
             }
         }

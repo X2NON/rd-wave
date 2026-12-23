@@ -7,6 +7,10 @@ A film and series app for Windows, Android and LG TVs that plays what you find t
 RD Wave asks your Stremio add-ons (such as Torrentio, which you add yourself) for sources, sends the one you
 pick to Real-Debrid, and plays it in its own player. RD Wave ships no sources of its own.
 
+**New in 3.50:** RD Wave is tested on Google TV, and the Android app now installs on TVs and boxes that run 32-bit Android. On a TV, text boxes wait for **OK** before the keyboard comes up and stay in view while you type, and the whole menu fits the screen.
+
+![RD Wave on Google TV](docs/images/3.50/android-tv.jpg)
+
 **New in 3.49:** with no sources added yet, **Add Torrentio** on the Sources page adds Torrentio in one press, and the app's icon is now its logo at the top of the app too.
 
 ![Add Torrentio on the Sources page](docs/images/3.49/sources.jpg)

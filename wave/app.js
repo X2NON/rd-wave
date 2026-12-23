@@ -50,7 +50,7 @@ function fmtDate(s) {
 }
 const isVideo = p => /\.(mkv|mp4|avi|m4v|mov|ts|m2ts|wmv|webm|mpg|mpeg|flv|vob|iso)$/i.test(p || '');
 const baseName = p => String(p || '').split(/[\\/]/).pop();
-// Artwork servers some networks block (mainland China blocks metahub and TMDB's images): the PC or
+// Artwork servers some networks block (some block metahub and TMDB's images): the PC or
 // phone app fetches these, falls back to IMDb's copy of a poster, and keeps them.
 const ART = /^https:\/\/(images\.metahub\.space|episodes\.metahub\.space|image\.tmdb\.org)\//;
 const art = u => (u && ART.test(u) && (window.AndroidHost || /^(127\.0\.0\.1|localhost)$/.test(location.hostname)) ? '/img?u=' + enc(u) : u);
@@ -72,7 +72,7 @@ const Host = (() => {
 
   /** Every outside request goes through the host, which isn't bound by the browser's CORS rules.
       A read (GET) that fails on the way, or that a server answers with a passing error, is tried again twice:
-      from a phone in mainland China the line to some servers (Torrentio, Real-Debrid) drops now and then,
+      on some networks the line to some servers (Torrentio, Real-Debrid) drops now and then,
       and a second try usually gets through. */
   async function http(url, opt) {
     opt = opt || {};
@@ -896,7 +896,7 @@ const Next = {
   },
 
   /** While an episode plays, asks the sources for the one after it, quietly, so Next finds them ready
-      (on a phone in China an answer can take half a minute). Kept 40 minutes. */
+      (on a slow network an answer can take half a minute). Kept 40 minutes. */
   warm(ctx) {
     clearTimeout(this.warmT);
     if (!ctx || ctx.type !== 'series' || !/^tt\d+$/.test(ctx.imdb || '') || ctx.season == null || ctx.episode == null) return;
@@ -1169,7 +1169,7 @@ const Downloads = {
   list: null,
   listeners: new Set(),
   available() { return Host.kind === 'pc' || !!(Host.android && Host.android.downloads); },
-  where() { return Host.kind === 'pc' ? 'this PC' : 'your phone'; },
+  where() { return Host.kind === 'pc' ? 'this PC' : 'your ' + device(); },
 
   async load() {
     if (Host.kind === 'pc') this.list = await Host.pc('downloads');
@@ -1203,7 +1203,7 @@ const Downloads = {
       const u = await RD.call('POST', '/unrestrict/link', { link: file.link });
       const r = JSON.parse(Host.android.download(u.download, u.filename || file.name || 'video', file.link, title || '', skips ? JSON.stringify(skips) : '') || '{}');
       if (r.error) throw new Error(r.error);
-      toast(r.message || 'Downloading to your phone. It\'s in Downloads.', false, 'trophy');
+      toast(r.message || 'Downloading to your ' + device() + '. It\'s in Downloads.', false, 'trophy');
       this.poke();
       return;
     }
@@ -1962,7 +1962,7 @@ const Updates = {
 
   /**
    * A picture of what's new, as a blob: address. Fetched the way the app fetches everything else (through the PC or
-   * phone app, and the PC's proxy): jsDelivr first (reachable in mainland China, where GitHub's raw file server
+   * phone app, and the PC's proxy): jsDelivr first (reachable on networks where GitHub's raw file server
    * often isn't), then GitHub itself. Kept for as long as the app is open.
    */
   shots: new Map(),
@@ -2154,7 +2154,7 @@ function updatesTab() {
     if (!busy) row.append(btn('', 'refresh', 'Check for updates', async () => {
       note = 'Asking GitHub…'; bad = false; drawTop();
       try { await Updates.check(true); note = ''; }
-      catch (e) { note = 'Couldn\'t reach GitHub (' + e.message + ').' + (Host.kind === 'pc' ? ' In mainland China it may need your proxy on.' : ''); bad = true; }
+      catch (e) { note = 'Couldn\'t reach GitHub (' + e.message + ').'; bad = true; }
       drawTop(); drawFresh();
     }));
     row.append(btn('', 'link', 'Releases on GitHub', () => Host.openUrl(Updates.page())));
@@ -2271,7 +2271,7 @@ function aboutSection() {
 
 function geminiSection() {
   const sec = h('div.section');
-  const where = Host.kind === 'pc' ? 'PC' : 'phone';
+  const where = device();
   const draw = () => {
     sec.innerHTML = '';
     if (typeof QuizAI === 'undefined') return;
@@ -2281,7 +2281,7 @@ function geminiSection() {
     [['gemini', 'Gemini (free key)'], ['claude', 'Claude (your API key)']].forEach(([id, label]) =>
       choose.append(h('button.chip.f' + (picked === id ? '.on' : ''), { onclick: () => { QuizAI.setChoice(id); draw(); } }, label)));
     sec.append(h('h3', null, 'Pop quiz'),
-      h('div.dimtext', null, 'When you host a room, an AI can quiz everyone about the film so far, from its dialogue and a few pictures. Only the host needs a key. It stays on this ' + where + ' and goes only to the AI\'s maker. In mainland China it works only with your proxy on.'),
+      h('div.dimtext', null, 'When you host a room, an AI can quiz everyone about the film so far, from its dialogue and a few pictures. Only the host needs a key. It stays on this ' + where + ' and goes only to the AI\'s maker.'),
       choose);
     const ai = picked === 'claude' ? Claude : Gemini;
     const maker = ai === Claude ? 'Anthropic' : 'Google';
@@ -2680,6 +2680,9 @@ function choose(title, options) {
 
 // ------------------------------------------------------------------ keyboard, remote and gamepad navigation
 
+/** What to call the device RD Wave is running on, in its own words. */
+function device() { return Host.kind === 'pc' ? 'PC' : Nav.tv ? 'TV' : 'phone'; }
+
 const Nav = {
   scope() {
     if (!$('#modal').hidden) return $('#modal');
@@ -2728,6 +2731,11 @@ const Nav = {
       if (this.tv && (dir === 'up' || dir === 'down') && !cur.closest('#spine') !== !e.closest('#spine')) continue;
       if (s < score) { score = s; best = e; }
     }
+    // a TV: left from the page goes to the category you're in, not whichever one is level with you
+    if (this.tv && best && dir === 'left' && !cur.closest('#spine') && best.closest('#spine')) {
+      const on = document.querySelector('#spine .cat.on');
+      if (on && items.includes(on)) best = on;
+    }
     if (best) { this.focus(best); Sound.play('cursor', 0.9); }
   },
   focus(e) {
@@ -2745,8 +2753,58 @@ const Nav = {
 
 if (Nav.tv) document.documentElement.classList.add('tv');   // a TV: the picked item shows clearly from across the room
 
+/** A text box you can type in (not a checkbox, button or the like). */
+const isTextBox = e => !!e && (e.tagName === 'TEXTAREA' || (e.tagName === 'INPUT' && !/^(checkbox|radio|range|button|submit|reset|color|file|hidden)$/i.test(e.type)));
+/** A TV: the remote moves onto a text box without the on-screen keyboard popping up and taking over the remote,
+    and left and right move on from it. The box stays read-only (which also lets the remote's OK reach the page)
+    until OK opens the keyboard; once you leave the box, the next visit is quiet again. */
+const TvKeys = {
+  editing: e => !Nav.tv || !isTextBox(e) || e.dataset.tvEdit === '1',
+  open(e) {
+    e.dataset.tvEdit = '1';
+    if (e.dataset.tvRo !== '1') e.readOnly = false;
+    TvKeys.lift(e);
+    if (window.AndroidHost && AndroidHost.showKeyboard) { try { AndroidHost.showKeyboard(); return; } catch (x) { } }
+    TvKeys.moving = true;
+    try { e.blur(); e.focus({ preventScroll: true }); } finally { TvKeys.moving = false; }   // LG: the keyboard comes up on focus
+  },
+  /** A TV's keyboard covers the bottom half of the screen: move the box up near the top, so you see what you type. */
+  lift(e) {
+    document.body.classList.add('tvtyping');   // room below the page to scroll that far, and pop-ups at the top
+    requestAnimationFrame(() => {
+      let p = e.parentElement;
+      while (p && p !== document.body) {
+        const o = getComputedStyle(p).overflowY;
+        if ((o === 'auto' || o === 'scroll') && p.scrollHeight > p.clientHeight) break;
+        p = p.parentElement;
+      }
+      if (!p || p === document.body) return;
+      const want = p.getBoundingClientRect().top + 16;
+      p.scrollBy({ top: e.getBoundingClientRect().top - want, behavior: 'auto' });
+    });
+  }
+};
+if (Nav.tv) {
+  document.addEventListener('focusin', ev => {
+    const e = ev.target;
+    if (!isTextBox(e) || e.dataset.tvEdit === '1') return;
+    if (!('tvRo' in e.dataset)) e.dataset.tvRo = e.readOnly ? '1' : '';
+    e.readOnly = true;
+  }, true);
+  document.addEventListener('focusout', ev => {
+    const e = ev.target;
+    if (TvKeys.moving || !isTextBox(e)) return;
+    delete e.dataset.tvEdit;
+    document.body.classList.remove('tvtyping');
+    if (e.dataset.tvRo !== '1') e.readOnly = false;   // typeable again for anything but the remote (a paste, a script)
+  }, true);
+}
+
 document.addEventListener('keydown', e => {
-  const typing = /^(INPUT|TEXTAREA)$/.test(document.activeElement && document.activeElement.tagName);
+  const a = document.activeElement;
+  // a TV's text box takes OK to open the keyboard, and lets left and right move on until then
+  if (Nav.tv && isTextBox(a) && !TvKeys.editing(a) && (e.key === 'Enter' || e.keyCode === 23)) { e.preventDefault(); TvKeys.open(a); return; }
+  const typing = /^(INPUT|TEXTAREA)$/.test(a && a.tagName) && TvKeys.editing(a);
   const dirs = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
   if (dirs[e.key] && !(typing && (e.key === 'ArrowLeft' || e.key === 'ArrowRight'))) {
     e.preventDefault();
@@ -3571,7 +3629,7 @@ function viewDownloads() {
   function render(d) {
     const items = (d && d.items) || [];
     if (pc) sub.textContent = 'Saving to ' + d.dir + (d.free >= 0 ? '  ·  ' + fmtBytes(d.free) + ' free' : '') + (d.downloader === false ? '  ·  the downloader isn\'t running' : '');
-    else sub.textContent = items.length ? 'On your phone, in Movies › RD Wave.' : '';
+    else sub.textContent = items.length ? 'On your ' + device() + ', in Movies › RD Wave.' : '';
     const seen = new Set();
     if (!items.length) {
       list.innerHTML = '';
@@ -3718,7 +3776,7 @@ function autoDeleteRow(style) {
     else if (Host.android && Host.android.autoDelete) Host.android.autoDelete(!!v);
   }),
     h('span.dimtext', null, "Delete after watching: once you finish a download in RD Wave's player (to the end, or into the credits), it's deleted" +
-      (Host.kind === 'pc' ? ', to the Recycle Bin when it fits there.' : ' from your phone.')));
+      (Host.kind === 'pc' ? ', to the Recycle Bin when it fits there.' : ' from your ' + device() + '.')));
 }
 
 /** An On/Off chip bound to a setting. */
@@ -3805,7 +3863,7 @@ function voiceDevices() {
         chips(d.speakers, () => Voice.speakerId(), id => Voice.setSpeaker(id)),
         h('div.inline.vdev-test', null, play));
     }
-    else box.append(h('div.dimtext', { style: { marginTop: '14px' } }, h('b', null, 'Voices play on'), ' · wherever this phone\'s sound goes now: its speaker, headphones or Bluetooth.'));
+    else box.append(h('div.dimtext', { style: { marginTop: '14px' } }, h('b', null, 'Voices play on'), ' · wherever this ' + device() + '\'s sound goes now' + (Nav.tv ? '.' : ': its speaker, headphones or Bluetooth.')));
     if (!d.named) {
       box.append(h('div.inline', { style: { gap: '12px', marginTop: '12px' } },
         h('span.dimtext', null, 'Device names show once RD Wave may use the microphone.'),
@@ -3940,7 +3998,7 @@ function viewSettings() {
 
   const where = Host.kind === 'pc'
     ? 'Play downloads the file to this PC over many connections (through your Windows proxy if one is on) and starts playing as soon as the start is in. Stream plays it straight from Real-Debrid without keeping it.'
-    : Host.kind === 'android' ? 'Play streams the file straight from Real-Debrid. Download keeps it on your phone to watch offline.' : Host.lg ? 'Play streams the file straight from Real-Debrid on this TV. Some files need a sound format the TV can\'t play (DTS, TrueHD): pick another version of the film if one is silent.' : 'Play opens the Real-Debrid link in a new tab.';
+    : Host.kind === 'android' ? 'Play streams the file straight from Real-Debrid. Download keeps it on your ' + device() + ' to watch offline.' : Host.lg ? 'Play streams the file straight from Real-Debrid on this TV. Some files need a sound format the TV can\'t play (DTS, TrueHD): pick another version of the film if one is silent.' : 'Play opens the Real-Debrid link in a new tab.';
 
   const T = Host.kind;
   // Each tab is built only when it's shown (the voice meter and the like run only while they're on screen).
@@ -3997,7 +4055,7 @@ function viewSettings() {
         Host.kind === 'android' && Host.android && Host.android.vizAsk && !(Host.android.vizCan && Host.android.vizCan())
           ? h('div.inline', { style: { gap: '14px', marginTop: '12px' } },
               h('button.btn.f', { onclick: () => Host.android.vizAsk() }, 'Let them hear room music'),
-              h('span.dimtext', null, 'Android counts listening to the phone\'s own sound as using the microphone, so it asks first. Nothing is recorded or sent.'))
+              h('span.dimtext', null, 'Android counts listening to the ' + device() + '\'s own sound as using the microphone, so it asks first. Nothing is recorded or sent.'))
           : null,
         (() => {
           const v = () => Math.max(0, Math.min(400, Number(Settings.vizDelay) || 0));

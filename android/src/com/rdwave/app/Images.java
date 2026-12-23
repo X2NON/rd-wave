@@ -24,7 +24,7 @@ import java.util.regex.Pattern;
 
 /**
  * Posters and artwork for the page (/img?u=…), kept on the phone once fetched.
- * Mainland China blocks the servers Cinemeta's artwork comes from (metahub.space, TMDB's image
+ * Some networks block the servers Cinemeta's artwork comes from (metahub.space, TMDB's image
  * server), so when one of those can't be reached the poster comes from IMDb's image server instead,
  * which is reachable there. Elsewhere nothing changes: the original loads as before.
  */

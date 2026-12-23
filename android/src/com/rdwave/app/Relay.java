@@ -31,7 +31,7 @@ import java.util.regex.Pattern;
 
 /**
  * The player opens links through the phone itself: VLC asks 127.0.0.1, and this fetches the
- * file over several connections at once, IPv4 first. On some networks (mainland China among them)
+ * file over several connections at once, IPv4 first. On some networks
  * each connection to Real-Debrid only gets so much speed, and VLC on its own uses one connection
  * and tries IPv6 first, which can lead nowhere. Seeking works as before: VLC asks for a new range.
  */

@@ -34,7 +34,7 @@ import javax.net.ssl.SSLSocketFactory;
 
 /**
  * A small HTTP/1.1 client that dials IPv4 addresses first, giving each address a few seconds.
- * Some networks (a phone roaming in mainland China, for one) hand out IPv6 addresses that lead
+ * Some networks hand out IPv6 addresses that lead
  * nowhere. Android's own HTTP stack tries those first and waits on each one, so pages sat on
  * spinners although every server was reachable over IPv4.
  */

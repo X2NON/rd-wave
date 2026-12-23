@@ -117,7 +117,7 @@ final class Updater {
             apk.delete();
             String m = e.getMessage();
             // its own reasons end in a full stop; anything else is the connection's
-            set("error", m != null && m.endsWith(".") ? m : "Couldn't download the update (" + (m != null ? m : e.toString()) + "). In mainland China, GitHub may need your VPN on.");
+            set("error", m != null && m.endsWith(".") ? m : "Couldn't download the update (" + (m != null ? m : e.toString()) + ").");
         }
     }
 

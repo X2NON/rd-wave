@@ -18,7 +18,7 @@ namespace RdPlayer
     /// <summary>
     /// Play on TV: Samsung, LG, Sony, Philips and most other smart TVs play a video another device on the same
     /// Wi-Fi hands them (DLNA / UPnP "media renderer"). This finds them (SSDP), serves them the video from this PC
-    /// (a file here, or a link this PC fetches for them: plain http works on every TV, and a TV in mainland China
+    /// (a file here, or a link this PC fetches for them: plain http works on every TV, and a TV on some networks
     /// can't reach Real-Debrid itself), and works their play, pause, jump and stop (SOAP).
     /// </summary>
     public static class Cast

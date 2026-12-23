@@ -229,7 +229,7 @@ namespace RdPlayer
     }
 
     /// <summary>
-    /// The Windows proxy setting (the one VPN/proxy apps such as SakuraCat or Clash switch on).
+    /// The Windows proxy setting (the one VPN and proxy apps switch on).
     /// The app's own web requests already follow it; aria2 doesn't read it, so it's passed on.
     /// </summary>
     public static class SystemProxy
