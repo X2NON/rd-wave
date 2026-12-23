@@ -5,6 +5,11 @@ A film and series app for Windows, Android and LG TVs that plays what you find t
 RD Wave asks your Stremio add-ons (such as Torrentio, which you add yourself) for sources, sends the one you
 pick to Real-Debrid, and plays it in its own player. RD Wave ships no sources of its own.
 
+**New in 3.48:** Settings → Updates goes all the way back, to the first RD Player, and there's a
+[setup guide](docs/SETUP.md) for each version, with a section on [setting up Torrentio](docs/SETUP.md#setting-up-torrentio).
+
+![Every update in Settings → Updates, back to RD Player 1.0](docs/images/3.48/history.jpg)
+
 ![RD Wave on LG TVs: browse, search and play from Real-Debrid with the remote](docs/images/3.47/lg-tv.jpg)
 
 **New in 3.47:** RD Wave has an app for [LG TVs](#on-an-lg-tv), and Settings has an **Updates** tab that shows
@@ -15,6 +20,11 @@ what's new in each update, with pictures, and installs it.
 **New in 3.46:** Play on TV sends what you play to a smart TV on your Wi-Fi (Samsung, LG, Sony and most others), with pause, skip and stop from your PC or phone.
 
 ## Download
+
+**[Setup guide](docs/SETUP.md)**: step by step for [Windows](docs/SETUP.md#windows),
+[Android](docs/SETUP.md#android-phones-and-tablets), [Android TV](docs/SETUP.md#android-tv-and-google-tv) and
+[LG TVs](docs/SETUP.md#lg-tvs), the [first start](docs/SETUP.md#first-start-every-version), and
+**[setting up Torrentio](docs/SETUP.md#setting-up-torrentio)** (with or without Real-Debrid).
 
 Get the newest version from [Releases](https://github.com/X2NON/rd-wave/releases/latest):
 

@@ -1941,6 +1941,13 @@ const Updates = {
     };
   },
   /** Earlier releases, newest first, ten at a time (the first ten kept for six hours: GitHub allows 60 asks an hour). */
+  /** The versions from before GitHub (RD Player 1.0 to 3.14), bundled with the app (changelog.js), in history()'s shape. */
+  early() {
+    const k = this.mine();
+    return (Array.isArray(window.WAVE_EARLY) ? window.WAVE_EARLY : []).map(e => ({
+      tag: 'early-' + e.pc, name: e.name, label: e.name, date: e.date, notes: e.notes, pics: [], ref: 'main', version: String((k && e[k]) || '')
+    }));
+  },
   async history(page) {
     const c = page === 1 ? Store.get('wave.updHist', null) : null;
     if (c && c.v === CFG.version && Date.now() - (c.at || 0) < 6 * 3600e3) return c.list;
@@ -2195,7 +2202,7 @@ function updatesTab() {
   more.hidden = true;
   const mineVer = String(CFG.version || '').replace(/\s.*$/, '');
   const entry = r => {
-    const label = r.version ? 'RD Wave ' + r.version : r.name;
+    const label = r.label || (r.version ? 'RD Wave ' + r.version : r.name);
     const extra = [fmtDate(r.date), r.version === mineVer ? 'your version' : '', r.pics.length ? r.pics.length + (r.pics.length === 1 ? ' picture' : ' pictures') : ''].filter(Boolean).join(' · ');
     const body = h('div.upd-body');
     body.hidden = true;
@@ -2207,16 +2214,29 @@ function updatesTab() {
     } }, h('div.name', null, label), h('div.faint', null, extra));
     return h('div.upd-entry', null, head, body);
   };
+  // after the last GitHub release come the versions from before it, back to RD Player 1.0, also ten at a time
+  const early = Updates.early();
+  let ghDone = false, shown = 0;
+  const moreEarly = () => {
+    early.slice(shown, shown + 10).forEach(r => list.append(entry(r)));
+    shown = Math.min(early.length, shown + 10);
+    more.hidden = shown >= early.length;
+  };
   async function load() {
     more.hidden = true;
+    if (ghDone) { moreEarly(); return; }
     pstate.style.color = '';
     pstate.textContent = 'Loading…';
     try {
       const got = await Updates.history(page + 1);
       page++;
       got.forEach(r => list.append(entry(r)));
-      pstate.textContent = page === 1 && !got.length ? 'No releases yet.' : '';
-      more.hidden = got.length < 10;
+      pstate.textContent = page === 1 && !got.length && !early.length ? 'No releases yet.' : '';
+      if (got.length < 10) {
+        ghDone = true;
+        if (got.length) more.hidden = !early.length;
+        else moreEarly();
+      } else more.hidden = false;
     } catch (e) {
       pstate.textContent = 'Couldn\'t load past updates (' + e.message + ').';
       pstate.style.color = 'var(--bad)';
