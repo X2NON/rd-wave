@@ -752,6 +752,7 @@ namespace RdPlayer
                 }
             }
             LibVlc.libvlc_media_player_set_time(vlc.Mp, ms);
+            if (!req.Room) lastPos = ms;   // dragged to the very end, it can be over before the next tick reads the place
             if (length > 0) SetBar((double)ms / length, lastDown);
             Emit("seek", false, ms);
         }

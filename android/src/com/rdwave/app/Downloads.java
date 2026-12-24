@@ -55,8 +55,18 @@ final class Downloads {
     static boolean offline(Throwable e) {
         return e instanceof java.net.UnknownHostException || e instanceof java.net.ConnectException || e instanceof java.net.NoRouteToHostException
                 || e instanceof java.net.SocketTimeoutException || e instanceof java.net.SocketException || e instanceof java.io.EOFException
-                // a certificate that is wrong stays wrong: that one is the server's fault, and waiting won't mend it
-                || (e instanceof javax.net.ssl.SSLException && !(e instanceof javax.net.ssl.SSLHandshakeException) && !(e instanceof javax.net.ssl.SSLPeerUnverifiedException));
+                // a certificate that is wrong stays wrong: that one is the server's fault, and waiting won't mend it.
+                // (A connection lost in the middle of the handshake is also a handshake failure, and that one is the network's.)
+                || (e instanceof javax.net.ssl.SSLException && !(e instanceof javax.net.ssl.SSLPeerUnverifiedException) && !certFault(e));
+    }
+
+    /** Was it the server's certificate that failed (anywhere in what caused it)? */
+    static boolean certFault(Throwable e) {
+        for (int i = 0; e != null && i < 8; i++, e = e.getCause()) {
+            if (e instanceof java.security.cert.CertificateException || e instanceof java.security.cert.CertPathValidatorException
+                    || e instanceof javax.net.ssl.SSLPeerUnverifiedException) return true;
+        }
+        return false;
     }
 
     private static Downloads instance;
@@ -640,7 +650,8 @@ final class Downloads {
                     Wlog.i(TAG, "piece " + p + ": " + e);
                     long m = moved.get();
                     if (m != seen) { seen = m; empty = 0; lastGood = System.currentTimeMillis(); }   // some of it still arrives
-                    else empty++;
+                    else if (e instanceof java.io.EOFException) empty++;   // answered, then hung up with nothing
+                    else empty = 0;                                        // no answer at all is the network, not the server
                     // the connection went (not the file, not the link): it waits for it to come back rather than failing the whole queue.
                     // A server that answers and then hangs up with nothing, time after time, is not "no internet".
                     boolean hungUp = e instanceof java.io.EOFException && empty >= 4;

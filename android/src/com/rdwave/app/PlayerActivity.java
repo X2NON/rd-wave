@@ -80,6 +80,12 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
     long brokeAt = -1;      // where it last broke off
     boolean shortEnd;       // it ended twice at that same place: the copy itself is cut short, so that is its end
     boolean toldWatched;    // RD Wave has been told this viewing counts as watched: once is enough
+    boolean reopened;       // this video was opened again somewhere in the middle: VLC's Media starts there, not at 0
+    int onlineChosen = -1;  // the subtitles from the internet that are on (their place in the list), to put back after opening again
+    int onlineAgain = -1;
+    boolean onlineQuiet;
+    long nextNoteAt;        // when the next episode was last heard about
+    static boolean sleepCarry;   // the next episode was asked for: a sleep timer that runs out meanwhile pauses it as it arrives
     boolean awake = true;   // the screen is being kept on
     boolean resumeHold;     // "Pick up at…" is unanswered: leaving now must not wipe the place
     double offered;         // the place it offered
@@ -260,7 +266,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         resumeKey = "resume:" + title + (label != null ? " | " + label : file != null && EPISODE.matcher(file).find() ? " | " + file : "");
         ended = false;
         broke = false; resumeHold = false; offered = 0; speedApplied = false; audioDelayApplied = false; sleepWarned = false;
-        brokeAt = -1; shortEnd = false; toldWatched = false;
+        brokeAt = -1; shortEnd = false; toldWatched = false; reopened = false; onlineChosen = onlineAgain = -1;
         sleepAtEnd = false;       // "when this video ends" was about the one before
         autoTried = false;
         autoAt = lastPos = 0;
@@ -490,6 +496,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        if (isFinishing()) sleepCarry = false;   // left the player: nothing is being waited for
         // closed without Back (RD Wave opened again from the home screen, a notification): still told where it got to
         if (isFinishing() && !reported) {
             try {
@@ -569,6 +576,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         if (sec < 30) return;
         boolean seen = watched();
         if (seen) { if (toldWatched) return; toldWatched = true; }   // told once: a second time would count the viewing twice
+        else toldWatched = false;   // went back and left in the middle: that place is the last word, until it ends again
         try {
             JSONObject o = new JSONObject();
             o.put("link", link == null ? "" : link);
@@ -722,6 +730,11 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
             if (length > 0 && prefTicks < 50) applyPrefs();
             if (!onlineAutoTried && playingSince > 0 && SystemClock.uptimeMillis() - playingSince > 4000) autoOnline();
             if (room) roomTick(t);
+            // nothing heard about the next episode for ten minutes (RD Wave was reloaded, its answer got lost): the wait is over
+            if (nextNote != null && nextSpin && SystemClock.uptimeMillis() - nextNoteAt > 600000) {
+                Wlog.i(TAG, "the next episode never arrived");
+                nextNote = null; nextSpin = false; sleepCarry = false;
+            }
             keepAwake(mp.isPlaying());
             extrasTick();
             updateSkip(t);
@@ -795,6 +808,8 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         ui.removeCallbacks(clearNext);
         nextNote = "";          // the ring alone until RD Wave knows which episode it is
         nextSpin = true;
+        nextNoteAt = SystemClock.uptimeMillis();
+        sleepCarry = true;
         refreshStatus();
         osd("Next episode");
         try {
@@ -813,6 +828,8 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         if (text == null || text.isEmpty() || nextNote == null) return;
         nextNote = text;
         nextSpin = !failed;
+        nextNoteAt = SystemClock.uptimeMillis();
+        if (failed) sleepCarry = false;
         refreshStatus();
         ui.removeCallbacks(clearNext);
         if (failed) {
@@ -935,7 +952,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
             // after a stream that broke off, it carries on where it was; after the real end, from the start
             long from = broke ? lastPos : 0;
             userPaused = false;
-            if (from > 0 && !room) { reopen(from); return; }
+            if (!room && (from > 0 || reopened)) { reopen(from); return; }
             ended = false; broke = false; shortEnd = false; errorText = null;
             mp.stop();
             mp.play();
@@ -970,9 +987,11 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
             // it is a new opening for VLC: the sound and subtitles chosen before, the subtitles added from the internet
             // and both timings are put back as they come up
             prefTicks = 0; audioSeen = subsSeen = -1; audioSet = subsSet = Integer.MIN_VALUE; userAudio = userSubs = false;
+            onlineAgain = onlineChosen; onlineChosen = -1;
             onlineTrack.clear(); trackNames.clear(); onlineAutoTried = false;
             audioDelayApplied = false; speedApplied = false; playingSince = 0;
             lastPos = ms;
+            reopened = ms >= 1000;
             opening = true;
             mp.play();
             Wlog.i(TAG, "opened again at " + clock(ms));
@@ -984,7 +1003,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
     }
 
     void seekBy(long ms) {
-        long t = Math.max(0, (ended ? (broke ? lastPos : length) : mp.getTime()) + ms);
+        long t = Math.max(0, (ended ? (broke || shortEnd ? lastPos : length) : mp.getTime()) + ms);
         if (length > 0) t = Math.min(length - 1000, t);
         seekTo(t);
         osd((ms < 0 ? "−" : "+") + Math.abs(ms / 1000) + " s   ·   " + clock(t));
@@ -1158,6 +1177,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
     void remember(boolean subs, int id, String desc) {
         if (subs) {
             userSubs = true;
+            onlineChosen = onlineAgain = -1;
             TrackPrefs.subsOn = id >= 0;
             if (id >= 0) { TrackPrefs.subLang = TrackPrefs.lang(desc); TrackPrefs.subName = desc; }
         } else {
@@ -1240,9 +1260,11 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         if (i < 0 || i >= online.size() || mp == null || mp.isReleased()) return;
         final String[] s = online.get(i);
         Integer have = onlineTrack.get(i);
-        if (have != null) { mp.setSpuTrack(have); if (user) { remember(true, have, s[0] + " · online"); osd("Subtitles: " + s[0] + " · online"); } return; }
+        if (have != null) { mp.setSpuTrack(have); if (user) { remember(true, have, s[0] + " · online"); osd("Subtitles: " + s[0] + " · online"); } onlineChosen = i; return; }
         if (onlineBusy) return;
         onlineBusy = true;
+        final boolean again = onlineQuiet;
+        onlineQuiet = false;
         if (user) osd("Getting " + s[0] + " subtitles…", 4000);
         final String forUrl = url;
         new Thread(() -> {
@@ -1276,7 +1298,8 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
                         mp.setSpuTrack(id);
                         subsSet = id;
                         if (user) { remember(true, id, name); osd("Subtitles: " + name); }
-                        else { userSubs = true; osd("Subtitles: " + name + " (this video has none in " + s[0] + ")", 4000); }
+                        else { userSubs = true; if (!again) osd("Subtitles: " + name + " (this video has none in " + s[0] + ")", 4000); }
+                        onlineChosen = i;
                         Wlog.i(TAG, "online subtitles " + s[0] + (user ? "" : " (added by itself)") + " for " + s[3] + " (track " + id + ")");
                     }
                 }, 150);
@@ -1311,6 +1334,11 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
     /** A few seconds in: you watch with subtitles in a language this file doesn't have, so the best online one in it. */
     void autoOnline() {
         onlineAutoTried = true;
+        if (onlineAgain >= 0) {   // the same video opened again: the subtitles that were on, not the first in that language
+            int i = onlineAgain;
+            onlineAgain = -1;
+            if (!room && i < online.size()) { onlineQuiet = true; addOnline(i, false); onlineQuiet = false; return; }
+        }
         if (userSubs || online.isEmpty() || room || !Boolean.TRUE.equals(TrackPrefs.subsOn) || TrackPrefs.subLang == null) return;
         if (TrackPrefs.best(mp.getSpuTracks(), TrackPrefs.subLang, TrackPrefs.subName) >= 0) return;   // the file has it
         for (int i = 0; i < online.size(); i++)
@@ -2278,7 +2306,9 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         long now = SystemClock.elapsedRealtime();
         if (!speedApplied) {
             speedApplied = true;
-            if (sleepAt != 0 && sleepAt <= now - 600000) sleepAt = 0;   // it ran out long ago, while nothing played
+            // a timer that ran out while nothing played is over, unless this is the next episode it was waiting for
+            if (sleepAt != 0 && sleepAt <= now && !(sleepCarry && sleepAt > now - 600000)) sleepAt = 0;
+            sleepCarry = false;
             if (room) { if (mp.getRate() != 1) mp.setRate(1); }   // the room sets the pace
             else if (speed != 1) { mp.setRate(speed); osd("Speed " + speedLabel(speed), 2600); }
         }
