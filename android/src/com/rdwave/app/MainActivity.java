@@ -151,15 +151,28 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        resumed = false;
         if (web != null) web.evaluateJavascript("window.onAppPause && window.onAppPause()", null);
         vizStop();
+    }
+
+    /** In front right now (the player reads this). */
+    volatile boolean resumed;
+
+    /** A video is playing in its small window over the app. */
+    boolean underVideo() {
+        final PlayerActivity p = PlayerActivity.live;
+        return p != null && p.pip && !p.isFinishing() && !p.isDestroyed();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         Images.resumed();   // back in the app, perhaps on another network: there, servers it couldn't reach get another try
-        if (web != null && loaded) web.evaluateJavascript("window.onAppResume && window.onAppResume()", null);
+        resumed = true;
+        // (not while a video plays in its small window over the app: the menu's music stays off under it; the player
+        // says so when it closes)
+        if (web != null && loaded) web.evaluateJavascript(underVideo() ? "window.onAppPause && window.onAppPause()" : "window.onAppResume && window.onAppResume()", null);
         if (vizWanted) vizStart();
     }
 
@@ -249,6 +262,8 @@ public class MainActivity extends Activity {
         public void onPageFinished(WebView view, String url) {
             loaded = true;
             applyInsets();
+            // RD Wave opened afresh under a video in its small window: its start-up music waits for that video
+            if (underVideo()) view.evaluateJavascript("window.onAppPause && window.onAppPause()", null);
             view.postDelayed(new Runnable() {
                 @Override
                 public void run() { deliverMagnet(); }
@@ -398,6 +413,8 @@ public class MainActivity extends Activity {
         i.putExtra(PlayerActivity.EXTRA_SKIPS, skips == null ? "" : skips);
         i.putExtra(PlayerActivity.EXTRA_MORE, extra == null ? "" : extra);
         i.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        // (a player in its small window lives apart from the app: a start from here would open a second one beside it)
+        if (PlayerActivity.handOver(i, getTaskId(), false)) return;
         startActivity(i);
     }
 

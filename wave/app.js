@@ -3265,6 +3265,31 @@ function toast(msg, bad, sound) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove('on'), bad ? 6000 : 3800);
 }
+/** The internet going away and coming back: said once each way. On its return, whatever is showing "Try again" is
+    tried again, so a page that failed while it was away fills in without being asked. */
+const Net = {
+  down: false, timer: 0,
+  quiet: () => document.body.classList.contains('cinema'),   // a video is on: no sound effect over it
+  init() {
+    addEventListener('offline', () => {
+      clearTimeout(this.timer);
+      // a moment's blip (Wi-Fi hopping to another access point) isn't worth a message
+      this.timer = setTimeout(() => {
+        if (navigator.onLine !== false || this.down) return;
+        this.down = true;
+        toast('No internet connection.' + (Downloads.available() ? ' What you have downloaded still plays.' : ''), true, this.quiet() ? false : undefined);
+      }, 2500);
+    });
+    addEventListener('online', () => {
+      clearTimeout(this.timer);
+      if (!this.down) return;
+      this.down = false;
+      toast('Back online.', false, this.quiet() ? false : undefined);
+      const again = [...document.querySelectorAll('#stage .btn, #layer .btn')].filter(b => b.textContent.trim() === 'Try again' && b.offsetParent !== null && !b.closest('.item'));
+      again.slice(0, 4).forEach(b => { try { b.click(); } catch (e) { /* its page has gone */ } });
+    });
+  }
+};
 function fail(e) {
   console.error(e);
   toast(e && e.message ? e.message : String(e), true);
@@ -3354,25 +3379,44 @@ const Nav = {
       if (first) this.focus(first);
       return;
     }
+    const best = this.pick(cur, dir, items);
+    if (best) { this.focus(best); Sound.play('cursor', 0.9); }
+  },
+  /** What an arrow goes to from `cur`, or null when there is nothing that way. */
+  pick(cur, dir, items) {
     // Where each thing sits, not where it floats: the picked card is lifted a few pixels off the page, which made
     // the cards beside it count as "below" it, so Down went sideways along a shelf instead of to the next one.
     const up = e => { try { return Juice.lift(e) || 0; } catch (x) { return 0; } };
     const r = cur.getBoundingClientRect();
-    const cx = r.left + r.width / 2, cy = r.top + r.height / 2 + up(cur);
+    const top = r.top + up(cur), cx = r.left + r.width / 2, cy = top + r.height / 2;
+    const side = dir === 'left' || dir === 'right';
+    const strict = cur.classList.contains('poster') || !!cur.closest('#spine');   // (the menu is a list: sideways never moves along it)
     let best = null, score = Infinity;
     for (const e of items) {
       if (e === cur) continue;
       const q = e.getBoundingClientRect();
-      const dx = q.left + q.width / 2 - cx, dy = q.top + q.height / 2 + up(e) - cy;
+      const qt = q.top + up(e);
+      const dx = q.left + q.width / 2 - cx, dy = qt + q.height / 2 - cy;
       let s;
       if (dir === 'right') { if (dx <= 4) continue; s = dx + Math.abs(dy) * 2.6; }
       else if (dir === 'left') { if (dx >= -4) continue; s = -dx + Math.abs(dy) * 2.6; }
       else if (dir === 'down') { if (dy <= 4) continue; s = dy + Math.abs(dx) * .55; }
       else { if (dy >= -4) continue; s = -dy + Math.abs(dx) * .55; }
+      // Left and right prefer what is level with you: anything on your row wins over anything that is not. From a
+      // poster they go nowhere else: before, Right at the end of a shelf jumped into the middle of the shelf above or
+      // below. (The menu and the page are reached sideways whatever the height, and so is a lone button that has
+      // nothing level with it, which the arrows could not get to otherwise.)
+      if (side) {
+        const shared = Math.min(top + r.height, qt + q.height) - Math.max(top, qt);
+        if (shared < Math.min(r.height, q.height) * .3) {
+          if (strict && !cur.closest('#spine') === !e.closest('#spine')) continue;
+          s += 1e5;
+        }
+      }
       // stay in the same list when moving along it
-      if ((dir === 'up' || dir === 'down') && cur.closest('#spine') && !e.closest('#spine')) s += 5000;
+      if (!side && cur.closest('#spine') && !e.closest('#spine')) s += 5000;
       // a TV: up and down stay in the menu, or in the page (left and right go between them)
-      if (this.tv && (dir === 'up' || dir === 'down') && !cur.closest('#spine') !== !e.closest('#spine')) continue;
+      if (this.tv && !side && !cur.closest('#spine') !== !e.closest('#spine')) continue;
       if (s < score) { score = s; best = e; }
     }
     // a TV: left from the page goes to the category you're in, not whichever one is level with you
@@ -3380,7 +3424,7 @@ const Nav = {
       const on = document.querySelector('#spine .cat.on');
       if (on && items.includes(on)) best = on;
     }
-    if (best) { this.focus(best); Sound.play('cursor', 0.9); }
+    return best;
   },
   focus(e) {
     e.focus({ preventScroll: true });
@@ -4443,7 +4487,25 @@ function viewRD() {
   // a long list gets a box to find things in it, and a line saying how much is there
   const find = h('input.field.f', { placeholder: 'Find in your Real-Debrid', autocomplete: 'off', spellcheck: false });
   const tally = h('span.faint.rdtally');
-  const findRow = h('div.inline.rdfind', { hidden: true }, find, tally);
+  // the order of the list: as Real-Debrid gives it (newest first), by name, or the biggest first
+  const SORTS = [['new', 'Newest first'], ['name', 'By name'], ['big', 'Largest first']];
+  let order = Store.get('wave.rdSort', 'new');
+  if (!SORTS.some(x => x[0] === order)) order = 'new';
+  const sortWord = () => SORTS.find(x => x[0] === order)[1];
+  const sortBtn = h('button.chip.f.rdsort', { title: 'Change the order of the list', onclick: () => {
+    order = SORTS[(SORTS.findIndex(x => x[0] === order) + 1) % SORTS.length][0];
+    Store.set('wave.rdSort', order);
+    sortBtn.textContent = sortWord();
+    sorted(all).forEach(t => { const e = list.querySelector('.item[data-tid="' + t.id + '"]'); if (e) list.append(e); });
+  } }, sortWord());
+  const sorted = ts => {
+    const a = ts.slice();
+    if (a.length < 8) return a;   // a short list has no sort button: it stays in Real-Debrid's own order
+    if (order === 'name') a.sort((x, y) => String(x.filename || '').localeCompare(String(y.filename || ''), undefined, { numeric: true, sensitivity: 'base' }));
+    else if (order === 'big') a.sort((x, y) => (y.bytes || 0) - (x.bytes || 0));
+    return a;
+  };
+  const findRow = h('div.inline.rdfind', { hidden: true }, find, tally, sortBtn);
   const none = h('div.empty', { hidden: true }, 'Nothing here matches that.');
   const page = h('div.page', null, h('h1', null, 'Real-Debrid'), sub,
     h('div.inline', null, magnet, btn('primary', 'plus', 'Add', addMagnet)), findRow, list, none);
@@ -4502,7 +4564,7 @@ function viewRD() {
     // rows that haven't changed stay as they are (an open one keeps its buttons and focus); only the rest are rebuilt
     const old = new Map();
     list.querySelectorAll('.item[data-tid]').forEach(e => old.set(e.dataset.tid, e));
-    const rows = ts.map(t => { const e = old.get(t.id); return e && e.dataset.sig === sig(t) ? e : item(t); });
+    const rows = sorted(ts).map(t => { const e = old.get(t.id); return e && e.dataset.sig === sig(t) ? e : item(t); });
     Array.from(list.children).forEach(c => { if (!rows.includes(c)) c.remove(); });
     rows.forEach((r, i) => { if (list.children[i] !== r) list.insertBefore(r, list.children[i] || null); });
     if (!ts.length) list.append(h('div.empty', null, 'Nothing on your Real-Debrid yet. Find something under Movies or Series, or paste a magnet link above.'));
@@ -5260,6 +5322,7 @@ function boot() {
   setInterval(() => { tickClock(); if (Settings.theme === 'auto') applyTheme(); }, 15000);
   Waves.start();
   WaveMusic.init();
+  Net.init();
   App.setCat('movies');
   if (RD.hasAuth()) RD.loadUser().catch(() => null);
   setTimeout(() => Updates.quietly(), 8000);

@@ -555,6 +555,8 @@ final class Rooms {
             i.putExtra(PlayerActivity.EXTRA_MORE, more.toString());
             i.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
             MainActivity m = MainActivity.live;
+            // a video of your own in its small window makes way: the room's video needs the whole screen
+            if (PlayerActivity.handOver(i, m != null ? m.getTaskId() : -1, true)) return;
             if (m != null) m.startActivity(i);
             else { i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); app.startActivity(i); }
         });

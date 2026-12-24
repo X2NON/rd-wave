@@ -192,6 +192,8 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         buildControls();
         social = new Social(this, root);
         setContentView(root);
+        // made anew while small (the phone's font size or language changed): Android doesn't say "small" a second time
+        try { if (Build.VERSION.SDK_INT >= 24 && isInPictureInPictureMode()) { pip = true; aside(true); } } catch (Exception ignored) { }
 
         ArrayList<String> o = new ArrayList<>();
         o.add("--network-caching=8000");
@@ -327,6 +329,12 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        takeOver(intent);
+    }
+
+    /** Another video for the player that is already open (Next episode, or one picked in the app while this one plays
+        in its small window). */
+    void takeOver(Intent intent) {
         setIntent(intent);
         report();                 // the one that was playing: where it got to, for Stremio and the download
         mp.stop();
@@ -336,9 +344,113 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         showControls(true);
     }
 
+    // ---- the small window (picture-in-picture): Home while a video plays shrinks it to a corner instead of stopping it
+
+    /** In its small window now: nothing but the picture is drawn, and nothing in it can be pressed. */
+    volatile boolean pip;
+
+    /** A video that is playing, by itself, on a phone or tablet that has small windows. Not in a room (its chat and
+        voices need the whole screen), not on a TV, and not when the phone's settings say no for this app. */
+    boolean canPip() {
+        try {
+            return Build.VERSION.SDK_INT >= 26 && !room && !ended && errorText == null && mp != null && !mp.isReleased() && mp.isPlaying()
+                    && !tv() && getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE);
+        } catch (Exception e) { return false; }
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (pip || !canPip()) return;
+        try {
+            int w = 16, h = 9;
+            org.videolan.libvlc.interfaces.IMedia.VideoTrack vt = mp.getCurrentVideoTrack();
+            if (vt != null && vt.width > 0 && vt.height > 0) {
+                double a = vt.width * (vt.sarNum > 0 && vt.sarDen > 0 ? vt.sarNum / (double) vt.sarDen : 1) / vt.height;
+                a = Math.max(1 / 2.3, Math.min(2.3, a));   // Android refuses shapes thinner than about 2.39 to 1
+                w = (int) Math.round(a * 1000); h = 1000;
+            }
+            boolean in = enterPictureInPictureMode(new android.app.PictureInPictureParams.Builder().setAspectRatio(new android.util.Rational(w, h)).build());
+            Wlog.i(TAG, "small window: " + (in ? "asked for, " + w + ":" + h : "refused"));
+        } catch (Exception e) { Wlog.w(TAG, "small window: " + e); }
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean in, android.content.res.Configuration c) {
+        super.onPictureInPictureModeChanged(in, c);
+        pip = in;
+        Wlog.i(TAG, in ? "in the small window" : "out of the small window");
+        if (in) {
+            if (menuLayer.getVisibility() == View.VISIBLE) closeMenu();
+            showControls(false);
+        }
+        aside(in);
+        if (!in) {
+            immersive();
+            pipOutAt = android.os.SystemClock.uptimeMillis();   // (onStop reads this: see there)
+            if (stopped) closedSmall();                          // (newer Androids stop the player first, then say this)
+            else if (!isFinishing()) showControls(true);
+        }
+    }
+
+    /** When the small window was last left, and whether the player is stopped (off the screen): together they tell
+        the small window's X, after which the player is done with, from its being opened to full size again. Android
+        says "stopped" and "no longer small" in either order, depending on its version. */
+    long pipOutAt;
+    boolean stopped;
+
+    /** The small window was closed with its X. The player lives apart from the app while it is small, so nothing else
+        would ever close it: it would sit there unseen, holding the video, and RD Wave would go on thinking a video is
+        open (and the next video would open a second player). */
+    void closedSmall() {
+        if (isFinishing()) return;
+        Wlog.i(TAG, "the small window was closed: closing the player");
+        try { finishAndRemoveTask(); } catch (Exception e) { finish(); }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        pipOutAt = 0;   // opened to full size again
+    }
+    /** Everything drawn over the picture (controls, notes, panels) is moved far to the side while the window is small,
+        and back after. Their own showing and hiding goes on as ever, unseen, so nothing is out of step later. */
+    void aside(boolean in) {
+        for (int i = 0; i < root.getChildCount(); i++) {
+            View v = root.getChildAt(i);
+            if (v == video) continue;
+            if (in) { if (!asideWas.containsKey(v)) { asideWas.put(v, v.getTranslationX()); v.setTranslationX(PIP_ASIDE); } }
+            else { Float was = asideWas.remove(v); if (was != null) v.setTranslationX(was); }
+        }
+        if (!in) asideWas.clear();
+    }
+
+    /** A video is about to be opened from the app. A player may already be up where the app's own start would miss it:
+        in its small window, or (on Androids before 12, which don't put it back) in a task of its own after having been
+        small. If that player is on the screen it takes the video and this returns true: nothing more to do. If it is
+        out of sight, or small when a room's video arrives (a room needs the whole screen), it is closed quietly and
+        this returns false, so the start that follows opens the only player. */
+    static boolean handOver(Intent i, int appTask, boolean roomVideo) {
+        final PlayerActivity p = live;
+        if (p == null || p.isFinishing() || p.isDestroyed()) return false;
+        boolean apart = p.getTaskId() != appTask;
+        if (!p.pip && !apart) return false;   // on top of the app, as usual: the app's start reaches it
+        if (!p.stopped && !(p.pip && roomVideo)) { p.takeOver(i); return true; }   // (stopped: the screen is off, or it is out of sight)
+        Wlog.i(TAG, "an earlier player is closed for the new video");
+        p.replaced = true;
+        try { p.finishAndRemoveTask(); } catch (Exception e) { p.finish(); }
+        if (live == p) live = null;
+        return false;
+    }
+
+    static final float PIP_ASIDE = 100000f;
+    final java.util.WeakHashMap<View, Float> asideWas = new java.util.WeakHashMap<>();
+
+
     @Override
     protected void onStart() {
         super.onStart();
+        stopped = false;
         mp.attachViews(video, null, true, false);
         if (session != null) try { session.setActive(true); } catch (Exception ignored) { }
         try {
@@ -416,9 +528,22 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         if (isFinishing()) {
             if (mp.isPlaying() && !room) mp.pause();   // the sound stops with the picture, not half a second later over the menu's music
             report();
-            MainActivity m = MainActivity.live;
-            if (m != null) m.js("window.onPlayerClosed && window.onPlayerClosed()");
+            tellClosed();
         }
+    }
+
+    /** Set when this player is closed only to make way for another video's player: RD Wave isn't told "the player
+        closed" then, since for RD Wave a video is still open. */
+    boolean replaced;
+
+    void tellClosed() {
+        if (replaced) return;
+        MainActivity m = MainActivity.live;
+        if (m == null) return;
+        m.js("window.onPlayerClosed && window.onPlayerClosed()");
+        // RD Wave was in front all along, with the video in its small window over it: it never "comes back" to hear
+        // that it may play its own music again, so it is told here
+        if (m.resumed) m.js("window.onAppResume && window.onAppResume()");
     }
 
     @Override
@@ -441,6 +566,11 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         if (session != null) try { session.setActive(false); } catch (Exception ignored) { }
         dropFocus();
         if (noisyOn) { noisyOn = false; try { unregisterReceiver(noisy); } catch (Exception ignored) { } }
+        stopped = true;
+        // the small window's X on older Androids: "no longer small" came first, and this stop right after it
+        boolean justLeft = pipOutAt != 0 && android.os.SystemClock.uptimeMillis() - pipOutAt < 2500;
+        pipOutAt = 0;
+        if (justLeft) closedSmall();
     }
 
     boolean noisyOn;
@@ -508,8 +638,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         if (isFinishing() && !reported) {
             try {
                 report();
-                MainActivity m = MainActivity.live;
-                if (m != null) m.js("window.onPlayerClosed && window.onPlayerClosed()");
+                tellClosed();
             } catch (Exception e) { Wlog.w(TAG, "late report: " + e); }
         }
         dropFocus();
@@ -1461,6 +1590,24 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         return b;
     }
 
+    // ------------------------------------------------------------------ brightness (this video only; the phone's own setting is left alone)
+
+    float brightnessNow() {
+        float b = getWindow().getAttributes().screenBrightness;
+        if (b >= 0) return b;
+        try {
+            return Math.max(.01f, Math.min(1, android.provider.Settings.System.getInt(getContentResolver(), android.provider.Settings.System.SCREEN_BRIGHTNESS) / 255f));
+        } catch (Exception e) { return .5f; }
+    }
+
+    void setBrightness(float v) {
+        v = Math.max(.01f, Math.min(1, v));   // never fully dark: the way back would be invisible
+        WindowManager.LayoutParams lp = getWindow().getAttributes();
+        lp.screenBrightness = v;
+        getWindow().setAttributes(lp);
+        osd("Brightness " + Math.round(v * 100) + " %");
+    }
+
     // ------------------------------------------------------------------ volume (up to 150 %, as on the PC)
 
     void setVolume(float v, boolean show) {
@@ -1747,11 +1894,37 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
     }
 
     void buildControls() {
-        // touch layer: a tap shows or hides the controls, a double tap on a side jumps 10 seconds
+        // touch layer: a tap shows or hides the controls, a double tap on a side jumps 10 seconds, and a drag up or
+        // down sets the screen's brightness (left half) or the volume (right half)
         final GestureDetector gd = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+            int drag;            // this touch: 0 not decided yet, 1 brightness, 2 volume, -1 not an up-or-down drag
+            float dragFrom;      // the brightness or volume when the drag took hold
+            float dragBase;      // how far the finger had moved by then
+
             // taking the press is what gets the rest of the touch (the lift) sent here, so a tap can be told apart
             @Override
-            public boolean onDown(MotionEvent e) { return true; }
+            public boolean onDown(MotionEvent e) { drag = 0; return true; }
+
+            @Override
+            public boolean onScroll(MotionEvent e1, MotionEvent e2, float dx, float dy) {
+                if (e1 == null || e2 == null || drag < 0) return true;
+                float h = root.getHeight(), w = root.getWidth();
+                float ty = e2.getY() - e1.getY(), tx = e2.getX() - e1.getX();
+                if (drag == 0) {
+                    if (Math.abs(ty) < dp(20) && Math.abs(tx) < dp(20)) return true;   // a tap that slipped a little
+                    // Left alone: sideways drags, ones that begin at the top or bottom edge (Android's own swipes
+                    // start there), and any while a menu or the "pick up at" panel is open.
+                    if (Math.abs(ty) < Math.abs(tx) * 1.5f || e1.getY() < dp(48) || e1.getY() > h - dp(48) || h <= 0
+                            || menuLayer.getVisibility() == View.VISIBLE || resumeBox.getVisibility() == View.VISIBLE) { drag = -1; return true; }
+                    drag = e1.getX() < w / 2 ? 1 : 2;
+                    dragFrom = drag == 1 ? brightnessNow() : volScale;
+                    dragBase = ty;
+                }
+                float moved = -(ty - dragBase) / (h * .7f);   // most of the screen's height is the whole range
+                if (drag == 1) setBrightness(dragFrom + moved);
+                else setVolume(dragFrom + moved * 1.5f, true);
+                return true;
+            }
 
             @Override
             public boolean onSingleTapConfirmed(MotionEvent e) { showControls(!shown); return true; }

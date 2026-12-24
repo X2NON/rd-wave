@@ -378,7 +378,14 @@ namespace RdPlayer
             rows.Add("SOUND    " + (audio ?? "…") + (PlayerPrefs.AudioDelayMs != 0 ? "  ·  " + DelayWords(PlayerPrefs.AudioDelayMs) : ""));
             rows.Add("SPEED    " + SpeedLabel(req.Room ? 1 : speed) + (ok && nowMbps > 0 ? "  ·  " + nowMbps.ToString("0.0", CultureInfo.InvariantCulture) + " Mb/s now" : ""));
             if (ok) rows.Add("FRAMES   " + s.i_displayed_pictures + " shown  ·  " + s.i_lost_pictures + " dropped");
-            if (length > 0) rows.Add("LENGTH   " + Fmt.Clock(length / 1000.0));
+            if (length > 0)
+            {
+                // when it will be over if it plays on as it is now (at the speed picked; a room plays at 1×)
+                double pace = req.Room ? 1 : (speed > 0 ? speed : 1);
+                double end = req.StopSec > 0 ? Math.Min(length, req.StopSec * 1000) : length;   // a clip ends where it was cut
+                double left = Math.Max(0, end - TimeMs) / 1000.0 / pace;
+                rows.Add("LENGTH   " + Fmt.Clock(length / 1000.0) + (left > 60 ? "  ·  ends at " + DateTime.Now.AddSeconds(left).ToString("t", CultureInfo.CurrentCulture) : ""));
+            }
             long[] pr = req.Progress != null ? req.Progress() : null;
             if (pr != null && pr[1] > 0) rows.Add("FILE     " + (pr[0] >= pr[1] ? "all of it is here" : Math.Floor(100.0 * pr[0] / pr[1]) + "% downloaded") + "  ·  " + Fmt.Size(pr[1]));
             if (sleepAt != default(DateTime) || sleepAtEnd) rows.Add("SLEEP    " + SleepWords());
