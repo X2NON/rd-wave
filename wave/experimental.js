@@ -15,6 +15,7 @@ window.WAVE_EXPERIMENTAL = {
 - **Your own library, on this device.** Continue watching, My list and watched ticks work without a Stremio account.
 - **New episodes.** When a series you are caught up on puts out an episode, it comes back to Continue watching with a NEW badge.
 - **Just out and Coming up.** The Series page shows episodes of your series that aired this week and you haven't watched, and the next episode of each with the day it airs. Both work with your Stremio library too.
+- **Find in your Real-Debrid.** A long list gets a box to find things by name, and a line saying how many items there are and how big.
 - **Browse by genre**, with Surprise me, and your **recent searches** under the search box.
 - Press **?** for a card of every keyboard shortcut.
 

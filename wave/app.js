@@ -4291,10 +4291,33 @@ function viewRD() {
   const sub = h('div.sub', null, ' ');
   const magnet = h('input.field.f', { placeholder: 'Paste a magnet link to add it', autocomplete: 'off', spellcheck: false });
   const list = h('div.list', null, h('div.empty', null, h('span.spinner')));
+  // a long list gets a box to find things in it, and a line saying how much is there
+  const find = h('input.field.f', { placeholder: 'Find in your Real-Debrid', autocomplete: 'off', spellcheck: false });
+  const tally = h('span.faint.rdtally');
+  const findRow = h('div.inline.rdfind', { hidden: true }, find, tally);
+  const none = h('div.empty', { hidden: true }, 'Nothing here matches that.');
   const page = h('div.page', null, h('h1', null, 'Real-Debrid'), sub,
-    h('div.inline', null, magnet, btn('primary', 'plus', 'Add', addMagnet)), list);
+    h('div.inline', null, magnet, btn('primary', 'plus', 'Add', addMagnet)), findRow, list, none);
   v.append(page);
   magnet.addEventListener('keydown', e => { if (e.key === 'Enter') addMagnet(); });
+  let all = [];
+  /** Shows the rows whose name has every word typed (dots and dashes in names count as spaces). */
+  function sift() {
+    const words = find.value.toLowerCase().split(/[\s._-]+/).filter(Boolean);
+    let shown = 0, bytes = 0;
+    all.forEach(t => {
+      const e = list.querySelector('.item[data-tid="' + t.id + '"]');
+      const name = String(t.filename || '').toLowerCase();
+      const hit = !words.length || words.every(w => name.includes(w));
+      if (e) e.hidden = !hit;
+      if (hit) { shown++; bytes += t.bytes || 0; }
+    });
+    findRow.hidden = all.length < 8 && !find.value;
+    none.hidden = !(all.length && !shown);
+    tally.textContent = (words.length ? shown + ' of ' + all.length : all.length + (all.length === 200 ? ' newest' : '') + ' items') + ' · ' + fmtBytes(bytes);
+  }
+  find.addEventListener('input', sift);
+  find.addEventListener('keydown', e => { if (e.key === 'Escape' && find.value) { e.stopPropagation(); find.value = ''; sift(); } });
 
   async function addMagnet() {
     const m = magnet.value.trim();
@@ -4333,6 +4356,8 @@ function viewRD() {
     Array.from(list.children).forEach(c => { if (!rows.includes(c)) c.remove(); });
     rows.forEach((r, i) => { if (list.children[i] !== r) list.insertBefore(r, list.children[i] || null); });
     if (!ts.length) list.append(h('div.empty', null, 'Nothing on your Real-Debrid yet. Find something under Movies or Series, or paste a magnet link above.'));
+    all = ts;
+    sift();
     if (keep && !list.contains(document.activeElement)) { const e = list.querySelector('[data-tid="' + keep + '"]'); if (e) e.focus({ preventScroll: true }); }
     const busy = ts.some(t => !DONE.includes(t.status) && !FAILED.includes(t.status));
     if (busy && !timer) { timer = setInterval(load, 5000); App.timers.push(timer); }
