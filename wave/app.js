@@ -2035,9 +2035,10 @@ const Upcoming = {
   out() {
     const got = Store.get(this.KEY, null), now = Date.now();
     if (!got || !Array.isArray(got.out)) return [];
-    const mine = new Set(this.ids()), own = !Stremio.on();
+    const mine = new Set(this.ids()), own = !Stremio.on(), lib = own ? Mine.all() : {};
     return got.out.filter(x => x && x.at <= now && now - x.at < 7 * 86400e3 && mine.has(x._id)
-        && !(own && Mine.seen(x._id).has(x.state.video_id)))   // ticked since it was last asked about
+        && !(own && Mine.seen(x._id).has(x.state.video_id))   // ticked since it was last asked about
+        && !(own && lib[x._id] && lib[x._id].fresh === x.state.video_id))   // already in Continue watching, marked New: once is enough
       .sort((a, b) => b.at - a.at).map(x => Object.assign({}, x, { when: this.words(x.at, now) }));
   },
   async refresh(force) {
@@ -2073,6 +2074,9 @@ const Upcoming = {
     this.changed();
   }
 };
+// the shelves follow the library: a series taken out, an episode ticked, one that came back as New
+Mine.watch(() => { Upcoming.changed(); });
+Stremio.watch(() => { Upcoming.changed(); });
 setTimeout(() => Upcoming.refresh().catch(e => console.warn('Coming up:', e.message)), 20000);
 // an episode watched to its end leaves Just out without waiting for the next look
 Host.on('played', m => { if (m && m.watched) setTimeout(() => Upcoming.refresh(true).catch(() => null), 8000); });
