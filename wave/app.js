@@ -404,9 +404,24 @@ function describe(s) {
   const size = text.match(/(\d+(?:[.,]\d+)?)\s*(TB|GB|MB)\b/i);
   const seeds = text.match(/(?:👤|seeds?:?|seeders:?)\s*(\d+)/i);
   const lines = String(s.title || s.description || '').split('\n').map(x => x.trim()).filter(Boolean);
+  // What kind of copy it is, read from the release's own name (the add-on's label can't be trusted with "TS")
+  const rel = [lines[0], hint].filter(Boolean).map(x => x.replace(/\.(mkv|mp4|avi|m4v|mov|ts|m2ts|wmv|webm)$/i, '')).join(' ');
+  // a bare TS or TC counts only after the year or the resolution, where release names put it (a show can be called "The TS Files")
+  const cam = /(^|[\s._\-\[(])(cam|camrip|hdcam|hd-cam|hdts|hd-ts|telesync|hdtc|telecine)(?=$|[\s._\-\])])/i.test(rel) || /((19|20)\d\d|\d{3,4}p)\S*[\s._\-](TS|TC)(?=$|[\s._\-])/.test(rel);
+  const codec = /\bav1\b/i.test(rel) ? 'AV1' : /\b(hevc|[xh]\.?265)\b/i.test(rel) ? 'HEVC' : /\b(avc|[xh]\.?264)\b/i.test(rel) ? 'H.264' : '';
+  const sound = /atmos/i.test(rel) ? 'Atmos' : /dts[\s.\-:]?x\b/i.test(rel) ? 'DTS:X' : /true\s?hd/i.test(rel) ? 'TrueHD' : /dts[\s.\-]?(hd|ma)/i.test(rel) ? 'DTS-HD' : /\bdts\b/i.test(rel) ? 'DTS' :
+    /\b(ddp|dd\+|e-?ac-?3)/i.test(rel) ? 'Dolby Digital+' : '';
+  const chan = (rel.match(/(^|[\s._\-])([257])[. ]([01])(?=$|[\s._\-])/) || []).slice(2, 4).join('.');
+  const flags = [...new Set(text.match(/(?:\uD83C[\uDDE6-\uDDFF]){2}/g) || [])].slice(0, 6).join(' ');
+  const multi = !flags && /\b(multi|dual[\s.\-]?audio)\b/i.test(rel) ? 'Multi' : '';
+  const unit = { TB: 1024 * 1024, GB: 1024, MB: 1 };
   const kind = s.infoHash || (s.url && /^magnet:/i.test(s.url)) ? 'torrent' : s.url && /^https?:/i.test(s.url) ? 'url' : 'other';
   return {
     q, hdr, remux: /remux/i.test(text), dvOnly: dvo, dvHdr: hdr === 'DV' && !dvo && /hdr/i.test(text),
+    cam, codec, sound: [sound, chan].filter(Boolean).join(' '), langs: flags || multi,
+    instant: /\[[A-Z]{2}\+\]/.test(String(s.name || '')),   // a debrid add-on says its service has it already: [RD+]
+    mb: size ? parseFloat(size[1].replace(',', '.')) * unit[size[2].toUpperCase()] : 0,
+    seedN: seeds ? parseInt(seeds[1], 10) : -1,
     size: size ? size[1].replace(',', '.') + ' ' + size[2].toUpperCase() : '',
     seeds: seeds ? seeds[1] : '',
     file: hint || lines[0] || String(s.name || '').replace(/\n/g, ' '),
@@ -700,7 +715,7 @@ const Player = {
     if (Host.kind === 'pc') {
       const label = await Eps.labelFor(ctx);
       const subs = await OnlineSubs.param(ctx, file.name);
-      const r = await Host.pc('play', { link: file.link, name: file.name || '', title: title || '', label, size: file.bytes || 0, skips: skips ? JSON.stringify(skips) : '', resume: Stremio.resumeFor(ctx) || null, subs });
+      const r = await Host.pc('play', { link: file.link, name: file.name || '', title: title || '', label, size: file.bytes || 0, skips: skips ? JSON.stringify(skips) : '', resume: resumeFor(ctx) || null, subs });
       if (r.message) toast(r.message);
       return;
     }
@@ -722,7 +737,7 @@ const Player = {
       // "S1 · E8 · Name" under the title, and Next episode for a stream whose link doesn't say it's an episode
       const label = await Eps.labelFor(ctx).catch(() => '');
       const subs = await OnlineSubs.find(ctx, file).catch(() => []);
-      const extra = JSON.stringify({ resume: Stremio.resumeFor(ctx) || 0, link: link || url, file: file || '', label: label || '', ep: !!(ctx && ctx.type === 'series'), subs });
+      const extra = JSON.stringify({ resume: resumeFor(ctx) || 0, link: link || url, file: file || '', label: label || '', ep: !!(ctx && ctx.type === 'series'), subs });
       Host.android.playInternal(url, title, 0, 0, Settings.skipIntro === false ? 'off' : JSON.stringify(Object.assign({ file: file || '' }, skips || {})), extra);
     } else Host.android.play(url, title);
   },
@@ -741,7 +756,7 @@ const Player = {
       // the file's name and whether it's an episode let the player offer Next episode for a stream too
       const label = await Eps.labelFor(ctx);
       const subs = await OnlineSubs.param(ctx, file);
-      const r = await Host.pc('stream', { url, title: title || '', file: file || '', ep: ctx && ctx.type === 'series' ? '1' : '', label, skips: skips ? JSON.stringify(skips) : '', resume: Stremio.resumeFor(ctx) || null, subs });
+      const r = await Host.pc('stream', { url, title: title || '', file: file || '', ep: ctx && ctx.type === 'series' ? '1' : '', label, skips: skips ? JSON.stringify(skips) : '', resume: resumeFor(ctx) || null, subs });
       if (r.message) toast(r.message);
     } else if (Host.android) await this.androidPlay(url, title || '', skips, file || '', ctx, url);
     else if (Host.lg) await TvPlayer.open({ url, title: title || '', file: file || '', ctx, link: url, skips });
@@ -972,7 +987,7 @@ const Next = {
         this.remember({ name: it.name, link: it.link }, it.title || it.name, ctx, 'play');
         say(Eps.label(ctx) || local.label);
         const subs = await OnlineSubs.find(ctx, it.name).catch(() => []);
-        Host.android.playDownload(it.id, JSON.stringify({ resume: Stremio.resumeFor(ctx) || 0, label: Eps.label(ctx) || '', ep: true, subs }));
+        Host.android.playDownload(it.id, JSON.stringify({ resume: resumeFor(ctx) || 0, label: Eps.label(ctx) || '', ep: true, subs }));
         return;
       }
       const rd = RD.hasAuth();
@@ -1229,7 +1244,7 @@ const Downloads = {
         Music.holdForVideo();
         Next.remember({ name: it.name, link: it.link }, it.title, null);
         const pc = Plays.find(it.link, it.name);
-        OnlineSubs.find(pc, it.name).catch(() => []).then(subs => A.playDownload(it.id, JSON.stringify({ resume: Stremio.resumeFor(pc) || 0, subs })));
+        OnlineSubs.find(pc, it.name).catch(() => []).then(subs => A.playDownload(it.id, JSON.stringify({ resume: resumeFor(pc) || 0, subs })));
       }
       else if (what === 'pause') A.pauseDownload(it.id);
       else if (what === 'delete') A.deleteDownload(it.id);
@@ -1660,6 +1675,163 @@ const Stremio = {
   }
 };
 Host.on('played', m => Stremio.played(m).catch(e => console.warn('Stremio:', e.message)));
+
+/* The same things kept on this device, for people without a Stremio account: where you stopped (Continue
+   watching, and the player picks up there whichever copy you choose), which films and episodes are watched,
+   and a list of your own. One entry per film or series:
+   { type, name, poster, at (last watched), saved (when it went on the list, or 0), vid (the film, or the episode
+     you are on), sec, len, seen: { video id: when } }. */
+const Mine = {
+  KEY: 'wave.mine',
+  MAX: 400,
+  listeners: [],
+  known: new Map(),   // titles opened since the app started: their name and poster
+  /** A title's page is open: its name and poster are at hand for whatever gets played from it. */
+  note(meta) {
+    if (!meta || !meta.id || !meta.name) return;
+    this.known.set(meta.id, { name: meta.name, poster: meta.poster || null });
+    const e = this.get(meta.id);
+    if (e && (!e.name || (!e.poster && meta.poster))) { e.name = e.name || meta.name; e.poster = e.poster || meta.poster || null; this.put(meta.id, e); }
+  },
+  all() { return Store.get(this.KEY, {}); },
+  get(id) { return this.all()[id] || null; },
+  watch(f) { this.listeners.push(f); },
+  changed() { this.listeners = this.listeners.filter(f => f() !== false); },
+  put(id, e) {
+    const m = this.all();
+    if (e) m[id] = e; else delete m[id];
+    const ids = Object.keys(m);
+    // the oldest go first, never anything on your list
+    if (ids.length > this.MAX) ids.filter(k => !m[k].saved).sort((a, b) => (m[a].at || 0) - (m[b].at || 0)).slice(0, ids.length - this.MAX).forEach(k => delete m[k]);
+    Store.set(this.KEY, m);
+    this.changed();
+  },
+  blank(type, meta) { return { type, name: (meta && meta.name) || '', poster: (meta && meta.poster) || null, at: 0, saved: 0, vid: null, sec: 0, len: 0, seen: {} }; },
+  /** An entry worth keeping has something in it. */
+  tidy(id, e) { this.put(id, e.saved || e.sec > 0 || e.vid || Object.keys(e.seen || {}).length ? e : null); },
+
+  /** What the player reported when it closed, as Stremio.played gets it. */
+  async played(m) {
+    if (!m || !(m.len > 0)) return;
+    const ctx = Plays.find(m.link, m.file);
+    if (!ctx || !/^tt\d+$/.test(ctx.imdb || '')) return;
+    const type = ctx.type === 'series' ? 'series' : 'movie';
+    if (type === 'series' && (ctx.season == null || ctx.episode == null)) return;
+    let meta = null;
+    try { meta = await Addons.meta(type, ctx.imdb); } catch (e) { /* kept without its name; opening the title fills it in */ }
+    if (!meta) meta = this.known.get(ctx.imdb) || null;   // the catalogue didn't answer: what the title's page showed
+    const e = this.get(ctx.imdb) || this.blank(type, meta);
+    const vid = Stremio.vid(Object.assign({}, ctx, { type }));
+    e.type = type;
+    if (meta) { e.name = meta.name || e.name; e.poster = meta.poster || e.poster; }
+    e.at = Date.now();
+    e.vid = vid;
+    e.sec = Math.round(m.sec);
+    e.len = Math.round(m.len);
+    if (m.watched || m.sec > m.len * 0.9) {
+      e.seen = e.seen || {};
+      e.seen[vid] = Date.now();
+      e.sec = 0;
+      // a series moves on to the next episode that has aired; a finished film leaves Continue watching
+      const next = type === 'series' && meta ? Stremio.after(meta, vid) : null;
+      e.vid = next;
+      e.len = 0;
+    } else if (m.sec < 30) {   // barely started: nothing to come back to (an episode stays the one you are on)
+      e.sec = 0;
+      if (type === 'movie') { e.vid = null; e.len = 0; }
+    }
+    this.tidy(ctx.imdb, e);
+  },
+
+  /** Entries in the shape of Stremio's library items, so the same shelves draw them. */
+  item(id, e) {
+    return { _id: id, name: e.name, poster: e.poster, type: e.type,
+      state: { timeOffset: e.sec > 0 ? e.sec * 1000 : (e.vid && e.type === 'series' ? 1 : 0), duration: (e.len || 0) * 1000, video_id: e.vid } };
+  },
+  continuing(type) {
+    const m = this.all();
+    return Object.keys(m).filter(id => m[id].type === type && m[id].vid && (m[id].sec > 0 || type === 'series'))
+      .sort((a, b) => (m[b].at || 0) - (m[a].at || 0)).map(id => this.item(id, m[id]));
+  },
+  saved(type) {
+    const m = this.all();
+    return Object.keys(m).filter(id => m[id].type === type && m[id].saved).sort((a, b) => m[b].saved - m[a].saved).map(id => this.item(id, m[id]));
+  },
+  /** The same answer Stremio's state gives the episode list: {video_id, timeOffset (ms), duration (ms)}. */
+  state(id) { const e = this.get(id); return e && e.vid ? this.item(id, e).state : null; },
+  resumeFor(ctx) {
+    if (!ctx || !ctx.imdb) return 0;
+    const e = this.get(ctx.imdb);
+    if (!e || e.vid !== Stremio.vid(ctx)) return 0;
+    return e.sec > 30 && (!e.len || e.sec < e.len * 0.92) ? Math.round(e.sec) : 0;
+  },
+  seen(id) { const e = this.get(id); return new Set(Object.keys((e && e.seen) || {})); },
+
+  setSaved(type, meta, on) {
+    const e = this.get(meta.id) || this.blank(type, meta);
+    e.saved = on ? Date.now() : 0;
+    if (!e.name) e.name = meta.name || '';
+    if (!e.poster) e.poster = meta.poster || null;
+    this.tidy(meta.id, e);
+  },
+  /** Ticks or unticks a film or an episode by hand. */
+  setSeen(type, meta, vid, on) {
+    const e = this.get(meta.id) || this.blank(type, meta);
+    e.seen = e.seen || {};
+    if (on) e.seen[vid] = Date.now(); else delete e.seen[vid];
+    if (on && e.vid === vid) { e.sec = 0; e.len = 0; e.vid = type === 'series' ? Stremio.after(meta, vid) : null; }
+    if (!e.name) e.name = meta.name || '';
+    if (!e.poster) e.poster = meta.poster || null;
+    this.tidy(meta.id, e);
+  },
+  /** Caught up to an episode by hand: the one after it becomes the one you are on, unless you are part-way through another. */
+  upNext(meta, vid) {
+    const e = this.get(meta.id);
+    if (!e || e.sec > 0) return;
+    e.vid = Stremio.after(meta, vid);
+    e.at = Date.now();
+    this.tidy(meta.id, e);
+  },
+  /** Adds a backup (the text Copy a backup made) to what is here. Returns how many titles it brought. */
+  merge(text) {
+    let b = null;
+    try { b = JSON.parse(String(text || '').trim()); } catch (e) { throw new Error('That isn\'t a backup: paste all of the text, from the first { to the last }.'); }
+    if (!b || b.app !== 'rd-wave' || b.kind !== 'library' || !b.mine || typeof b.mine !== 'object') throw new Error('That text isn\'t an RD Wave library backup.');
+    const m = this.all();
+    let n = 0;
+    const num = x => (typeof x === 'number' && isFinite(x) && x > 0 ? x : 0);
+    for (const id of Object.keys(b.mine)) {
+      const x = b.mine[id];
+      if (!/^tt\d+$/.test(id) || !x || (x.type !== 'movie' && x.type !== 'series')) continue;
+      const e = m[id] || this.blank(x.type, null);
+      const newer = num(x.at) > num(e.at);
+      e.type = x.type;
+      e.name = e.name || String(x.name || '').slice(0, 300);
+      if (!e.poster && typeof x.poster === 'string' && /^https:\/\//.test(x.poster)) e.poster = x.poster.slice(0, 500);
+      e.saved = Math.max(num(e.saved), num(x.saved));
+      if (newer) { e.at = num(x.at); e.vid = typeof x.vid === 'string' && x.vid.indexOf(id) === 0 ? x.vid : null; e.sec = e.vid ? num(x.sec) : 0; e.len = e.vid ? num(x.len) : 0; }
+      e.seen = e.seen || {};
+      for (const v of Object.keys(x.seen || {})) if (v.indexOf(id) === 0 && v.length < 40) e.seen[v] = Math.max(num(e.seen[v]), num(x.seen[v]) || 1);
+      m[id] = e;
+      n++;
+    }
+    if (!n) throw new Error('That backup is empty.');
+    Store.set(this.KEY, m);
+    this.changed();
+    return n;
+  },
+  /** Out of Continue watching: the place is forgotten, ticks and the list stay. */
+  forget(id) {
+    const e = this.get(id);
+    if (!e) return;
+    e.vid = null; e.sec = 0; e.len = 0;
+    this.tidy(id, e);
+  }
+};
+Host.on('played', m => Mine.played(m).catch(e => console.warn('Library:', e.message)));
+
+/** Where to pick up a film or an episode: Stremio's place when signed in, else the one kept here. */
+function resumeFor(ctx) { return Stremio.resumeFor(ctx) || Mine.resumeFor(ctx); }
 
 // No sound after switching to another window, and sound again on coming back (it always starts with
 // sound). The PC app says when that changes (the page's own focus events miss it whenever the video
@@ -2261,6 +2433,7 @@ function aboutSection() {
     sec.append(h('h3', null, 'About'), h('div.faint', null, 'RD Wave ' + CFG.version + ' · ' + kind + ' · catalogue by Cinemeta'),
       h('div.faint', { style: { fontSize: '12px', marginTop: '6px', maxWidth: '640px', lineHeight: '1.5' } },
         'Soundboard: most sounds CC0 from BigSoundBank (Joseph Sardin) and PDSounds. "Approx 800 Laugh 1" by lonemonk and "Sad Trombone" by Joe Lamb, CC BY 3.0; "DunDunDunnn" by copyc4t, CC BY 4.0; via Wikimedia Commons.'));
+    if (Host.kind === 'pc' || (Host.kind === 'web' && !Host.lg)) sec.append(h('div.inline', { style: { marginTop: '12px' } }, btn('', null, 'Keyboard shortcuts', () => keysHelp())));
     if (!Updates.canCheck()) return;
     sec.append(h('div.inline', { style: { marginTop: '12px' } }, btn('', 'refresh', Updates.available() ? 'RD Wave ' + String(Updates.info.version).replace(/[<>&]/g, '') + ' is out: see Updates' : 'Updates', () => App.setCat('settings', { tab: 'updates' }))));
   };
@@ -2319,6 +2492,45 @@ function geminiSection() {
     };
     field.addEventListener('keydown', e => { if (e.key === 'Enter') save(); });
     sec.append(h('div.inline', { style: { gap: '10px', marginTop: '14px', flexWrap: 'wrap' } }, field, btn('primary', null, 'Save key', save)), note);
+  };
+  draw();
+  return sec;
+}
+
+/** Settings: what RD Wave keeps on this device about your watching, a way to clear it, and a backup to carry it
+    to another device (text you copy on one and paste on the other; no sign-ins or sources are in it). */
+function librarySection() {
+  const sec = h('div.section');
+  const draw = () => {
+    const m = Mine.all(), ids = Object.keys(m);
+    const going = ids.filter(id => m[id].vid).length, saved = ids.filter(id => m[id].saved).length;
+    const ticks = ids.reduce((n, id) => n + Object.keys(m[id].seen || {}).length, 0);
+    sec.innerHTML = '';
+    sec.append(h('h3', null, 'Your library on this ' + device()),
+      h('div.dimtext', null, (Stremio.on()
+        ? 'While you are signed in to Stremio, the shelves show your Stremio library. RD Wave also keeps its own copy here, for when you sign out: '
+        : 'Continue watching, My list and the ticks on what you have watched are kept on this ' + device() + ', no account needed: ') +
+        going + ' in Continue watching, ' + saved + ' on My list, ' + ticks + ' watched.'),
+      h('div.inline', { style: { gap: '10px', marginTop: '14px', flexWrap: 'wrap' } },
+        btn('', null, 'Copy a backup', async () => {
+          const text = JSON.stringify({ app: 'rd-wave', kind: 'library', v: 1, at: Date.now(), mine: Mine.all() });
+          try { await Host.copy(text); toast('Copied. Paste it into Restore on your other device, or keep it somewhere safe.'); }
+          catch (e) { await modal(done => h('div.box.panel', null, h('h2', null, 'Your backup'), h('p', null, 'Copy all of this text:'),
+            h('textarea.field.f', { rows: 6, readOnly: true, style: { width: '100%' }, onfocus: ev => ev.target.select() }, text),
+            h('div.acts', null, btn('primary', null, 'Done', () => done(null))))); }
+        }),
+        btn('', null, 'Restore a backup', async () => {
+          const box = h('textarea.field.f', { rows: 6, placeholder: 'Paste the backup text here', style: { width: '100%' }, spellcheck: false });
+          const ok = await modal(done => h('div.box.panel', null, h('h2', null, 'Restore a backup'),
+            h('p', null, 'Paste the text from Copy a backup. It is added to what is here: nothing is removed, and the newer place wins.'), box,
+            h('div.acts', null, btn('quiet', null, 'Cancel', () => done(false)), btn('primary', null, 'Restore', () => done(true)))));
+          if (!ok) return;
+          try { toast('Restored ' + Mine.merge(box.value) + ' titles.'); draw(); } catch (e) { fail(e); }
+        }),
+        ids.length ? btn('danger', null, 'Clear', async () => {
+          if (!await confirmBox('Clear your library on this ' + device() + '?', 'Continue watching, My list and the watched ticks kept here are removed. ' + (Stremio.on() ? 'Your Stremio library is not touched.' : 'This can\'t be undone.'), 'Clear', true)) return;
+          Store.del(Mine.KEY); Mine.changed(); draw(); toast('Cleared.');
+        }) : null));
   };
   draw();
   return sec;
@@ -2386,6 +2598,48 @@ function stremioLine(type, m) {
   return line;
 }
 
+/** The same line without a Stremio account: My list, where you stopped, and a tick you can set by hand. */
+function mineLine(type, m) {
+  const line = h('div.stline');
+  const draw = () => {
+    const had = line.contains(document.activeElement) ? [...line.children].indexOf(document.activeElement) : -1;
+    line.innerHTML = '';
+    if (!m || !m.id) return;
+    const e = Mine.get(m.id);
+    const on = !!(e && e.saved);
+    line.append(h('button.chip.f' + (on ? '.on' : ''), { onclick: () => { Mine.setSaved(type, m, !on); toast(on ? 'Removed from My list.' : 'Added to My list.'); } }, on ? '✓ In My list' : '+ My list'));
+    if (type === 'movie') {
+      const seen = !!(e && e.seen && e.seen[m.id]);
+      line.append(h('button.chip.f' + (seen ? '.on' : ''), { onclick: () => Mine.setSeen(type, m, m.id, !seen) }, seen ? '✓ Watched' : 'Mark as watched'));
+      if (e && e.vid === m.id && e.sec > 0) line.append(h('span.dimtext', null, 'Stopped at ' + clock(e.sec) + (e.len ? ' of ' + clock(e.len) : '')));
+    }
+    if (e && e.vid) line.append(h('button.chip.f', { title: 'Takes it out of Continue watching', onclick: () => { Mine.forget(m.id); toast('Taken out of Continue watching.'); } }, 'Forget my place'));
+    if (had >= 0) { const b = line.children[Math.min(had, line.children.length - 1)]; if (b && b.focus) b.focus({ preventScroll: true }); }
+  };
+  draw();
+  Mine.watch(() => { if (!line.isConnected) return false; draw(); return true; });
+  return line;
+}
+
+/** Above an episode's sources: tick it as watched by hand, or everything up to it (catching up on a show you know). */
+function epLine(meta, ep) {
+  const line = h('div.stline.epline');
+  const vid = String(ep.id);
+  const draw = () => {
+    const had = line.contains(document.activeElement) ? [...line.children].indexOf(document.activeElement) : -1;
+    line.innerHTML = '';
+    const seen = Mine.seen(meta.id).has(vid);
+    line.append(h('button.chip.f' + (seen ? '.on' : ''), { onclick: () => Mine.setSeen('series', meta, vid, !seen) }, seen ? '✓ Watched' : 'Mark as watched'));
+    const before = (meta.videos || []).filter(v => v.season === ep.season && v.season !== 0 && (v.episode || v.number) <= (ep.episode || ep.number));
+    if (before.length > 1 && before.some(v => !Mine.seen(meta.id).has(String(v.id))))
+      line.append(h('button.chip.f', { title: 'Ticks every episode of this season up to this one', onclick: () => { before.forEach(v => Mine.setSeen('series', meta, String(v.id), true)); Mine.upNext(meta, vid); toast('Ticked ' + before.length + ' episodes.'); } }, 'Mark all up to here'));
+    if (had >= 0) { const b = line.children[Math.min(had, line.children.length - 1)]; if (b) b.focus({ preventScroll: true }); }
+  };
+  draw();
+  Mine.watch(() => { if (!line.isConnected) return false; draw(); return true; });
+  return line;
+}
+
 /** Mouse arrows at both ends of a ribbon: a row has no scrollbar, and the wheel scrolls the page,
  *  so without them a mouse could only reach further along by pointing at the last poster, and never back. */
 function nudges(shelfEl, row) {
@@ -2410,7 +2664,7 @@ function nudges(shelfEl, row) {
 }
 
 /** A shelf from the Stremio library (Continue Watching, or your library), with how far you got under each poster. */
-function stremioShelf(type, title, pick, info) {
+function stremioShelf(type, title, pick, info, from) {
   const row = h('div.row');
   const el = h('section.shelf.stremio', null, h('h2', null, title), row);
   nudges(el, row);
@@ -2431,7 +2685,7 @@ function stremioShelf(type, title, pick, info) {
     return true;
   };
   fill();
-  Stremio.watch(() => (el.isConnected ? fill() : false));   // the view is on screen before any sync finishes
+  (from || Stremio).watch(() => (el.isConnected ? fill() : false));   // the view is on screen before any sync finishes
   return el;
 }
 
@@ -2671,6 +2925,22 @@ function confirmBox(title, text, ok, danger) {
       btn('quiet', null, 'Cancel', () => done(false)),
       btn(danger ? 'danger' : 'primary', null, ok, () => done(true)))));
 }
+/** Every key the app and its player answer to, on one card (press ? anywhere outside a text box). */
+function keysHelp() {
+  if (modalDone) return;
+  const pc = Host.kind === 'pc';
+  const rows = list => h('div.keys', null, list.map(([k, what]) => h('div.keyrow', null, h('span.keycaps', null, k.split(' ').map((x, i, all) => (all.length > 1 && x === '/' ? h('i', null, 'or') : h('kbd', null, x)))), h('span', null, what))));
+  modal(done => h('div.box.panel.keysbox', null,
+    h('h2', null, 'Keyboard shortcuts'),
+    h('h3', null, 'Everywhere'),
+    rows([['↑ ↓ ← →', 'Move around'], ['Enter', 'Choose'], ['Esc / Backspace', 'Go back'], ['/', 'Search'], ['?', 'This card']].concat(pc ? [['F11', 'Full screen']] : [])),
+    pc ? h('h3', null, 'While a video plays') : null,
+    pc ? rows([['Space / K', 'Play or pause'], ['← →', 'Back or on 10 seconds (with Shift: a minute)'], ['↑ ↓', 'Volume'], ['M', 'Mute'], ['F', 'Full screen'],
+      ['A', 'Sound: language'], ['S', 'Subtitles'], ['G / H', 'Subtitles earlier or later'], ['[ / ]', 'Slower or faster'], ['Z', 'Fit the picture'], ['C', 'Crop'],
+      ['I', 'Skip the intro or credits'], ['N', 'Next episode'], ['Tab', 'Details about the video'], ['Home', 'From the start'], ['Esc', 'Close the video']]) : null,
+    h('div.acts', null, btn('primary', null, 'Close', () => done(null)))));
+}
+
 function choose(title, options) {
   return modal(done => h('div.box.panel', null,
     h('h2', null, title),
@@ -2802,6 +3072,11 @@ if (Nav.tv) {
 
 document.addEventListener('keydown', e => {
   const a = document.activeElement;
+  // ? shows the keys, / goes to Search (not while typing, and not on a TV remote)
+  if (!Nav.tv && !e.ctrlKey && !e.altKey && !e.metaKey && !isTextBox(a) && !document.body.classList.contains('cinema')) {
+    if (e.key === '?') { e.preventDefault(); keysHelp(); return; }
+    if (e.key === '/' && !modalDone) { e.preventDefault(); App.setCat('search', { force: true }); return; }
+  }
   // a TV's text box takes OK to open the keyboard, and lets left and right move on until then
   if (Nav.tv && isTextBox(a) && !TvKeys.editing(a) && (e.key === 'Enter' || e.keyCode === 23)) { e.preventDefault(); TvKeys.open(a); return; }
   const typing = /^(INPUT|TEXTAREA)$/.test(a && a.tagName) && TvKeys.editing(a);
@@ -3069,6 +3344,101 @@ function shelf(type, def, info) {
   return el;
 }
 
+const GENRES = ['Action', 'Adventure', 'Animation', 'Biography', 'Comedy', 'Crime', 'Documentary', 'Drama', 'Family', 'Fantasy', 'History', 'Horror', 'Mystery', 'Romance', 'Sci-Fi', 'Sport', 'Thriller', 'War', 'Western'];
+
+/** A strip of genres under the first shelf, and Surprise me: one press opens a well-liked title picked at random. */
+function genreBar(type) {
+  const strip = h('div.genrerow', null,
+    h('button.chip.f.surprise', { onclick: () => surprise(type) }, '✦ Surprise me'),
+    GENRES.map(g => h('button.chip.f', { onclick: () => openGenre(type, g) }, g)));
+  const el = h('section.shelf.genres', null, h('h2', null, 'Browse by genre'), strip);
+  nudges(el, strip);
+  return el;
+}
+
+async function surprise(type) {
+  try {
+    // one of the first few hundred of the most popular, so it is something worth watching
+    const metas = await Addons.catalog(type, 'top', { skip: Math.floor(Math.random() * 4) * 100 || null });
+    const pool = (metas.length ? metas : await Addons.catalog(type, 'top')).filter(m => m && m.id && m.poster);
+    if (!pool.length) throw new Error('The catalogue has nothing to offer right now.');
+    const m = pool[Math.floor(Math.random() * pool.length)];
+    openTitle(type, m.id, m);
+  } catch (e) { fail(e); }
+}
+
+/** Everything in one genre, as a wall of posters that keeps filling as you go down. */
+function openGenre(type, genre) {
+  const SORTS = [['top', 'Most popular'], ['imdbRating', 'Best rated']];
+  let by = 'top', skip = 0, busy = false, end = false, run = 0, top = 0, last = null;
+  const seen = new Set();
+  const grid = h('div.grid');
+  const note = h('div.note');
+  const sorts = h('div.filters');
+  const el = h('div.view.genreview', null,
+    h('div.page', { style: { paddingBottom: '0', maxWidth: 'none' } },
+      btn('quiet.back', 'back', 'Back', () => Layer.back()),
+      h('h1', null, genre + ' · ' + (type === 'movie' ? 'films' : 'series')), sorts),
+    grid, note);
+  function drawSorts() {
+    sorts.innerHTML = '';
+    SORTS.forEach(([id, name]) => sorts.append(h('button.chip.f' + (id === by ? '.on' : ''), { onclick: () => { if (by === id) return; by = id; restart(); drawSorts(); sorts.querySelector('.on').focus(); } }, name)));
+  }
+  function restart() { run++; skip = 0; end = false; busy = false; seen.clear(); grid.innerHTML = ''; more(); }
+  async function more() {
+    if (busy || end) return;
+    busy = true;
+    const mine = run;
+    note.innerHTML = '';
+    note.append(h('span.spinner'));
+    try {
+      const metas = await Addons.catalog(type, by, Object.assign({ genre }, skip ? { skip } : {}));
+      if (mine !== run) return;
+      let added = 0;
+      for (const m of metas) {
+        if (!m || !m.id || seen.has(m.id)) continue;
+        seen.add(m.id);
+        const p = poster(type, m, null);
+        p.addEventListener('click', () => { last = m.id; top = $('#layer').scrollTop; }, true);
+        p.dataset.id = m.id;
+        grid.append(h('div.gcell', null, p, h('div.gname', null, m.name || ''), h('div.gsub', null, [m.releaseInfo || m.year, m.imdbRating ? '★ ' + m.imdbRating : ''].filter(Boolean).join('  ·  '))));
+        added++;
+      }
+      skip += metas.length;
+      if (!metas.length || !added) end = true;
+      note.innerHTML = '';
+      if (!grid.children.length) note.append('Nothing here right now.');
+    } catch (e) {
+      if (mine !== run) return;
+      note.innerHTML = '';
+      note.append('Couldn\'t load this: ' + e.message + '  ', btn('', 'refresh', 'Try again', () => more()));
+      end = false;
+    } finally {
+      if (mine === run) busy = false;
+    }
+    // a tall screen shows the whole first page: keep going until there is something to scroll
+    const L = $('#layer');
+    if (mine === run && !end && el.isConnected && L.scrollHeight <= L.clientHeight + 200) more();
+  }
+  const onScroll = () => { const L = $('#layer'); if (el.isConnected && L.scrollTop + L.clientHeight > L.scrollHeight - 900) more(); };
+  grid.addEventListener('focusin', e => { const cells = grid.children; const i = [...cells].indexOf(e.target.closest('.gcell')); if (i > cells.length - 12) more(); });
+  const render = () => {
+    // coming back from a title: the same wall, at the same place
+    setTimeout(() => {
+      $('#layer').scrollTop = top;
+      const p = last && grid.querySelector('.poster[data-id="' + last + '"]');
+      if (p) p.focus({ preventScroll: true });
+      else { const f = el.querySelector('.grid .poster') || el.querySelector('.f'); if (f && !el.contains(document.activeElement)) f.focus({ preventScroll: true }); }
+    }, 0);
+    return el;
+  };
+  $('#layer').addEventListener('scroll', onScroll, { passive: true });
+  render.cleanup = () => $('#layer').removeEventListener('scroll', onScroll);
+  drawSorts();
+  Layer.open(render);
+  more();
+}
+
 function viewCatalog(type) {
   const info = focusInfo();
   const year = new Date().getFullYear();
@@ -3079,28 +3449,46 @@ function viewCatalog(type) {
        { title: 'Animation', id: 'top', extra: { genre: 'Animation' } }, { title: 'Drama', id: 'top', extra: { genre: 'Drama' } }];
   const mine = Stremio.on() ? [
     stremioShelf(type, 'Continue watching', () => Stremio.continuing(type), info),
-    stremioShelf(type, type === 'movie' ? 'Your films' : 'Your series', () => Stremio.saved(type), info)] : [];
-  return h('div.view', null, info.el, mine, defs.map(d => shelf(type, d, info)));
+    stremioShelf(type, type === 'movie' ? 'Your films' : 'Your series', () => Stremio.saved(type), info)]
+    : [stremioShelf(type, 'Continue watching', () => Mine.continuing(type), info, Mine),
+       stremioShelf(type, 'My list', () => Mine.saved(type), info, Mine)];
+  const shelves = defs.map(d => shelf(type, d, info));
+  shelves.splice(1, 0, genreBar(type));
+  return h('div.view', null, info.el, mine, shelves);
 }
 
 function viewSearch() {
   const info = focusInfo();
   const input = h('input.field.f', { type: 'search', placeholder: 'Search films and series', enterkeyhint: 'search', autocomplete: 'off', spellcheck: false });
   const results = h('div');
-  let timer = 0, last = '';
+  let timer = 0, last = null;   // null: nothing drawn yet, so the empty page gets its hint (or the recent searches)
+  /** A search counts once it led somewhere: Enter, or a title opened from its results. */
+  function keep() {
+    const q = input.value.trim();
+    if (q.length < 2) return;
+    Store.set('wave.searches', [q].concat(Store.get('wave.searches', []).filter(x => String(x).toLowerCase() !== q.toLowerCase())).slice(0, 8));
+  }
+  function recent() {
+    const past = Store.get('wave.searches', []).filter(x => typeof x === 'string');
+    if (!past.length) return null;
+    return h('div.recent', null, h('div.faint', null, 'Recent searches'),
+      h('div.filters', null, past.map(q => h('button.chip.f', { onclick: () => { input.value = q; clearTimeout(timer); run(); keep(); const p = results.querySelector('.poster'); if (p) Nav.focus(p); } }, q)),
+        h('button.chip.f.quietchip', { onclick: () => { Store.del('wave.searches'); last = null; run(); input.focus(); } }, 'Clear')));
+  }
   function run() {
     const q = input.value.trim();
     if (q === last) return;
     last = q;
     results.innerHTML = '';
     if (q.length < 2) {
-      results.append(h('div.empty', null, 'Type a title. Results come from the Cinemeta catalogue, the same one Stremio uses.'));
+      results.append(recent() || h('div.empty', null, 'Type a title. Results come from the Cinemeta catalogue, the same one Stremio uses.'));
       return;
     }
     results.append(shelf('movie', { title: 'Films', id: 'top', extra: { search: q } }, info), shelf('series', { title: 'Series', id: 'top', extra: { search: q } }, info));
   }
   input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 450); });
-  input.addEventListener('keydown', e => { if (e.key === 'Enter') { Sound.play('oskenter'); clearTimeout(timer); run(); input.blur(); const p = results.querySelector('.poster'); if (p) Nav.focus(p); } });
+  results.addEventListener('click', e => { if (e.target.closest('.poster')) keep(); }, true);
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') { Sound.play('oskenter'); clearTimeout(timer); run(); keep(); input.blur(); const p = results.querySelector('.poster'); if (p) Nav.focus(p); } });
   run();
   if (!App.fromSpine) setTimeout(() => input.focus(), 60);
   return h('div.view', null, h('div.page', { style: { paddingBottom: '0' } }, h('h1', null, 'Search'), input), info.el, results);
@@ -3117,8 +3505,26 @@ function metaLine(m) {
   return h('div.metaline', null, bits);
 }
 
+/** The video id of a title's trailer on YouTube, when the catalogue has one. */
+function trailerOf(m) {
+  const t = (m.trailerStreams || []).find(x => x && x.ytId) || (m.trailers || []).find(x => x && x.source && (!x.type || /trailer/i.test(x.type)));
+  const id = t && (t.ytId || t.source);
+  return id && /^[\w-]{6,20}$/.test(id) ? id : null;
+}
+
+/** Under a title's description: its trailer, and its genres as buttons that open the genre's wall. */
+function extrasLine(type, m) {
+  const yt = Host.lg ? null : trailerOf(m);
+  const genres = (m.genres || []).filter(g => GENRES.includes(g)).slice(0, 4);
+  if (!yt && !genres.length) return null;
+  return h('div.stline.extras', null,
+    yt ? h('button.chip.f', { title: 'Opens the trailer on YouTube', onclick: () => Host.openUrl('https://www.youtube.com/watch?v=' + yt) }, '▶ Trailer') : null,
+    genres.map(g => h('button.chip.f.quietchip', { title: 'More ' + g, onclick: () => openGenre(type, g) }, g)));
+}
+
 async function openTitle(type, id, preview) {
   let meta = preview || { id, name: '' };
+  Mine.note(meta);
   let right = null;            // what the right-hand column shows
   let episode = null;          // for series: the chosen episode
   const render = () => {
@@ -3128,9 +3534,10 @@ async function openTitle(type, id, preview) {
     const mid = h('div.mid', null,
       innerWidth >= 760 ? (m.logo ? h('img.logo', { src: art(m.logo), alt: m.name, onerror: e => e.target.replaceWith(h('h1', null, m.name)) }) : h('h1', null, m.name)) : null,
       innerWidth >= 760 ? metaLine(m) : null,
-      Stremio.on() ? stremioLine(type, m) : null,
+      Stremio.on() ? stremioLine(type, m) : mineLine(type, m),
       typeof Party !== 'undefined' && Room.s && Room.s.host ? h('div.stline', null, Party.titleButton(type, m)) : null,   // the room's vote
       h('p.desc', null, m.description || ''),
+      extrasLine(type, m),
       (m.cast && m.cast.length) || (m.director && m.director.length)
         ? h('div.people', null,
           m.director && m.director.length ? h('div', null, 'Directed by ' + [].concat(m.director).slice(0, 3).join(', ')) : null,
@@ -3148,6 +3555,7 @@ async function openTitle(type, id, preview) {
       const sid = type === 'series' ? episode.id : meta.id || id;
       const ctx = type === 'series' ? { type, season: episode.season, episode: episode.episode || episode.number } : { type };
       const label = type === 'series' ? 'S' + episode.season + ' · E' + (episode.episode || episode.number) + (episode.name || episode.title ? ' · ' + (episode.name || episode.title) : '') : null;
+      if (type === 'series' && !Stremio.on()) right.append(epLine(meta, episode));
       right.append(sourcesPanel(type, sid, ctx, meta.name, label));
     }
     const f = right.querySelector('.f');
@@ -3158,7 +3566,7 @@ async function openTitle(type, id, preview) {
     const vids = (meta.videos || []).filter(v => v.season != null);
     if (!vids.length) return h('div.panel', { style: { padding: '18px' } }, meta.videos ? h('div.empty', null, 'No episodes listed.') : h('span.spinner'));
     const seasons = [...new Set(vids.map(v => v.season))].sort((a, b) => (a === 0) - (b === 0) || a - b);
-    const st = Stremio.on() ? (Stremio.item(meta.id || id) || {}).state || null : null;
+    const st = Stremio.on() ? (Stremio.item(meta.id || id) || {}).state || null : Mine.state(meta.id || id);
     const upTo = st && st.video_id ? vids.find(v => String(v.id) === st.video_id) : null;   // Stremio's next or current episode
     if (season == null && upTo) season = upTo.season;
     if (season == null) season = seasons.find(s => s > 0) != null ? seasons.find(s => s > 0) : seasons[0];
@@ -3183,7 +3591,9 @@ async function openTitle(type, id, preview) {
         h('div', null, h('div.t', null, (st.timeOffset > 1000 ? 'Continue' : 'Up next') + ' · S' + upTo.season + ' E' + (upTo.episode || upTo.number)),
           h('div.d', null, (upTo.name || upTo.title || '') + (st.timeOffset > 1000 ? '  ·  from ' + clock(st.timeOffset / 1000) : ''))))
       : null;
-    if (st && st.watched) Stremio.watchedIn(meta).then(seen => list.querySelectorAll('.ep').forEach(b => b.classList.toggle('seen', seen.has(b.dataset.vid)))).catch(() => null);
+    const tick = seen => list.querySelectorAll('.ep').forEach(b => b.classList.toggle('seen', seen.has(b.dataset.vid)));
+    if (!Stremio.on()) tick(Mine.seen(meta.id || id));
+    else if (st && st.watched) Stremio.watchedIn(meta).then(tick).catch(() => null);
     return h('div.panel', null, h('h3', null, 'Episodes'), top, chips, list);
   }
   const renderer = render;
@@ -3197,6 +3607,7 @@ async function openTitle(type, id, preview) {
     if (type === 'series') Eps.keep(full);
     if (full) {
       meta = Object.assign({}, preview || {}, full);
+      Mine.note(meta);
       if (Layer.stack[Layer.stack.length - 1] === renderer) {
         const L = $('#layer');
         const keep = L.scrollTop;
@@ -3213,8 +3624,10 @@ async function openTitle(type, id, preview) {
 }
 
 function sourcesPanel(type, id, ctx, title, label) {
-  const list = h('div');
-  const head = h('h3', null, h('span', null, label ? 'Sources · ' + label : 'Sources'), h('span.grow'), h('span.spinner'));
+  const box = h('div');             // the rows, in the order chosen
+  const list = h('div', null, box);  // and anything said after them
+  const count = h('span.srccount');
+  const head = h('h3', null, h('span', null, label ? 'Sources · ' + label : 'Sources'), count, h('span.grow'), h('span.spinner'));
   const filters = h('div.filters');
   const panel = h('div.panel', null, head, filters, list);
   const addons = Addons.sourcesFor(type, id);
@@ -3228,30 +3641,72 @@ function sourcesPanel(type, id, ctx, title, label) {
   }
   const rows = [];
   let filter = 'All';
+  let only = '';   // 'hdr' or 'instant': a second filter on top of the quality
+  const SORTS = [['listed', 'As listed'], ['big', 'Largest first'], ['small', 'Smallest first'], ['seeds', 'Most seeded']];
+  let sort = Store.get('wave.srcSort', 'listed');
+  if (!SORTS.some(x => x[0] === sort)) sort = 'listed';
+  const wantQ = Store.get('wave.srcQ', 'All');   // the quality picked last time, when this title has it
+  let picked = false;
   const errs = [];
   let pending = addons.length;
   const bump = () => {
     pending--;
     if (pending <= 0 && head.querySelector('.spinner')) head.querySelector('.spinner').remove();
   };
+  const isReady = r => r.d.instant || (!!r.d.hash && !!Activity.byHash.get(r.d.hash) && DONE.includes(Activity.byHash.get(r.d.hash).status));
   function drawFilters() {
+    const at = filters.contains(document.activeElement) ? document.activeElement.dataset.k : null;
     const qs = ['All', '4K', '1080p', '720p'].filter(q => q === 'All' || rows.some(r => r.d.q === q));
+    if (!picked && wantQ !== 'All' && qs.includes(wantQ)) filter = wantQ;
+    if (filter !== 'All' && !qs.includes(filter)) filter = 'All';
     filters.innerHTML = '';
-    if (qs.length > 2) qs.forEach(q => filters.append(h('button.chip.f' + (q === filter ? '.on' : ''), { onclick: () => { filter = q; drawFilters(); apply(); } }, q)));
+    if (qs.length > 2) qs.forEach(q => filters.append(h('button.chip.f' + (q === filter ? '.on' : ''), { 'data-k': 'q' + q,
+      onclick: () => { filter = q; picked = true; Store.set('wave.srcQ', q); drawFilters(); apply(); } }, q)));
+    const extra = (key, text, tip, test) => {
+      if (only !== key && !rows.some(test)) return;
+      filters.append(h('button.chip.f' + (only === key ? '.on' : ''), { 'data-k': key, title: tip, onclick: () => { only = only === key ? '' : key; drawFilters(); apply(); } }, text));
+    };
+    extra('hdr', 'HDR', 'Only HDR and Dolby Vision versions', r => !!r.d.hdr && !r.d.dvOnly);
+    extra('instant', 'Ready now', 'Only what your debrid service already has', isReady);
+    if (rows.length > 3) filters.append(h('button.chip.f.sortchip', { 'data-k': 'sort', title: 'Change the order',
+      onclick: () => { sort = SORTS[(SORTS.findIndex(x => x[0] === sort) + 1) % SORTS.length][0]; Store.set('wave.srcSort', sort); drawFilters(); order(); } },
+      '⇅ ' + SORTS.find(x => x[0] === sort)[1]));
+    if (at) { const b = [...filters.children].find(c => c.dataset.k === at) || filters.firstElementChild; if (b) b.focus({ preventScroll: true }); }
   }
-  function apply() { rows.forEach(r => { r.el.hidden = filter !== 'All' && r.d.q !== filter; }); }
+  function apply() {
+    let shown = 0;
+    rows.forEach(r => {
+      r.el.hidden = (filter !== 'All' && r.d.q !== filter) || (only === 'hdr' && !(r.d.hdr && !r.d.dvOnly)) || (only === 'instant' && !isReady(r));
+      if (!r.el.hidden) shown++;
+    });
+    count.textContent = rows.length ? (shown === rows.length ? String(rows.length) : shown + ' of ' + rows.length) : '';
+  }
+  /** Puts the rows in the chosen order. Copies that look wrong in this player (Dolby Vision alone) and cinema
+      recordings always go last, whatever the order. */
+  function order() {
+    const junk = r => (r.d.cam ? 2 : r.d.dvOnly ? 1 : 0);
+    const by = sort === 'big' ? (a, b) => b.d.mb - a.d.mb : sort === 'small' ? (a, b) => (a.d.mb || 1e12) - (b.d.mb || 1e12) : sort === 'seeds' ? (a, b) => b.d.seedN - a.d.seedN : () => 0;
+    const want = rows.slice().sort((a, b) => junk(a) - junk(b) || by(a, b) || a.n - b.n);
+    if (want.every((r, i) => box.children[i] === r.el)) return;
+    const had = document.activeElement && box.contains(document.activeElement) ? document.activeElement : null;
+    want.forEach(r => box.append(r.el));
+    if (had) had.focus({ preventScroll: true });
+  }
 
   function row(addon, s) {
     const d = describe(s);
     const badges = [];
     if (d.q) badges.push(h('span.badge' + (d.q === '4K' ? '.q4k' : ''), null, d.q));
+    if (d.cam) badges.push(h('span.badge.dvwarn', { title: 'Filmed in a cinema: poor picture and sound.' }, 'CAM'));
+    if (d.instant) badges.push(h('span.badge.inst', { title: 'Your debrid service already has it: it starts at once.' }, 'Ready'));
     if (d.dvOnly) badges.push(h('span.badge.dvwarn', { title: DV_ONLY_TIP }, 'DV only'));
     else if (d.hdr) badges.push(h('span.badge.hdr', null, d.dvHdr ? 'DV HDR' : d.hdr));
     if (d.remux) badges.push(h('span.badge.rm', null, 'REMUX'));
     const st = h('div.st');
     const acts = h('div.acts');
-    const el = h('div.src.f' + (d.dvOnly ? '.dvo' : ''), { tabindex: 0, role: 'button' },
-      h('div.l1', null, badges, d.size ? h('span', null, d.size) : null, d.seeds ? h('span', null, '👤 ' + d.seeds) : null, h('span.who', null, d.label || addon.manifest.name)),
+    const tech = [d.codec, d.sound, d.langs].filter(Boolean).join(' · ');
+    const el = h('div.src.f' + (d.dvOnly ? '.dvo' : '') + (d.cam ? '.camrow' : ''), { tabindex: 0, role: 'button' },
+      h('div.l1', null, badges, d.size ? h('span', null, d.size) : null, d.seeds ? h('span', null, '👤 ' + d.seeds) : null, tech ? h('span.tech', null, tech) : null, h('span.who', null, d.label || addon.manifest.name)),
       h('div.l2', null, d.file || '(no name)'),
       d.dvOnly ? h('div.dvnote', null, 'Colours will look purple and green: this is Dolby Vision without HDR. Pick another version.') : null,
       st, acts);
@@ -3342,7 +3797,7 @@ function sourcesPanel(type, id, ctx, title, label) {
       draw();
       if (open) { const b = acts.querySelector('.btn'); if (b) b.focus({ preventScroll: true }); }
     });
-    const r = { el, d, draw };
+    const r = { el, d, draw, n: rows.length };
     rows.push(r);
     draw();
     return el;
@@ -3352,7 +3807,7 @@ function sourcesPanel(type, id, ctx, title, label) {
     if (!x.info || !x.info.links || !x.info.links.length) x.info = await RD.call('GET', '/torrents/info/' + x.id);
   }
 
-  const off = Activity.on(() => rows.forEach(r => r.draw()));
+  const off = Activity.on(() => { rows.forEach(r => r.draw()); if (only === 'instant') apply(); });
   const stop = () => off();
   const top = Layer.stack[Layer.stack.length - 1];
   if (top) { const prev = top.cleanup; top.cleanup = () => { stop(); if (prev) prev(); }; }
@@ -3361,16 +3816,17 @@ function sourcesPanel(type, id, ctx, title, label) {
   Addons.streams(type, id, (addon, streams, err) => {
     if (err) errs.push(addon.manifest.name + ': ' + err.message);
     const usable = streams.filter(s => s && (s.infoHash || s.url));
-    usable.forEach(s => list.append(row(addon, s)));
+    usable.forEach(s => box.append(row(addon, s)));
     bump();
     drawFilters();
+    order();
     apply();
     if (pending <= 0) {
       if (!rows.length) list.append(h('div.empty', null, errs.length ? 'No sources answered. ' + errs.join(' · ') : 'No sources found for this ' + (ctx.season != null ? 'episode' : 'title') + '.'));
       else if (errs.length) list.append(h('div.empty', { style: { padding: '10px 12px' } }, 'Not answering: ' + errs.join(' · ')));
     }
     if (!$('#layer').contains(document.activeElement) || document.activeElement.classList.contains('back')) {
-      const first = list.querySelector('.src');
+      const first = list.querySelector('.src:not([hidden])');
       if (first && rows.length === usable.length) first.focus({ preventScroll: true });
     }
   });
@@ -4013,6 +4469,7 @@ function viewSettings() {
           })
           : btn('primary', 'link', 'Connect Real-Debrid', () => App.setCat('rd')))),
       stremioSection(),
+      librarySection(),
       T !== 'web' ? geminiSection() : null,
       // phones: Sources lives here, so the bottom bar keeps room for its names
       h('div.section.phoneonly', null, h('h3', null, 'Sources'),

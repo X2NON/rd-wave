@@ -159,6 +159,40 @@ body .phoneonly { display: none; }   /* shown by the phone layout below */
 .row::-webkit-scrollbar { display: none; }
 .row .note { color: var(--faint); padding: 40px 0; font-size: 14px; white-space: nowrap; }
 
+/* browse by genre: a strip of chips on the catalogue, and a wall of posters for the one picked */
+.genrerow { display: flex; gap: 8px; overflow-x: auto; padding: 8px 40px 14px 34px; scroll-padding: 0 40px 0 34px; scrollbar-width: none; }
+.genrerow::-webkit-scrollbar { display: none; }
+.genrerow .chip { flex: none; padding: 8px 16px; font-size: 14px; }
+.genrerow .chip.surprise { border-color: rgba(var(--glow), .7); color: var(--text); }
+.genreview .filters { margin: 4px 0 0; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--poster-w), 1fr)); gap: 26px 18px; padding: 22px 40px 10px 34px; }
+.gcell { min-width: 0; }
+.gcell .poster { width: 100%; }
+.gname { margin-top: 9px; font-size: 13px; line-height: 1.3; color: var(--text); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.gsub { margin-top: 3px; font-size: 12px; color: var(--faint); }
+.genreview > .note { padding: 18px 40px 40px 34px; color: var(--faint); font-size: 14px; display: flex; align-items: center; gap: 12px; min-height: 60px; }
+.recent { padding: 4px 40px 0 34px; }
+.recent .filters { margin: 10px 0 0; }
+.chip.quietchip { border-style: dashed; color: var(--faint); }
+.stline.extras { gap: 8px; }
+.stline.epline { margin: 0 8px 12px; gap: 8px; }
+textarea.field { resize: vertical; font: inherit; font-size: 13px; line-height: 1.4; min-height: 110px; }
+@media (max-width: 760px) {
+  .genrerow { padding: 6px 18px 10px; scroll-padding: 0 18px; }
+  .grid { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 18px 10px; padding: 14px 18px 6px; }
+  .genreview > .note { padding: 14px 18px 30px; }
+  .recent { padding: 4px 18px 0; }
+}
+
+/* the card of keyboard shortcuts */
+#modal .box.keysbox { width: min(560px, 100%); max-height: calc(100vh - 40px); overflow-y: auto; }
+.keysbox h3 { margin: 16px 0 8px; font-size: 12px; font-weight: 400; letter-spacing: .16em; text-transform: uppercase; color: var(--faint); }
+.keys { display: grid; gap: 7px; }
+.keyrow { display: grid; grid-template-columns: 190px 1fr; gap: 12px; align-items: center; font-size: 14px; color: var(--dim); }
+.keycaps { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; }
+.keycaps i { font-style: normal; font-size: 12px; color: var(--faint); }
+kbd { display: inline-block; min-width: 26px; padding: 3px 7px; border-radius: 6px; border: 1px solid rgba(var(--glow), .38); background: rgba(var(--glow), .08); color: var(--text); font: inherit; font-size: 12.5px; text-align: center; }
+
 .poster {
   flex: none; width: var(--poster-w); aspect-ratio: 2 / 3;
   border-radius: 10px; border: 0; padding: 0; cursor: pointer; outline: none;
@@ -224,6 +258,12 @@ body .phoneonly { display: none; }   /* shown by the phone layout below */
 .badge.dvwarn { background: rgba(255, 170, 90, .18); border-color: rgba(255, 170, 90, .65); color: #ffd6ad; cursor: help; }
 .src .dvnote { font-size: 12px; color: #ffc896; margin-top: 4px; }
 .badge.rm { background: rgba(190, 160, 255, .16); border-color: rgba(190, 160, 255, .5); color: #e4d8ff; }
+.badge.inst { background: rgba(120, 230, 170, .16); border-color: rgba(120, 230, 170, .55); color: #c9f7dd; }
+.src .l1 .tech { color: var(--faint); font-size: 12px; }
+.src.camrow .l2 { opacity: .6; }
+.panel h3 .srccount { margin-left: 8px; font-size: 12px; font-weight: 400; letter-spacing: .04em; color: var(--faint); }
+.filters .sortchip { margin-left: auto; }
+@media (max-width: 760px) { .filters .sortchip { margin-left: 0; } }
 .dimtext { color: var(--dim); }
 .faint { color: var(--faint); }
 .spinner { width: 22px; height: 22px; border-radius: 50%; border: 2px solid rgba(var(--glow), .2); border-top-color: rgba(var(--glow), .9); animation: spin .9s linear infinite; display: inline-block; vertical-align: middle; }
