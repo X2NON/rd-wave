@@ -84,6 +84,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
     int onlineChosen = -1;  // the subtitles from the internet that are on (their place in the list), to put back after opening again
     int onlineAgain = -1;
     boolean onlineQuiet;
+    boolean onlinePicked;   // the online subtitles owed to this opening are ones you picked yourself: say how it went
     int subsPicks;          // how many times you have chosen subtitles (an automatic add that finishes later doesn't override a choice)
     int opens;              // how many times a video has been opened here (a new one, or the same one again after a break)
     boolean freshLoad;      // a video was just loaded (not the same one opened again after a break)
@@ -269,7 +270,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         resumeKey = "resume:" + title + (label != null ? " | " + label : file != null && EPISODE.matcher(file).find() ? " | " + file : "");
         ended = false;
         broke = false; resumeHold = false; offered = 0; speedApplied = false; audioDelayApplied = false; sleepWarned = false;
-        brokeAt = -1; shortEnd = false; toldWatched = false; reopened = false; onlineChosen = onlineAgain = -1; freshLoad = true; opens++;
+        brokeAt = -1; shortEnd = false; toldWatched = false; reopened = false; onlineChosen = onlineAgain = -1; onlinePicked = false; freshLoad = true; opens++;
         sleepAtEnd = false;       // "when this video ends" was about the one before
         autoTried = false;
         autoAt = lastPos = 0;
@@ -1186,6 +1187,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
             userSubs = true;
             subsPicks++;
             onlineChosen = onlineAgain = -1;
+            onlinePicked = false;
             TrackPrefs.subsOn = id >= 0;
             if (id >= 0) { TrackPrefs.subLang = TrackPrefs.lang(desc); TrackPrefs.subName = desc; }
         } else {
@@ -1268,11 +1270,13 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         if (i < 0 || i >= online.size() || mp == null || mp.isReleased()) return;
         final String[] s = online.get(i);
         Integer have = onlineTrack.get(i);
-        if (have != null) { mp.setSpuTrack(have); if (user) { remember(true, have, s[0] + " · online"); osd("Subtitles: " + s[0] + " · online"); } onlineChosen = i; onlineAgain = -1; return; }
+        if (have != null) { onlinePicked = false; mp.setSpuTrack(have); if (user) { remember(true, have, s[0] + " · online"); osd("Subtitles: " + s[0] + " · online"); } onlineChosen = i; onlineAgain = -1; return; }
         if (onlineBusy) return;
         onlineBusy = true;
         final boolean again = onlineQuiet;
         onlineQuiet = false;
+        final boolean owed = onlinePicked && !user;   // picked before the video was opened again, fetched anew now
+        onlinePicked = false;
         final int picks = subsPicks, opened = opens;
         if (user) osd("Getting " + s[0] + " subtitles…", 4000);
         final String forUrl = url;
@@ -1283,14 +1287,10 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
             final java.io.File got = f;
             final String why = err;
             ui.post(() -> {
-                if (mp == null || mp.isReleased() || forUrl == null || !forUrl.equals(url)) { onlineBusy = false; return; }
-                if (opens != opened) {   // opened again meanwhile: asked for anew once this opening's own tracks are known
-                    onlineBusy = false;
-                    if (user && subsPicks == picks) onlineAgain = i;   // the ones you had just picked
-                    if (onlineAutoTried) autoOnline();   // (its own try was turned away while this was in the air)
-                    return;
-                }
-                if (got == null) { onlineBusy = false; Wlog.w(TAG, "online subtitles failed: " + why); if (user) osd("Couldn't get those subtitles. Try another."); return; }
+                if (mp == null || mp.isReleased()) { onlineBusy = false; return; }
+                // another video by now, or this one opened again: asked for anew, for what is open now
+                if (forUrl == null || !forUrl.equals(url) || opens != opened) { onlineLate(i, s, user, owed, picks, forUrl); return; }
+                if (got == null) { onlineBusy = false; Wlog.w(TAG, "online subtitles failed: " + why); if (user || owed) osd("Couldn't get those subtitles. Try another."); return; }
                 final java.util.HashSet<Integer> before = new java.util.HashSet<>();
                 MediaPlayer.TrackDescription[] l0 = mp.getSpuTracks();
                 if (l0 != null) for (MediaPlayer.TrackDescription d : l0) before.add(d.id);
@@ -1300,14 +1300,14 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
                     int tries;
                     @Override
                     public void run() {
-                        if (mp == null || mp.isReleased() || !forUrl.equals(url)) { onlineBusy = false; return; }
-                        if (opens != opened) { onlineBusy = false; if (user && subsPicks == picks) onlineAgain = i; if (onlineAutoTried) autoOnline(); return; }
+                        if (mp == null || mp.isReleased()) { onlineBusy = false; return; }
+                        if (!forUrl.equals(url) || opens != opened) { onlineLate(i, s, user, owed, picks, forUrl); return; }
                         MediaPlayer.TrackDescription[] l = mp.getSpuTracks();
                         int id = -1;
                         if (l != null) for (MediaPlayer.TrackDescription d : l) if (d.id >= 0 && !before.contains(d.id)) { id = d.id; break; }
                         if (id < 0 && ++tries < 40) { ui.postDelayed(this, 100); return; }
                         onlineBusy = false;
-                        if (id < 0) { Wlog.w(TAG, "online subtitles didn't show up"); if (user) osd("Couldn't add those subtitles."); return; }
+                        if (id < 0) { Wlog.w(TAG, "online subtitles didn't show up"); if (user || owed) osd("Couldn't add those subtitles."); return; }
                         String name = s[0] + " · online";
                         trackNames.put(id, name);
                         onlineTrack.put(i, id);
@@ -1316,13 +1316,28 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
                         mp.setSpuTrack(id);
                         subsSet = id;
                         if (user) { remember(true, id, name); osd("Subtitles: " + name); }
-                        else { userSubs = true; if (!again) osd("Subtitles: " + name + " (this video has none in " + s[0] + ")", 4000); }
+                        else { userSubs = true; if (owed) osd("Subtitles: " + name); else if (!again) osd("Subtitles: " + name + " (this video has none in " + s[0] + ")", 4000); }
                         onlineChosen = i; onlineAgain = -1;
                         Wlog.i(TAG, "online subtitles " + s[0] + (user ? "" : " (added by itself)") + " for " + s[3] + " (track " + id + ")");
                     }
                 }, 150);
             });
         }, "subs").start();
+    }
+
+    /** Online subtitles that arrived after the video they were fetched for had been opened again, or another one
+        had taken its place. They belonged to that opening's player, so they are asked for anew: the ones you picked
+        (kept as your choice, as if they had gone on), or whatever this opening would get by itself, whose own try
+        was turned away while this fetch was in the air. */
+    void onlineLate(int i, String[] s, boolean user, boolean owed, int picks, String forUrl) {
+        onlineBusy = false;
+        boolean same = forUrl != null && forUrl.equals(url) && i < online.size() && online.get(i) == s;   // the same list still
+        if ((user || owed) && subsPicks == picks && same) {
+            if (user) remember(true, 0, s[0] + " · online");   // (this clears what is owed, so it comes first)
+            onlineAgain = i;
+            onlinePicked = true;
+        }
+        if (onlineAutoTried) autoOnline();
     }
 
     java.io.File fetchSub(String u) throws Exception {
@@ -1356,6 +1371,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
             int i = onlineAgain;   // (it stays owed until it is on: a break in the middle of fetching it asks again)
             if (!room && i < online.size()) { onlineQuiet = true; addOnline(i, false); onlineQuiet = false; return; }
             onlineAgain = -1;
+            onlinePicked = false;
         }
         if (userSubs || online.isEmpty() || room || !Boolean.TRUE.equals(TrackPrefs.subsOn) || TrackPrefs.subLang == null) return;
         if (TrackPrefs.best(mp.getSpuTracks(), TrackPrefs.subLang, TrackPrefs.subName) >= 0) return;   // the file has it

@@ -2109,7 +2109,8 @@ const Upcoming = {
       // a library that changed (a series added, signed in or out of Stremio) is asked about again, though not more than
       // once a minute (once in ten after a round nothing answered: offline, the catalogue down): then it is done
       // when that time is up
-      const wait = Math.max(old ? 60e3 - age : 0, (this.gap || 60e3) - (Date.now() - (this.triedAt || 0)));
+      const tried = Date.now() - (this.triedAt || 0);   // (below zero: the clock was set back since, so that try doesn't count)
+      const wait = Math.max(old ? 60e3 - age : 0, tried < 0 ? 0 : (this.gap || 60e3) - tried);
       if (wait > 0) {
         if (!this.later) this.later = setTimeout(() => { this.later = 0; this.refresh().catch(() => null); }, Math.min(600e3, Math.max(1000, wait + 500)));
         return;
