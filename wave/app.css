@@ -1653,3 +1653,6 @@ body.side::after { display: none; }
 /* Real-Debrid: the find box and the tally beside it */
 .rdfind { margin-top: 10px; }
 .rdfind .rdtally { white-space: nowrap; font-size: 12.5px; }
+
+/* Downloads: what is going on in all, beside the buttons */
+.dltally { font-size: 12.5px; white-space: nowrap; }

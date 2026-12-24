@@ -4440,6 +4440,37 @@ function viewDownloads() {
       btn('', 'folder', 'Change folder', async () => { try { const r = await Host.pc('changedir'); if (r.dir) toast('Downloads now go to ' + r.dir + '.'); Downloads.poke(); } catch (e) { fail(e); } }),
       btn('', 'folder', 'Open folder', () => Host.pc('opendir').catch(fail)));
   }
+  // several at once: one press pauses them all (the connection is wanted for something else) or carries them all on
+  let current = [];
+  const each = (what, pick) => async () => {
+    // on a phone they come down one after another: the ones still waiting are paused first, or each would start as the one before it stops
+    const todo = current.filter(pick).sort((a, b) => (b.speed > 0 ? 0 : 1) - (a.speed > 0 ? 0 : 1));
+    for (const it of todo) { try { await Downloads.act(what, it); } catch (e) { fail(e); break; } }
+    Downloads.poke();
+  };
+  const pauseAll = btn('', 'pause', 'Pause all', each('pause', x => x.state === 'downloading'));
+  const resumeAll = btn('', 'down', 'Resume all', each('resume', x => x.state === 'paused' && x.canResume));
+  const tally = h('span.faint.dltally');
+  pauseAll.hidden = resumeAll.hidden = true;
+  tools.append(pauseAll, resumeAll, tally);
+  /** What is going on in all: how many, how fast, how long still; or how much is here. */
+  function totals(items) {
+    current = items;
+    const live = items.filter(x => x.state === 'downloading'), held = items.filter(x => x.state === 'paused' && x.canResume);
+    const was = document.activeElement;
+    pauseAll.hidden = live.length < 2;
+    resumeAll.hidden = held.length < 2;
+    if ((was === pauseAll && pauseAll.hidden) || (was === resumeAll && resumeAll.hidden)) {   // the button that was pressed has gone: the other one, or the list
+      const to = !resumeAll.hidden ? resumeAll : !pauseAll.hidden ? pauseAll : list.querySelector('.item');
+      if (to) to.focus({ preventScroll: true });
+    }
+    const speed = live.reduce((a, x) => a + (x.speed > 0 ? x.speed : 0), 0);
+    const left = live.reduce((a, x) => a + Math.max(0, (x.want || 0) - (x.have || 0)), 0);
+    const here = items.reduce((a, x) => a + (x.state === 'done' ? x.want || 0 : x.have || 0), 0);
+    tally.textContent = !items.length ? '' : live.length > 1
+      ? live.length + ' downloading' + (speed > 0 ? '  ·  ' + fmtSpeed(speed) + (left > 0 ? '  ·  ' + eta(left / speed) + ' left in all' : '') : '')
+      : items.length > 1 ? items.length + ' items  ·  ' + fmtBytes(here) + ' here' : '';
+  }
   let open = null;
   const rows = new Map();
 
@@ -4524,6 +4555,7 @@ function viewDownloads() {
     if (pc) sub.textContent = 'Saving to ' + d.dir + (d.free >= 0 ? '  ·  ' + fmtBytes(d.free) + ' free' : '') + (d.downloader === false ? '  ·  the downloader isn\'t running' : '');
     else sub.textContent = items.length ? 'On your ' + device() + ', in Movies › RD Wave.' : '';
     const seen = new Set();
+    totals(items);
     if (!items.length) {
       list.innerHTML = '';
       rows.clear();
