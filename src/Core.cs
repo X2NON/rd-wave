@@ -373,7 +373,14 @@ namespace RdPlayer
             return s;
         }
 
-        public static object Parse(string text) { return New().DeserializeObject(text); }
+        /// <summary>Text that isn't JSON fails with a message that has none of the text in it: the serializer's own
+        /// message quotes what it was given (settings, an answer with links in it), and messages end up in the log.</summary>
+        public static object Parse(string text)
+        {
+            try { return New().DeserializeObject(text); }
+            catch (ArgumentException) { throw new FormatException("not valid JSON (" + (text == null ? 0 : text.Length) + " characters)"); }
+            catch (InvalidOperationException) { throw new FormatException("not valid JSON (" + (text == null ? 0 : text.Length) + " characters)"); }
+        }
         public static string Write(object o) { return New().Serialize(o); }
 
         public static object Get(object o, string key)

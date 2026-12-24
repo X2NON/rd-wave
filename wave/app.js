@@ -1509,6 +1509,7 @@ async function downloadDialog(file, title) {
 const Plays = {
   remember(file, ctx) {
     if (!file || !ctx || !/^tt\d+$/.test(ctx.imdb || '')) return;
+    if (Stremio.credited && Stremio.credited === Stremio.vid(ctx)) Stremio.credited = null;   // started again: its next ending counts
     const m = Store.get('wave.plays', {});
     const v = { imdb: ctx.imdb, type: ctx.type, season: ctx.season, episode: ctx.episode, at: Date.now() };
     if (file.link) m['l:' + file.link] = v;
@@ -1723,7 +1724,14 @@ const Stremio = {
 
   /** What the player reported when it closed: {link, file, sec, len, watched}. Saves the place to Stremio the way Stremio's
       own player does: past 70% counts as watched, and in the credits it moves on to the next episode. */
-  async played(m) {
+  played(m) {
+    // one at a time, in the order they were told: a place and an ending arriving together must not cross on the way
+    const run = () => this.playedNow(m);
+    const p = (this.telling || Promise.resolve()).then(run, run);
+    this.telling = p.catch(() => null);
+    return p;
+  },
+  async playedNow(m) {
     if (!this.on() || !m || !(m.len > 0)) return;
     const ctx = Plays.find(m.link, m.file);
     if (!ctx || !/^tt\d+$/.test(ctx.imdb || '')) return;
@@ -1733,9 +1741,12 @@ const Stremio = {
     const ms = Math.round(m.sec * 1000), dur = Math.round(m.len * 1000);
     // A player can say where it is more than once (the phone went to the background at the end, then the video was
     // closed). The ending of one viewing counts once: a second word from the credits of the same video is dropped.
+    // (Within ten minutes: watched to its end again later is another viewing. A save that failed isn't remembered,
+    // so the second word then does the saving.)
     const ending = !!m.watched || ms > dur * 0.9;
-    if (ending && this.credited === vid) return;
+    if (ending && this.credited === vid && Date.now() - (this.creditedAt || 0) < 600e3) return;
     this.credited = ending ? vid : null;
+    this.creditedAt = Date.now();
     try { await this.record(m, ctx, type, vid, ms, dur); }
     catch (e) { if (ending && this.credited === vid) this.credited = null; throw e; }
   },
@@ -1996,11 +2007,15 @@ const Mine = {
   }
 };
 /** Coming up: the next episode that hasn't aired yet, with its date, for the series in your library (Stremio's when
-    signed in, else this device's). And Just out: the newest episode, when it aired within the last week and you
-    haven't watched it. The catalogue is asked at most every six hours, for the 30 series you touched last. */
+    signed in, else this device's). And Just out: an episode that aired within the last week and you haven't watched
+    (of a season put out in one go, the first you haven't). The catalogue is asked at most every six hours, for the 30
+    series you touched last; what it said is kept as each series' episodes from a week back to two months ahead, so
+    both shelves follow the clock and the library without asking again. */
 const Upcoming = {
   KEY: 'wave.upcoming',
+  WEEK: 7 * 86400e3,
   listeners: [],
+  seenSets: {},      // Stremio's ticks for the series with something just out: id -> Set of video ids, or null when they can't be read here
   watch(f) { this.listeners.push(f); },
   changed() { this.listeners = this.listeners.filter(f => f() !== false); },
   ids() {
@@ -2012,7 +2027,7 @@ const Upcoming = {
     return Object.keys(m).filter(id => m[id].type === 'series' && (m[id].saved || m[id].vid || Object.keys(m[id].seen || {}).length))
       .sort((a, b) => last(m[b]) - last(m[a])).slice(0, 30);
   },
-  /** "Today", "Tomorrow", "In 4 days", then the date. */
+  /** "Yesterday", "Today", "Tomorrow", "In 4 days", then the date. */
   words(at, now) {
     const day = t => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
     const n = Math.round((day(at) - day(now)) / 86400e3);
@@ -2023,63 +2038,112 @@ const Upcoming = {
     if (n < 7) return 'In ' + n + ' days';
     return new Date(at).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
   },
-  /** What is known now, soonest first: shelf items, each with the words for its date. */
-  list() {
-    const got = Store.get(this.KEY, null), now = Date.now();
-    if (!got || !Array.isArray(got.list)) return [];
+  /** What the catalogue said last: [{_id, name, poster, eps: [{v, at}]}], episodes in the order they come. */
+  shows() {
+    const got = Store.get(this.KEY, null);
+    if (!got || !Array.isArray(got.shows)) return [];
     const mine = new Set(this.ids());
-    return got.list.filter(x => x && x.at > now && mine.has(x._id)).sort((a, b) => a.at - b.at)
-      .map(x => Object.assign({}, x, { when: this.words(x.at, now) }));
+    return got.shows.filter(s => s && mine.has(s._id) && Array.isArray(s.eps));
+  },
+  item(s, ep, now) {
+    return { _id: s._id, name: s.name, poster: s.poster, type: 'series', at: ep.at, when: this.words(ep.at, now), state: { video_id: ep.v } };
+  },
+  /** The next episode of each series that hasn't aired, soonest first. */
+  list() {
+    const now = Date.now();
+    return this.shows().map(s => { const ep = s.eps.find(e => e.at > now); return ep ? this.item(s, ep, now) : null; })
+      .filter(Boolean).sort((a, b) => a.at - b.at);
+  },
+  /** Which of a series' episodes are watched: a Set, or null when that can't be known here. */
+  seen(id) {
+    if (!Stremio.on()) return Mine.seen(id);
+    return Object.prototype.hasOwnProperty.call(this.seenSets, id) ? this.seenSets[id] : null;
   },
   /** Aired in the last week and not watched, newest first. */
   out() {
-    const got = Store.get(this.KEY, null), now = Date.now();
-    if (!got || !Array.isArray(got.out)) return [];
-    const mine = new Set(this.ids()), own = !Stremio.on(), lib = own ? Mine.all() : {};
-    return got.out.filter(x => x && x.at <= now && now - x.at < 7 * 86400e3 && mine.has(x._id)
-        && !(own && Mine.seen(x._id).has(x.state.video_id))   // ticked since it was last asked about
-        && !(own && lib[x._id] && lib[x._id].fresh === x.state.video_id))   // already in Continue watching, marked New: once is enough
-      .sort((a, b) => b.at - a.at).map(x => Object.assign({}, x, { when: this.words(x.at, now) }));
+    const now = Date.now(), own = !Stremio.on(), lib = own ? Mine.all() : {};
+    return this.shows().map(s => {
+      const aired = s.eps.filter(e => e.at <= now && now - e.at < this.WEEK);
+      if (!aired.length) return null;
+      const seen = this.seen(s._id);
+      if (!seen) return null;   // Stremio's ticks aren't read yet, or can't be on this device: not shown as new on a guess
+      // the newest day's episodes (a whole season can come out at once): the first of them not watched
+      const newest = aired[aired.length - 1].at;
+      const ep = aired.filter(e => newest - e.at < 86400e3).find(e => !seen.has(e.v));
+      if (!ep) return null;
+      if (own && lib[s._id] && lib[s._id].fresh === ep.v) return null;   // already in Continue watching, marked New: once is enough
+      return this.item(s, ep, now);
+    }).filter(Boolean).sort((a, b) => b.at - a.at);
+  },
+  /** Stremio's ticks for one series, from its list of episodes (null: they can't be read on this device). */
+  async ticks(meta) {
+    const it = Stremio.item(meta.id);
+    if (!it || !it.state || !it.state.watched) return new Set();
+    const ids = WatchedBits.order(meta);
+    const flags = await WatchedBits.read(it.state.watched, ids);
+    return flags ? new Set(ids.filter((id, i) => flags[i])) : null;
+  },
+  /** Signed in to Stremio: reads its ticks again for the series with something just out (their episode lists are
+      kept for an hour, so this seldom asks the catalogue anything). */
+  async recheck() {
+    if (!Stremio.on() || this.checking) { this.recheckAgain = this.checking; return; }
+    this.checking = true;
+    try {
+      const now = Date.now();
+      for (const s of this.shows()) {
+        if (!s.eps.some(e => e.at <= now && now - e.at < this.WEEK)) continue;
+        try { const meta = await Addons.meta('series', s._id); if (meta) this.seenSets[s._id] = await this.ticks(meta); } catch (e) { /* what it knew stays */ }
+      }
+    } finally { this.checking = false; }
+    this.changed();
+    if (this.recheckAgain) { this.recheckAgain = false; this.recheck().catch(() => null); }
   },
   async refresh(force) {
-    if (this.asking) return;
+    if (this.asking) { if (force) this.again = true; return; }   // asked for while one runs: once more after it
     const ids = this.ids(), key = ids.slice().sort().join(',');
     const got = Store.get(this.KEY, null), age = got ? Date.now() - (got.asked || 0) : Infinity;
+    const old = got && Array.isArray(got.shows) ? got.shows : null;
     // a library that changed is asked about again, though not more than every ten minutes
-    if (!force && got && (age < 600e3 || (age < 6 * 3600e3 && got.key === key))) return;
+    if (!force && old && (age < 600e3 || (age < 6 * 3600e3 && got.key === key))) return;
     this.asking = true;
     try {
-      const list = [], out = [];
+      const shows = [];
       let answered = 0;
       for (const id of ids) {
         let meta = null;
-        try { meta = await Addons.meta('series', id); answered++; } catch (e) { continue; }
-        if (!meta) continue;
-        const now = Date.now();
-        const eps = (meta.videos || []).filter(v => v.season != null && v.season !== 0 && v.released && !isNaN(Date.parse(v.released)))
-          .sort((a, b) => Date.parse(a.released) - Date.parse(b.released));
-        const item = v => ({ _id: id, name: meta.name || '', poster: meta.poster || null, type: 'series', at: Date.parse(v.released),
-          state: { video_id: id + ':' + v.season + ':' + (v.episode || v.number) } });
-        const next = eps.find(v => Date.parse(v.released) > now);
-        if (next && Date.parse(next.released) - now <= 60 * 86400e3) list.push(item(next));   // further off than two months isn't "coming up"
-        const last = eps.filter(v => Date.parse(v.released) <= now).pop();
-        if (last && now - Date.parse(last.released) < 7 * 86400e3) {
-          let seen = false;
-          try { seen = (Stremio.on() ? await Stremio.watchedIn(meta) : Mine.seen(id)).has(String(last.id)); } catch (e) { /* unknown: shown */ }
-          if (!seen) out.push(item(last));
+        try { meta = await Addons.meta('series', id); answered++; }
+        catch (e) {   // this one didn't answer: what was known about it stays
+          const was = old && old.find(s => s && s._id === id);
+          if (was) shows.push(was);
+          continue;
         }
+        if (!meta) continue;
+        const now = Date.now(), n = x => (x == null || isNaN(+x) ? 0 : +x);
+        const eps = (meta.videos || []).filter(v => v.season != null && v.season !== 0 && v.released && !isNaN(Date.parse(v.released)))
+          .map(v => ({ v: String(v.id || id + ':' + v.season + ':' + (v.episode != null ? v.episode : v.number)), at: Date.parse(v.released), s: n(v.season), e: n(v.episode != null ? v.episode : v.number) }))
+          .filter(e => e.at > now - this.WEEK && e.at < now + 60 * 86400e3)   // further off than two months isn't "coming up"
+          .sort((a, b) => a.at - b.at || a.s - b.s || a.e - b.e)
+          .map(e => ({ v: e.v, at: e.at }));
+        if (!eps.length) continue;
+        shows.push({ _id: id, name: meta.name || '', poster: meta.poster || null, eps });
+        if (Stremio.on() && eps.some(e => e.at <= now)) { try { this.seenSets[id] = await this.ticks(meta); } catch (e) { /* unknown: not shown */ } }
       }
-      if (answered || !ids.length) Store.set(this.KEY, { asked: Date.now(), key, list, out });   // nothing answered (offline): asked again next time
+      if (answered || !ids.length) Store.set(this.KEY, { asked: Date.now(), key, shows });   // nothing answered (offline): asked again next time
     } finally { this.asking = false; }
     this.changed();
+    if (this.again) { this.again = false; this.refresh(true).catch(() => null); }
   }
 };
 // the shelves follow the library: a series taken out, an episode ticked, one that came back as New
 Mine.watch(() => { Upcoming.changed(); });
-Stremio.watch(() => { Upcoming.changed(); });
-setTimeout(() => Upcoming.refresh().catch(e => console.warn('Coming up:', e.message)), 20000);
-// an episode watched to its end leaves Just out without waiting for the next look
-Host.on('played', m => { if (m && m.watched) setTimeout(() => Upcoming.refresh(true).catch(() => null), 8000); });
+// and Stremio's: something watched on another device, or flagged watched before its end, leaves Just out when Stremio says so
+Stremio.watch(() => {
+  Upcoming.changed();
+  clearTimeout(Upcoming.recheckTimer);
+  Upcoming.recheckTimer = setTimeout(() => Upcoming.recheck().catch(() => null), 2000);
+});
+// soon after opening: what is kept is read against Stremio's ticks (they aren't kept), and the catalogue is asked if that is due
+setTimeout(() => { Upcoming.recheck().catch(() => null); Upcoming.refresh().catch(e => console.warn('Coming up:', e.message)); }, 20000);
 setInterval(() => Upcoming.refresh().catch(e => console.warn('Coming up:', e.message)), 3600e3);
 
 /** Now and then (and soon after opening): has a show you are caught up on put out an episode? */
@@ -2935,11 +2999,20 @@ function stremioShelf(type, title, pick, info, from) {
   const row = h('div.row');
   const el = h('section.shelf.stremio', null, h('h2', null, title), row);
   nudges(el, row);
+  let drawn = null, ids = [];
   const fill = () => {
-    const items = pick();
+    const items = pick().slice(0, 40);
+    // nothing about it changed: the posters stay as they are (and so does the focus on one of them)
+    const sig = JSON.stringify(items.map(i => [i._id, i.name, i.poster, i.fresh, i.when, i.state && [i.state.video_id, i.state.timeOffset, i.state.duration]]));
+    if (sig === drawn) return true;
+    drawn = sig;
+    // the poster that has the focus, or that a title was opened from, is found again after the row is drawn anew
+    const at = n => (n && n.parentNode === row ? [...row.children].indexOf(n) : -1);
+    const focused = at(document.activeElement), opened = at(App.lastPoster);
+    const again = was => (was < 0 ? null : row.children[Math.max(0, items.findIndex(i => i._id === ids[was]))] || null);
     el.hidden = !items.length;
     row.innerHTML = '';
-    items.slice(0, 40).forEach(i => {
+    items.forEach(i => {
       const p = poster(type, { id: i._id, name: i.name, poster: i.poster, type: i.type }, info);
       const s = i.state || {};
       if (s.timeOffset > 1 && s.duration > 0) p.append(h('div.prog', null, h('i', { style: { width: Math.min(100, s.timeOffset / s.duration * 100) + '%' } })));
@@ -2951,6 +3024,10 @@ function stremioShelf(type, title, pick, info, from) {
       if (i.when) p.append(h('div.whenbadge', null, i.when));
       row.append(p);
     });
+    const f = again(focused), o = again(opened);
+    ids = items.map(i => i._id);
+    if (o) App.lastPoster = o;
+    if (f) { f.focus({ preventScroll: true }); App.lastPoster = f; }
     return true;
   };
   fill();
@@ -4368,6 +4445,7 @@ function viewRD() {
   async function load() {
     let ts;
     try { ts = (await RD.call('GET', '/torrents?limit=200')) || []; } catch (e) {
+      all = []; sift();
       list.innerHTML = '';
       list.append(h('div.empty', null, e.message, h('div', { style: { marginTop: '12px' } }, btn('', 'refresh', 'Try again', load))));
       return;

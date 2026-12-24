@@ -65,7 +65,22 @@ final class Wlog {
     /** The log goes into problem reports: whatever a caller passes, keys and the private parts of addresses
         (an addon's settings in its path, anything after a ?) never reach the file. */
     static String scrub(String s) {
-        if (s == null || (s.indexOf('=') < 0 && s.indexOf(':') < 0 && !s.contains("earer"))) return s;
+        if (s == null) return s;
+        // Android's JSON errors quote the whole text they were given ("… at character 12 of {…}"): a settings file, a list
+        // of downloads with their links. Where it went wrong is enough.
+        int at = s.indexOf(" at character ");
+        if (at >= 0) {
+            int of = at + 14;
+            while (of < s.length() && Character.isDigit(s.charAt(of))) of++;
+            if (of > at + 14 && s.startsWith(" of ", of)) s = s.substring(0, of);
+        }
+        // and "Value {…} of type X cannot be converted to Y" quotes the value
+        int conv = s.indexOf(" cannot be converted to ");
+        if (conv > 0) {
+            int val = s.lastIndexOf("Value ", conv), type = s.lastIndexOf(" of type ", conv);
+            if (val >= 0 && type > val) s = s.substring(0, val + 5) + s.substring(type);
+        }
+        if (s.indexOf('=') < 0 && s.indexOf(':') < 0 && !s.contains("earer")) return s;
         try {
             s = NAMED.matcher(s).replaceAll("$1=…");
             s = BEARER.matcher(s).replaceAll("Bearer …");
