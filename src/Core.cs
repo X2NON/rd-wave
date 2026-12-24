@@ -400,6 +400,15 @@ namespace RdPlayer
             ".flv", ".vob", ".iso", ".mp3", ".flac", ".m4a", ".ogg", ".opus", ".wav"
         };
 
+        /// <summary>From where a video counts as watched (seconds): its last 3 minutes for an episode of 24 minutes or more,
+        /// its last eighth for anything shorter (an 11-minute cartoon isn't "watched" at 8:00), its last 8% for a long film.</summary>
+        public static double WatchedFrom(double len)
+        {
+            if (len <= 0) return 0;
+            double tail = len < 1440 ? Math.Min(180, len * .125) : Math.Max(180, len * .08);
+            return len - tail;
+        }
+
         public static string Size(long b)
         {
             if (b <= 0) return "";
@@ -718,6 +727,9 @@ namespace RdPlayer
         public void Load()
         {
             DownloadDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+            // a save that was cut short leaves only the new file beside where the list should be
+            try { if (!File.Exists(FileName) && File.Exists(FileName + ".tmp")) File.Move(FileName + ".tmp", FileName); }
+            catch (Exception ex) { Paths.Log("store: " + ex.Message); }
             LoadFrom(FileName);
         }
 
@@ -766,6 +778,9 @@ namespace RdPlayer
             catch (Exception ex)
             {
                 Paths.Log("store load: " + ex.Message);
+                // a list that can't be read is kept aside, not written over by the next save
+                try { File.Copy(file, Path.Combine(Path.GetDirectoryName(file), "store.bad.json"), true); }
+                catch { }
             }
         }
 
@@ -804,8 +819,8 @@ namespace RdPlayer
                 root["library"] = lib;
                 string tmp = FileName + ".tmp";
                 File.WriteAllText(tmp, Json.Write(root), Encoding.UTF8);
-                if (File.Exists(FileName)) File.Delete(FileName);
-                File.Move(tmp, FileName);
+                if (File.Exists(FileName)) File.Replace(tmp, FileName, null);
+                else File.Move(tmp, FileName);
             }
             catch (Exception ex)
             {

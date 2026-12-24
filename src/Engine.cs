@@ -723,7 +723,10 @@ namespace RdPlayer
                 bool exists;
                 try { exists = File.Exists(e.FilePath); }
                 catch { exists = false; }
-                if (!exists && FindTransfer(e.FilePath) == null)
+                bool driveThere;
+                try { driveThere = Directory.Exists(Path.GetPathRoot(e.FilePath)); }
+                catch { driveThere = false; }
+                if (driveThere && !exists && FindTransfer(e.FilePath) == null)
                 {
                     store.Library.RemoveAt(n);
                     pruned = true;
@@ -818,7 +821,19 @@ namespace RdPlayer
         /// Gets a file onto this PC with aria2, or plays it straight away if it's already here.
         /// Returns what to tell the user (null when the player opened).
         /// </summary>
+        readonly HashSet<string> starting = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         async Task<string> Get(PlaySource src, PartRequest part, bool autoPlay)
+        {
+            string k = KeyOf(src) ?? (src != null && src.Local != null ? src.Local.FilePath : null);
+            if (k == null) return await GetOnce(src, part, autoPlay);
+            if (part != null) k += "|" + part.From.ToString("0", CultureInfo.InvariantCulture) + "-" + part.To.ToString("0", CultureInfo.InvariantCulture);
+            if (!starting.Add(k)) return "It's already starting.";
+            try { return await GetOnce(src, part, autoPlay); }
+            finally { starting.Remove(k); }
+        }
+
+        async Task<string> GetOnce(PlaySource src, PartRequest part, bool autoPlay)
         {
             double start = part != null ? part.From : 0;
             double stop = part != null && part.To < part.Probe.Index.Duration - 1 ? part.To : 0;
@@ -1338,7 +1353,8 @@ namespace RdPlayer
                     r.ResumeSec = e.ResumeSec;
                     r.SavePosition = (sec, len) =>
                     {
-                        double keep = sec > 30 && sec < len - 180 ? sec : 0;
+                        if (sec <= 30 && e.ResumeSec > 0) return;   // opened and closed again: the place it had stays
+                        double keep = sec > 30 && sec < Fmt.WatchedFrom(len) ? sec : 0;
                         if (Math.Abs(keep - e.ResumeSec) < 1) return;
                         e.ResumeSec = keep;
                         store.Save();
@@ -1351,10 +1367,19 @@ namespace RdPlayer
                     playPath = path; playSec = sec; playLen = len; playSeen = DateTime.UtcNow;
                     if (save != null) save(sec, len);
                 };
+                long lastHave = 0;
                 r.Progress = () =>
                 {
+                    // {bytes here, bytes in all, 1 = arriving, 2 = stopped part way (paused or failed), 0 = not held}
                     Transfer t = FindTransfer(path);
-                    if (t == null || t.Span != null || t.Total <= 0) return null;
+                    if (t == null)
+                    {
+                        LocalEntry le = store.ByPath(path);
+                        if (le == null || le.Complete || le.Wanted != null || le.Bytes <= 0) return null;   // all of it is here
+                        long kept = lastHave > 0 ? lastHave : le.Done;
+                        return kept >= le.Bytes ? null : new long[] { kept, le.Bytes, 2 };
+                    }
+                    if (t.Span != null || t.Total <= 0) return null;
                     long have = t.Done;
                     // aria2 fills the file in 16 MB stretches side by side: what counts is the stretch the video is in
                     List<long[]> pieces = t.Pieces;
@@ -1366,7 +1391,8 @@ namespace RdPlayer
                         foreach (long[] x in pieces) if (x[0] <= at && at < x[1]) { run = x[1]; break; }
                         have = Math.Min(have, run);
                     }
-                    return new long[] { have, t.Total, t.State == "active" ? 1 : 0 };
+                    lastHave = have;
+                    return new long[] { have, t.Total, t.State == "active" ? 1 : t.State == "done" || have >= t.Total ? 0 : 2 };
                 };
             }
             // where Stremio says you stopped, when there's nothing on this PC

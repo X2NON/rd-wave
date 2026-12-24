@@ -446,7 +446,8 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         double t = mp.getTime() / 1000.0, len = length / 1000.0;
         if (t <= 0 || len <= 0) return false;
         if (stopSec > 0) return t >= stopSec - 30;
-        double from = len < 600 ? len * .92 : Math.min(len - 180, len * .92);
+        // its last 3 minutes for an episode of 24 minutes or more, its last eighth for anything shorter, its last 8% for a long film
+        double from = len - (len < 1440 ? Math.min(180, len * .125) : Math.max(180, len * .08));
         return t >= from;
     }
 

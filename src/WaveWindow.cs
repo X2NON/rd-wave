@@ -40,7 +40,7 @@ namespace RdPlayer
         readonly Grid root = new Grid();
         readonly WebView2 web = new WebView2();
         readonly Grid stage = new Grid();
-        bool quitting, full, fullForPlayer, pageReady, started;
+        bool quitting, full, fullForPlayer, pageReady, started, replacing;
         string pageStore;                      // the page's latest saved settings, waiting to be written
         DispatcherTimer storeTimer;
         WindowState preState;
@@ -475,7 +475,9 @@ namespace RdPlayer
 
         public void Play(PlayRequest r)
         {
-            if (Player != null) Player.Close();
+            // one video making way for the next: full screen and a room's side panel stay as they are
+            if (Player != null) { replacing = true; try { Player.Close(); } finally { replacing = false; } }
+            if (panelOn && !r.Room) SetPanel(false, null, null, false);
             Dictionary<string, object> d = Msg("cinema");
             d["on"] = true;
             Post(d);
@@ -503,10 +505,10 @@ namespace RdPlayer
         {
             if (Player != p) return;
             Player = null;
-            if (panelOn) SetPanel(false, null, null, false);
+            if (panelOn && !replacing) SetPanel(false, null, null, false);
             stage.Visibility = Visibility.Collapsed;
             web.Visibility = Visibility.Visible;
-            if (fullForPlayer) SetFull(false, false);
+            if (fullForPlayer && !replacing) SetFull(false, false);
             web.Focus();
             Dictionary<string, object> d = Msg("cinema");
             d["on"] = false;

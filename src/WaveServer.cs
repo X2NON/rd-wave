@@ -184,6 +184,8 @@ namespace RdPlayer
                         if (parts[0] == "POST" && path == "/pc/room/write") r = await RoomWrite(ns, head, query);
                         else if (parts[0] == "POST" && path == "/pc/report/save") r = await ReportSave(ns, head, query);
                         else if (parts[0] != "GET" && parts[0] != "HEAD") r = Reply.Error(405, "Only GET is used here.");
+                        // pictures are fetched (and kept) for RD Wave's own page, not for some other site open in a browser
+                        else if (path == "/img" && string.Equals(HeaderValue(head, "Sec-Fetch-Site"), "cross-site", StringComparison.OrdinalIgnoreCase)) r = Reply.Error(403, "Not from RD Wave.");
                         else r = await Route(path, query);
                     }
                     catch (Exception ex)

@@ -126,6 +126,14 @@ namespace RdPlayer
                 audioDelayApplied = true;
                 if (PlayerPrefs.AudioDelayMs != 0) LibVlc.libvlc_audio_set_delay(vlc.Mp, PlayerPrefs.AudioDelayMs * 1000);
             }
+            if (restartAt > 0 && st == VlcPlayback.Playing)
+            {
+                LibVlc.libvlc_media_player_set_time(vlc.Mp, restartAt);
+                Paths.Log("player: carried on at " + Fmt.Clock(restartAt / 1000.0) + " after the stream broke off");
+                restartAt = 0;
+            }
+            // nothing heard about the next episode for ten minutes: the wait is over
+            if (nextNote != null && nextSpin && (DateTime.Now - nextSaidAt).TotalMinutes > 10) { nextNote = null; nextSpin = false; Status(null, false); }
             if (sleepAt != default(DateTime) && !req.Room)
             {
                 double left = (sleepAt - DateTime.Now).TotalSeconds;

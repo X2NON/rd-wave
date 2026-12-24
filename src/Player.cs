@@ -162,6 +162,11 @@ namespace RdPlayer
         public static bool RoomHost;
         bool CanAutoplay { get { return HasNext && req.StopSec <= 0 && (!req.Room || RoomHost); } }
         long lastPos;              // where it last was while playing: a stream that breaks off also "ends"
+        bool stalled;              // the download it plays from has stopped part way
+        long restartAt;            // Play after a stream broke off: carry on from here
+        bool resumeHold;           // "Pick up at…" is unanswered: closing now must not wipe the place
+        SizeChangedEventHandler onStageSize;
+        DateTime nextSaidAt;       // the last word about the next episode
         bool autoTried;            // this ending already asked for the next one
         DateTime autoAt;           // when the next one starts (default: not counting)
         Border autoTrack;
@@ -355,7 +360,9 @@ namespace RdPlayer
             if (volDirty) { volDirty = false; PlayerPrefs.Save(); }
             bool watched = Watched();
             double atSec = vlc != null ? Math.Max(0, LibVlc.libvlc_media_player_get_time(vlc.Mp)) / 1000.0 : 0, lenSec = length / 1000.0;
-            if (vlc != null && LibVlc.libvlc_media_player_get_state(vlc.Mp) == VlcPlayback.Ended) atSec = lenSec;
+            if (vlc != null && LibVlc.libvlc_media_player_get_state(vlc.Mp) == VlcPlayback.Ended) atSec = ReallyEnded() ? lenSec : lastPos / 1000.0;
+            if (ResumeHeld()) { atSec = req.ResumeSec; watched = false; }   // opened, never chose, left: the place it had stays
+            if (onStageSize != null) { stage.SizeChanged -= onStageSize; onStageSize = null; }
             VlcPlayback v = vlc;
             vlc = null;
             if (ov != null)
@@ -391,18 +398,36 @@ namespace RdPlayer
         {
             if (vlc == null) return false;
             int st = LibVlc.libvlc_media_player_get_state(vlc.Mp);
-            if (st == VlcPlayback.Ended) return true;
-            double t = LibVlc.libvlc_media_player_get_time(vlc.Mp) / 1000.0, len = length / 1000.0;
+            bool ended = st == VlcPlayback.Ended;
+            if (ended && req.StopSec <= 0) return ReallyEnded();   // a stream that broke off "ends" too
+            double t = (ended ? lastPos : LibVlc.libvlc_media_player_get_time(vlc.Mp)) / 1000.0, len = length / 1000.0;
             if (t <= 0 || len <= 0) return false;
             if (req.StopSec > 0) return t >= req.StopSec - 30;
-            double from = len < 600 ? len * .92 : Math.Min(len - 180, len * .92);
+            double from = Fmt.WatchedFrom(len);
             return t >= from;
+        }
+
+        /// <summary>The video reached its real end (its last 90 seconds, or its last thirtieth), not a stream that broke off.</summary>
+        bool ReallyEnded() { return length > 0 && lastPos >= length - Math.Max(90000, length / 30); }
+
+        /// <summary>"Pick up at…" was offered and nobody chose: until two minutes have played, the place it had is kept.</summary>
+        bool ResumeHeld()
+        {
+            if (!resumeHold || vlc == null) return false;
+            if (LibVlc.libvlc_media_player_get_time(vlc.Mp) >= 120000) resumeHold = false;
+            return resumeHold;
         }
 
         void SavePos()
         {
             if (vlc == null || req.SavePosition == null || length <= 0) return;
-            try { req.SavePosition(LibVlc.libvlc_media_player_get_time(vlc.Mp) / 1000.0, length / 1000.0); }
+            if (ResumeHeld()) return;
+            try
+            {
+                bool ended = LibVlc.libvlc_media_player_get_state(vlc.Mp) == VlcPlayback.Ended;
+                long at = ended ? (ReallyEnded() ? length : lastPos) : LibVlc.libvlc_media_player_get_time(vlc.Mp);
+                req.SavePosition(at / 1000.0, length / 1000.0);
+            }
             catch { }
         }
 
@@ -437,7 +462,8 @@ namespace RdPlayer
             if (pr != null && pr[1] > 0)
             {
                 downFrac = Math.Min(1, (double)pr[0] / pr[1]);
-                bool active = pr[2] == 1;
+                bool active = pr[2] >= 1;   // arriving, or stopped part way: either way the video can't go past it
+                stalled = pr[2] == 2;
                 if (active && length > 0)
                 {
                     double at = (double)t / length;
@@ -488,6 +514,7 @@ namespace RdPlayer
             waitingNow = waiting || pendingSeek >= 0;
             if (req.Room && waitingNow != waitSent) { waitSent = waitingNow; Emit("waiting", waitingNow); }
             if (nextNote != null) Status(nextNote.Length > 0 ? nextNote : null, nextSpin);
+            else if (waiting && buffering && stalled) Status("The download has stopped. Start it again in Downloads.", false);
             else if (waiting) Status(null, true);
             else if (st == VlcPlayback.Error) Status("VLC couldn't play this file.", false);
             else if (st == VlcPlayback.Ended) AtEnd();
@@ -657,6 +684,7 @@ namespace RdPlayer
             int st = LibVlc.libvlc_media_player_get_state(vlc.Mp);
             if (st == VlcPlayback.Ended || st == VlcPlayback.Stopped)
             {
+                restartAt = st == VlcPlayback.Ended && !ReallyEnded() ? lastPos : 0;
                 LibVlc.libvlc_media_player_stop(vlc.Mp);
                 LibVlc.libvlc_media_player_play(vlc.Mp);
                 userPaused = false;
@@ -668,6 +696,7 @@ namespace RdPlayer
             userPaused = pause;
             Did(pause ? "a pause here" : "play here");
             if (!pause) buffering = false;
+            if (!pause && nextNote != null && nextSpin) { nextNote = null; nextSpin = false; Status(null, false); }   // playing on: the wait for the next episode is over
             LibVlc.libvlc_media_player_set_pause(vlc.Mp, pause ? 1 : 0);
             Flash(pause ? GPause : GPlay);
             Emit(pause ? "pause" : "play", false);
@@ -695,14 +724,15 @@ namespace RdPlayer
                 return;
             }
             long[] pr = req.Progress != null ? req.Progress() : null;
-            if (pr != null && pr[2] == 1 && length > 0 && pr[1] > 0)
+            if (pr != null && pr[2] >= 1 && length > 0 && pr[1] > 0)
             {
                 // land with room to keep playing: twice the margin the download guard wants ahead
                 long margin = Math.Max(48L << 20, pr[1] / 60);
                 double maxFrac = (double)(pr[0] - 3 * margin) / pr[1];
-                if ((double)ms / length > maxFrac)
+                long cur = Math.Max(0, LibVlc.libvlc_media_player_get_time(vlc.Mp));
+                if (ms > cur && (double)ms / length > maxFrac)
                 {
-                    ms = (long)(Math.Max(0, maxFrac) * length);
+                    ms = Math.Max(cur, (long)(Math.Max(0, maxFrac) * length));
                     Osd("That part hasn't downloaded yet", -1);
                 }
             }
@@ -781,11 +811,12 @@ namespace RdPlayer
                         {
                             // the host can't go past its own download either
                             long[] pr = req.Progress != null ? req.Progress() : null;
-                            if (pr != null && pr[2] == 1 && length > 0 && pr[1] > 0)
+                            if (pr != null && pr[2] >= 1 && length > 0 && pr[1] > 0)
                             {
                                 long margin = Math.Max(48L << 20, pr[1] / 60);
                                 double maxFrac = (double)(pr[0] - 3 * margin) / pr[1];
-                                if ((double)ms / length > maxFrac) ms = (long)(Math.Max(0, maxFrac) * length);
+                                long cur = Math.Max(0, LibVlc.libvlc_media_player_get_time(vlc.Mp));
+                                if (ms > cur && (double)ms / length > maxFrac) ms = Math.Max(cur, (long)(Math.Max(0, maxFrac) * length));
                             }
                             LibVlc.libvlc_media_player_set_time(vlc.Mp, ms);
                         }
@@ -897,10 +928,14 @@ namespace RdPlayer
 
         public void OnKey(object sender, KeyEventArgs e)
         {
+            if (ov == null || closed || resumeBox == null) return;   // a key in the moment before the player is built
             lastMove = DateTime.Now;
             Key k = e.Key == Key.System ? e.SystemKey : e.Key;
             bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
             if (TalkKey(k, true, e.IsRepeat)) { e.Handled = true; return; }   // a room's push-to-talk
+            // a key held down repeats only where that is wanted: moving, jumping, volume, timings
+            if (e.IsRepeat && k != Key.Left && k != Key.Right && k != Key.Up && k != Key.Down && k != Key.J && k != Key.L && k != Key.G && k != Key.H
+                && k != Key.OemComma && k != Key.OemPeriod) { e.Handled = true; return; }
             if (menuOpen)
             {
                 switch (k)
@@ -1037,6 +1072,12 @@ namespace RdPlayer
         void ApplyPrefs()
         {
             prefTicks++;
+            if (prefTicks == 1 && !userVol && LibVlc.libvlc_audio_get_mute(vlc.Mp) == 1)
+            {
+                LibVlc.libvlc_audio_set_mute(vlc.Mp, 0);
+                DrawVolume(Vol, false);
+                Paths.Log("player: it opened muted; unmuted");
+            }
             if (!userVol && PlayerPrefs.Volume > 0 && LibVlc.libvlc_audio_get_volume(vlc.Mp) != PlayerPrefs.Volume)
             {
                 LibVlc.libvlc_audio_set_volume(vlc.Mp, Math.Min(150, PlayerPrefs.Volume));
@@ -1817,7 +1858,8 @@ namespace RdPlayer
             if (!screenHooked)
             {
                 screenHooked = true;   // "your screen" follows the window: full screen, resizing
-                stage.SizeChanged += delegate { if (Aspects[scaleMode] == "screen" || Crops[cropMode] == "screen") ApplyPicture(); };
+                onStageSize = delegate { if (Aspects[scaleMode] == "screen" || Crops[cropMode] == "screen") ApplyPicture(); };
+                stage.SizeChanged += onStageSize;
             }
             string a = VlcRatio(Aspects[scaleMode]), c = VlcRatio(Crops[cropMode]);
             LibVlc.libvlc_video_set_aspect_ratio(vlc.Mp, a == null ? null : LibVlc.U8(a));
@@ -1885,6 +1927,7 @@ namespace RdPlayer
             if (nextTimer != null) nextTimer.Stop();
             nextNote = "";   // the ring alone until RD Wave knows which episode it is
             nextSpin = true;
+            nextSaidAt = DateTime.Now;
             Osd("Next episode", -1);
             Paths.Log("player: next episode asked for");
             win.RequestNext(nextId, req.FileName, req.Title, req.Link);
@@ -1896,6 +1939,7 @@ namespace RdPlayer
             if (closed || id != nextId || string.IsNullOrEmpty(text)) return;
             nextNote = text;
             nextSpin = !failed;
+            nextSaidAt = DateTime.Now;
             if (nextTimer == null)
             {
                 nextTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
@@ -1972,11 +2016,12 @@ namespace RdPlayer
             sp.Children.Add(row);
             resumeBox.Child = sp;
             resumeBox.Visibility = Visibility.Visible;
+            resumeHold = true;
             SelectResume(0);
             resumeBox.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(360)) { EasingFunction = Out });
             resumeBox.RenderTransform.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(16, 0, TimeSpan.FromMilliseconds(460)) { EasingFunction = Out });
             DispatcherTimer hide = new DispatcherTimer { Interval = TimeSpan.FromSeconds(12) };
-            hide.Tick += delegate { hide.Stop(); if (resumeBox.Visibility == Visibility.Visible) PickResume(1); };
+            hide.Tick += delegate { hide.Stop(); if (resumeBox.Visibility == Visibility.Visible) PickResume(1, false); };
             hide.Start();
         }
 
@@ -1992,9 +2037,10 @@ namespace RdPlayer
             }
         }
 
-        void PickResume(int i)
+        void PickResume(int i, bool byHand = true)
         {
             if (resumeBox.Visibility != Visibility.Visible) return;
+            if (byHand) resumeHold = false;
             if (i == 0) SeekTo((long)(req.ResumeSec * 1000));
             DoubleAnimation fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(220)) { EasingFunction = Out };
             fade.Completed += delegate { resumeBox.Visibility = Visibility.Collapsed; };
