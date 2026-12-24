@@ -3265,6 +3265,9 @@ document.addEventListener('keydown', e => {
 // Controllers: d-pad or left stick to move, the bottom face button to choose, the right one to go back.
 (function gamepads() {
   const held = {};
+  let wasMine = false;
+  let front = true;   // the PC app says when its window is, and isn't, the one in front
+  Host.on('front', m => { front = !!m.on; });
   const press = (name, fn, now) => {
     const h0 = held[name];
     if (!h0) { held[name] = { at: now, next: now + 380 }; fn(); }
@@ -3272,8 +3275,20 @@ document.addEventListener('keydown', e => {
   };
   function poll(now) {
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
-    const p = [...pads].find(Boolean);
-    if (p) {
+    // Only while RD Wave is the window in front, and not behind a video (unless the sidebar beside it is in use).
+    // A controller reports to every program at once: without this, playing a game beside RD Wave moved its menus
+    // and pressed its buttons.
+    const behindVideo = document.body.classList.contains('cinema') && !document.hasFocus();
+    const mine = front && !Still.away && document.visibilityState !== 'hidden' && !behindVideo
+      && (Host.kind !== 'web' || document.hasFocus());
+    const p = mine ? [...pads].find(Boolean) : null;
+    if (!p) { for (const k in held) delete held[k]; wasMine = false; }
+    else if (!wasMine) {
+      // just came to the front: a button still held from the game isn't a press here
+      wasMine = true;
+      const b = i => p.buttons[i] && p.buttons[i].pressed;
+      ['ok', 'back'].forEach((k, i) => { if (b(i)) held[k] = { at: now, next: Infinity }; });
+    } else {
       const b = i => p.buttons[i] && p.buttons[i].pressed;
       const ax = p.axes[0] || 0, ay = p.axes[1] || 0;
       const state = {

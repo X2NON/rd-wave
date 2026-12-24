@@ -55,7 +55,8 @@ final class Downloads {
     static boolean offline(Throwable e) {
         return e instanceof java.net.UnknownHostException || e instanceof java.net.ConnectException || e instanceof java.net.NoRouteToHostException
                 || e instanceof java.net.SocketTimeoutException || e instanceof java.net.SocketException || e instanceof java.io.EOFException
-                || e instanceof javax.net.ssl.SSLException;
+                // a certificate that is wrong stays wrong: that one is the server's fault, and waiting won't mend it
+                || (e instanceof javax.net.ssl.SSLException && !(e instanceof javax.net.ssl.SSLHandshakeException) && !(e instanceof javax.net.ssl.SSLPeerUnverifiedException));
     }
 
     private static Downloads instance;
@@ -613,7 +614,7 @@ final class Downloads {
 
         void work(int slot) {
             if (!ranges) { whole(); return; }
-            int fails = 0, drops = 0;
+            int fails = 0, drops = 0, empty = 0;
             long seen = moved.get();
             while (!stopped) {
                 int p = claim();
@@ -622,6 +623,7 @@ final class Downloads {
                     piece(slot, p);
                     fails = 0;
                     drops = 0;
+                    empty = 0;
                     lastGood = System.currentTimeMillis();
                     note(null);
                     synchronized (Downloads.this) { it.pieces.set(p); it.part.remove(p); }
@@ -637,9 +639,12 @@ final class Downloads {
                     if (stopped) return;
                     Wlog.i(TAG, "piece " + p + ": " + e);
                     long m = moved.get();
-                    if (m != seen) { seen = m; lastGood = System.currentTimeMillis(); }   // some of it still arrives
-                    // the connection went (not the file, not the link): it waits for it to come back rather than failing the whole queue
-                    boolean net = offline(e) && System.currentTimeMillis() - lastGood < OFFLINE_FOR;
+                    if (m != seen) { seen = m; empty = 0; lastGood = System.currentTimeMillis(); }   // some of it still arrives
+                    else empty++;
+                    // the connection went (not the file, not the link): it waits for it to come back rather than failing the whole queue.
+                    // A server that answers and then hangs up with nothing, time after time, is not "no internet".
+                    boolean hungUp = e instanceof java.io.EOFException && empty >= 4;
+                    boolean net = offline(e) && !hungUp && System.currentTimeMillis() - lastGood < OFFLINE_FOR;
                     if (net) { if (++drops >= 2) note("waiting for the internet"); }
                     else if (offline(e) || ++fails >= TRIES) { stop("error", say(e)); return; }
                     if (!nap(Math.min(30000, 1500L << Math.min(net ? drops : fails, 5)))) return;

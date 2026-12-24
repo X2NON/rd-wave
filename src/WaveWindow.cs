@@ -33,6 +33,7 @@ namespace RdPlayer
         static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
         static readonly uint ownPid = (uint)Process.GetCurrentProcess().Id;
         int focusSent = 1;                     // what the page was last told: 1 in front (how it starts), 0 behind
+        int frontSent = -1;                    // and the plain truth it was last told, for the controller: -1 nothing yet
 
         readonly Engine engine;
         readonly WaveServer server;
@@ -285,6 +286,8 @@ namespace RdPlayer
             {
                 pageReady = true;
                 focusSent = 1;   // it always starts with sound; only a switch away quiets it
+                frontSent = -1;
+                SendFront(InFront() ? 1 : 0);    // whether it is in front right now, for the controller
                 Dictionary<string, object> fs = Msg("fullscreen");   // for the full screen button's look
                 fs["on"] = full;
                 Post(fs);
@@ -389,11 +392,23 @@ namespace RdPlayer
         {
             if (!pageReady) return;
             int now = InFront() ? 1 : 0;
+            SendFront(now);
             if (now == focusSent) return;
             focusSent = now;
             Dictionary<string, object> m = Msg("focus");
             m["on"] = now == 1;
             Post(m);
+        }
+
+        /// <summary>A game controller reports to every program at once: the page only listens to it while this window
+        /// really is the one in front. (The sound's rule is kinder: it starts with sound even when opened behind.)</summary>
+        void SendFront(int now)
+        {
+            if (!pageReady || now == frontSent) return;
+            frontSent = now;
+            Dictionary<string, object> f = Msg("front");
+            f["on"] = now == 1;
+            Post(f);
         }
 
         /// <summary>Sends a message to the page (any thread).</summary>

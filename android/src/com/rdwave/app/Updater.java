@@ -39,6 +39,7 @@ final class Updater {
     private static int session = -1;          // the installer's session for this update
     private static Intent confirmAgain;       // the installer's question, to show again if it was left unanswered
     private static long installingAt;
+    private static boolean copying;           // the downloaded file is being handed to the installer
 
     private Updater() { }
 
@@ -64,6 +65,7 @@ final class Updater {
         if (!allowed(url, debug)) return fail("That isn't an RD Wave release.");
         if (!sum.matches("[0-9a-f]{64}")) return fail("The release doesn't say what the APK's checksum is, so it can't be checked.");
         if ("downloading".equals(state) || "verifying".equals(state)) return state();
+        if ("installing".equals(state) && copying) return state();   // still handing the file to Android's installer
         if ("installing".equals(state)) {
             // Android's question was left open (Home, a call) and never answered: show it again rather than sit in "installing" for good
             PackageInstaller pi = a.getPackageManager().getPackageInstaller();
@@ -92,9 +94,11 @@ final class Updater {
 
     private static void run(Context c, String url, String want, long size) {
         File dir = new File(c.getCacheDir(), "update");
-        File apk = new File(dir, "RDWave.apk");
+        File apk = new File(dir, "RDWave-" + System.nanoTime() + ".apk");   // its own file: a second try never writes over this one
         try {
             dir.mkdirs();
+            File[] old = dir.listFiles();
+            if (old != null) for (File f : old) if (System.currentTimeMillis() - f.lastModified() > 3600000L) f.delete();   // left by a run that was killed
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             String at = url;
             Net.Response r = null;
@@ -125,7 +129,7 @@ final class Updater {
             for (byte b : md.digest()) have.append(String.format(Locale.ROOT, "%02x", b));
             if (size > 0 && apk.length() != size) throw new IOException("The download came out the wrong size. Try again.");
             if (!have.toString().equals(want)) throw new IOException("The download doesn't match the release's checksum, so it wasn't installed. Try again.");
-            synchronized (Updater.class) { state = "installing"; error = null; installingAt = System.currentTimeMillis(); confirmAgain = null; }
+            synchronized (Updater.class) { state = "installing"; error = null; installingAt = System.currentTimeMillis(); confirmAgain = null; copying = true; }
             install(c, apk);
         } catch (Exception e) {
             Wlog.w(TAG, "update failed", e);
@@ -133,6 +137,7 @@ final class Updater {
             // its own reasons end in a full stop; anything else is the connection's
             set("error", m != null && m.endsWith(".") ? m : "Couldn't download the update (" + (m != null ? m : e.toString()) + ").");
         } finally {
+            synchronized (Updater.class) { copying = false; }
             apk.delete();   // the installer has its own copy by now: 100 MB doesn't stay behind in the cache
         }
     }
@@ -155,6 +160,7 @@ final class Updater {
             int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
             Intent done = new Intent(DONE).setPackage(c.getPackageName());
             s.commit(PendingIntent.getBroadcast(c, id, done, flags).getIntentSender());
+            synchronized (Updater.class) { installingAt = System.currentTimeMillis(); }   // Android has it from here: the wait for its question starts now
         }
     }
 
@@ -180,6 +186,9 @@ final class Updater {
                 int st = i.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
                 // Before Android 13 any app can send this broadcast: there, only the installer's word about this very update counts
                 synchronized (Updater.class) {
+                    // an update that was given up on (asked again, started over) still reports its end: that isn't this one's
+                    int about = i.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1);
+                    if (about != -1 && about != session) { Wlog.i(TAG, "an installer message about an earlier try: ignored"); return; }
                     if (Build.VERSION.SDK_INT < 33 && (!"installing".equals(state) || i.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1) != session)) {
                         Wlog.w(TAG, "ignored an installer message that isn't about this update");
                         return;

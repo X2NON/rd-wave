@@ -58,18 +58,29 @@ final class Wlog {
     static final java.util.regex.Pattern BEARER = java.util.regex.Pattern.compile("\\bBearer\\s+[A-Za-z0-9._\\-]{8,}", java.util.regex.Pattern.CASE_INSENSITIVE);
     static final java.util.regex.Pattern QUERY = java.util.regex.Pattern.compile("(https?://[^\\s?#\"']+)\\?[^\\s\"']*");
     static final java.util.regex.Pattern LINK = java.util.regex.Pattern.compile("(https?://[^\\s/\"']*real-debrid\\.com/d/)[^\\s/\"']+", java.util.regex.Pattern.CASE_INSENSITIVE);
-    static final java.util.regex.Pattern PATH = java.util.regex.Pattern.compile("(https?://[^\\s/\"']+/)[A-Za-z0-9_\\-=%|.~]{48,}(?=/)");
+    static final java.util.regex.Pattern KEYED = java.util.regex.Pattern.compile("(\\b(?:access_token|refresh_token|auth_token|api_key|apikey|authKey|token|password|secret)\"?\\s*[:=]\\s*\"?)[^\\s\"',;&|]{6,}", java.util.regex.Pattern.CASE_INSENSITIVE);
+    static final java.util.regex.Pattern URLS = java.util.regex.Pattern.compile("(https?://[^\\s/\"']+)(/[^\\s\"']*)");
+    static final java.util.regex.Pattern SEG = java.util.regex.Pattern.compile("(?<=/)[^/]{48,}(?=/)");
 
     /** The log goes into problem reports: whatever a caller passes, keys and the private parts of addresses
         (an addon's settings in its path, anything after a ?) never reach the file. */
     static String scrub(String s) {
-        if (s == null || (s.indexOf('=') < 0 && !s.contains("://") && !s.contains("earer"))) return s;
+        if (s == null || (s.indexOf('=') < 0 && s.indexOf(':') < 0 && !s.contains("earer"))) return s;
         try {
             s = NAMED.matcher(s).replaceAll("$1=…");
             s = BEARER.matcher(s).replaceAll("Bearer …");
             s = QUERY.matcher(s).replaceAll("$1");
             s = LINK.matcher(s).replaceAll("$1…");
-            s = PATH.matcher(s).replaceAll("$1…");
+            s = KEYED.matcher(s).replaceAll("$1…");   // "access_token":"…", token: …, and what a value kept after a /
+            // any long piece of an address's path (an addon's settings, wherever in the path they sit); the file name at its end stays
+            java.util.regex.Matcher m = URLS.matcher(s);
+            if (m.find()) {
+                StringBuffer b = new StringBuffer();
+                do m.appendReplacement(b, java.util.regex.Matcher.quoteReplacement(m.group(1) + SEG.matcher(m.group(2)).replaceAll("…")));
+                while (m.find());
+                m.appendTail(b);
+                s = b.toString();
+            }
         } catch (Exception ignored) { }
         return s;
     }

@@ -158,7 +158,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        Images.down.clear();   // back in the app, perhaps on another network: servers it couldn't reach get another try
+        Images.resumed();   // back in the app, perhaps on another network: there, servers it couldn't reach get another try
         if (web != null && loaded) web.evaluateJavascript("window.onAppResume && window.onAppResume()", null);
         if (vizWanted) vizStart();
     }

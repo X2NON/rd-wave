@@ -36,6 +36,35 @@ final class Images {
     static final Set<String> up = Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
     static final Map<String, Object> gates = new HashMap<>();
     static final Map<String, String> imdb = new ConcurrentHashMap<>();     // tt id -> image address ("" = none)
+    static final Map<String, Integer> bad = new ConcurrentHashMap<>();     // host -> pictures in a row that failed after it answered
+    static volatile String lastNet;
+
+    /** Back in the app. On another network than last time (Wi-Fi for mobile data, another Wi-Fi), the servers it
+        couldn't reach get another try at once; on the same one, what it learned stands. */
+    static void resumed() {
+        new Thread(() -> {
+            String now = network();
+            if (now.equals(lastNet)) return;
+            lastNet = now;
+            down.clear();
+            bad.clear();
+        }, "rdwave-net").start();
+    }
+
+    /** This device's own addresses: they change with the network, and reading them needs no permission. */
+    static String network() {
+        StringBuilder b = new StringBuilder();
+        try {
+            java.util.Enumeration<java.net.NetworkInterface> all = java.net.NetworkInterface.getNetworkInterfaces();
+            while (all != null && all.hasMoreElements()) {
+                java.net.NetworkInterface n = all.nextElement();
+                if (!n.isUp() || n.isLoopback()) continue;
+                java.util.Enumeration<java.net.InetAddress> as = n.getInetAddresses();
+                while (as.hasMoreElements()) b.append(n.getName()).append('=').append(as.nextElement().getHostAddress()).append(';');
+            }
+        } catch (Exception ignored) { }
+        return b.toString();
+    }
 
     private Images() { }
 
@@ -119,10 +148,18 @@ final class Images {
                 if (r.code != 200) return null;
                 String type = r.header("content-type");
                 if (type != null && !type.startsWith("image/")) return null;
-                return Net.readAll(r.body, 8 << 20);
+                byte[] got = Net.readAll(r.body, 8 << 20);
+                bad.remove(u.getHost());
+                return got;
             } catch (IOException e) {
-                // one picture that failed isn't a server that can't be reached: the next one asks again (reachable() decides)
-                up.remove(u.getHost());
+                // one picture that failed isn't a server that can't be reached: the next one asks again (reachable() decides).
+                // A server that answers the knock and then sends nothing, twice running, is left alone for a minute:
+                // otherwise every poster on the page waits out its own 12 seconds.
+                String host = u.getHost();
+                up.remove(host);
+                Integer n = bad.get(host);
+                if (n != null && n >= 1) { bad.remove(host); down.put(host, System.currentTimeMillis() + 60000); }
+                else bad.put(host, 1);
                 return null;
             } finally {
                 if (r != null) r.close();

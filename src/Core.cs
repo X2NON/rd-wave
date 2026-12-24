@@ -81,20 +81,24 @@ namespace RdPlayer
         static readonly Regex secretBearer = new Regex(@"\bBearer\s+[A-Za-z0-9._\-]{8,}", RegexOptions.IgnoreCase);
         static readonly Regex secretQuery = new Regex(@"(https?://[^\s?#""']+)\?[^\s""']*");
         static readonly Regex secretLink = new Regex(@"(https?://[^\s/""']*real-debrid\.com/d/)[^\s/""']+", RegexOptions.IgnoreCase);
-        static readonly Regex secretPath = new Regex(@"(https?://[^\s/""']+/)[A-Za-z0-9_\-=%|.~]{48,}(?=/)");
+        static readonly Regex secretKeyed = new Regex(@"(\b(?:access_token|refresh_token|auth_token|api_key|apikey|authKey|token|password|secret)""?\s*[:=]\s*""?)[^\s""',;&|]{6,}", RegexOptions.IgnoreCase);
+        static readonly Regex secretUrl = new Regex(@"(https?://[^\s/""']+)(/[^\s""']*)");
+        static readonly Regex secretSeg = new Regex(@"(?<=/)[^/]{48,}(?=/)");
 
         /// <summary>The log goes into problem reports: whatever a caller passes, keys and the private parts of addresses
         /// (an addon's settings in its path, anything after a ?) never reach the file.</summary>
         public static string Scrub(string s)
         {
-            if (string.IsNullOrEmpty(s) || (s.IndexOf('=') < 0 && s.IndexOf("://", StringComparison.Ordinal) < 0 && s.IndexOf("earer", StringComparison.Ordinal) < 0)) return s;
+            if (string.IsNullOrEmpty(s) || (s.IndexOf('=') < 0 && s.IndexOf(':') < 0 && s.IndexOf("earer", StringComparison.Ordinal) < 0)) return s;
             try
             {
                 s = secretNamed.Replace(s, "$1=…");
                 s = secretBearer.Replace(s, "Bearer …");
                 s = secretQuery.Replace(s, "$1");
                 s = secretLink.Replace(s, "$1…");
-                s = secretPath.Replace(s, "$1…");
+                s = secretKeyed.Replace(s, "$1…");   // "access_token":"…", token: …, and what a value kept after a /
+                // any long piece of an address's path (an addon's settings, wherever in the path they sit); the file name at its end stays
+                s = secretUrl.Replace(s, m => m.Groups[1].Value + secretSeg.Replace(m.Groups[2].Value, "…"));
             }
             catch { }
             return s;

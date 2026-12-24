@@ -77,6 +77,10 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
     ParcelFileDescriptor localFd;
     boolean started, wasPlaying = true, ended, opening, buffering, reported, shown = true;
     boolean broke;          // it "ended" because the stream broke off, not because the video was over
+    long brokeAt = -1;      // where it last broke off
+    boolean shortEnd;       // it ended twice at that same place: the copy itself is cut short, so that is its end
+    boolean toldWatched;    // RD Wave has been told this viewing counts as watched: once is enough
+    boolean awake = true;   // the screen is being kept on
     boolean resumeHold;     // "Pick up at…" is unanswered: leaving now must not wipe the place
     double offered;         // the place it offered
     boolean focused;        // this player holds the phone's audio focus
@@ -256,6 +260,8 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         resumeKey = "resume:" + title + (label != null ? " | " + label : file != null && EPISODE.matcher(file).find() ? " | " + file : "");
         ended = false;
         broke = false; resumeHold = false; offered = 0; speedApplied = false; audioDelayApplied = false; sleepWarned = false;
+        brokeAt = -1; shortEnd = false; toldWatched = false;
+        sleepAtEnd = false;       // "when this video ends" was about the one before
         autoTried = false;
         autoAt = lastPos = 0;
         reported = false;
@@ -438,6 +444,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
     }
 
     final android.media.AudioManager.OnAudioFocusChangeListener focusHeard = change -> {
+        if (room) return;
         if (change == android.media.AudioManager.AUDIOFOCUS_LOSS || change == android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
             focused = false;
             if (mp != null && !mp.isReleased() && mp.isPlaying()) { Wlog.i(TAG, "another app took the sound: paused"); hush(); }
@@ -446,7 +453,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
 
     /** While it plays, the sound is this player's: music in another app stops, and a call pauses the film. */
     void takeFocus() {
-        if (focused) return;
+        if (focused || room) return;   // not in a room: the room's voices play from RD Wave itself and would take it straight back
         try {
             android.media.AudioManager am = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
             int r;
@@ -470,9 +477,13 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         focused = false;
     }
 
-    /** The screen stays on while a video plays (and all through a room); paused, ended or failed, the phone may sleep. */
+    /** The screen stays on while a video plays or opens, through the count to the next episode and while that one is
+        found (and all through a room); paused, at "The end" or failed, the phone may sleep. */
     void keepAwake(boolean on) {
-        if (on || room) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        boolean want = on || room || opening || autoAt != 0 || (nextNote != null && nextSpin);
+        if (want == awake) return;
+        awake = want;
+        if (want) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
@@ -527,7 +538,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
     }
 
     /** Where it is: where it last played when the stream broke off. */
-    long placeMs() { return broke ? lastPos : mp.getTime(); }
+    long placeMs() { return broke || (shortEnd && ended) ? lastPos : mp.getTime(); }
 
     void savePosition() {
         if (mp == null || length <= 0 || room || resumeHeld()) return;
@@ -542,7 +553,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
     /** Played to the end, or closed in the credits: the last 3 minutes, or the last 8% of a long film
         (whichever starts first). A part of a file counts once it is within 30 seconds of the part's end. */
     boolean watched() {
-        if (ended && !broke) return true;
+        if (ended && !broke && !shortEnd) return true;
         double t = placeMs() / 1000.0, len = length / 1000.0;
         if (t <= 0 || len <= 0) return false;
         if (stopSec > 0) return t >= stopSec - 30;
@@ -554,18 +565,20 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
     /** Where it is now, told without closing anything (the player went to the background and may never come back). */
     void progress() {
         if (mp == null || guest || room || length <= 0 || resumeHeld()) return;
-        double len = length / 1000.0, sec = ended && !broke ? len : Math.max(0, placeMs()) / 1000.0;
+        double len = length / 1000.0, sec = ended && !broke && !shortEnd ? len : Math.max(0, placeMs()) / 1000.0;
         if (sec < 30) return;
+        boolean seen = watched();
+        if (seen) { if (toldWatched) return; toldWatched = true; }   // told once: a second time would count the viewing twice
         try {
             JSONObject o = new JSONObject();
             o.put("link", link == null ? "" : link);
             o.put("file", file == null ? "" : file);
             o.put("sec", sec);
             o.put("len", len);
-            o.put("watched", watched());
+            o.put("watched", seen);
             MainActivity m = MainActivity.live;
             if (m != null) m.js("window.onPlayed && window.onPlayed(" + o + ")");
-            if (downloadId != null && !watched()) Downloads.get(this).played(downloadId, sec, len, false);   // its Continue point; deleting waits for the real close
+            if (downloadId != null && !seen) Downloads.get(this).played(downloadId, sec, len, false);   // its Continue point; deleting waits for the real close
         } catch (Exception e) { Wlog.w(TAG, "progress: " + e); }
     }
 
@@ -573,7 +586,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
     void report() {
         if (reported || mp == null) return;
         reported = true;
-        double len = length / 1000.0, sec = ended && !broke ? len : Math.max(0, placeMs()) / 1000.0;
+        double len = length / 1000.0, sec = ended && !broke && !shortEnd ? len : Math.max(0, placeMs()) / 1000.0;
         if (len <= 0 && sec <= 0) return;
         boolean watched = watched();
         if (resumeHeld()) { sec = offered; watched = false; }   // opened, never chose, left
@@ -588,7 +601,8 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
             o.put("sec", sec);
             o.put("len", len);
             o.put("watched", watched);
-            if (m != null && !guest) m.js("window.onPlayed && window.onPlayed(" + o + ")");
+            // watched and already told so (the player went to the background at the end): not a second viewing
+            if (m != null && !guest && !(watched && toldWatched)) m.js("window.onPlayed && window.onPlayed(" + o + ")");
         } catch (Exception ignored) { }
         if (downloadId != null) {
             String note = Downloads.get(this).played(downloadId, sec, len, watched);
@@ -654,13 +668,18 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
                 ended = true;
                 // a stream that broke off "ends" too: only the video's real end clears the place and counts as watched
                 broke = !room && !isLocal() && length > 0 && lastPos < length - Math.max(90000, length / 30) && !(stopSec > 0 && lastPos >= (stopSec - 30) * 1000);
+                if (broke && brokeAt >= 0 && Math.abs(lastPos - brokeAt) < 5000) {
+                    // twice at the same place: this copy is cut short (or its length is wrong). Not a dropped connection,
+                    // and not a video seen to its end either.
+                    broke = false; shortEnd = true;
+                    Wlog.w(TAG, "ended again at " + clock(lastPos) + " of " + clock(length) + ": this copy stops here");
+                } else if (broke) brokeAt = lastPos;
                 sessionState(false);
-                keepAwake(false);
                 if (broke) {
                     if (lastPos > 30000) prefs.edit().putLong(resumeKey, lastPos).apply();
                     errorText = "The connection dropped. Press play to carry on.";
                     Wlog.w(TAG, "the stream broke off at " + clock(lastPos) + " of " + clock(length));
-                } else prefs.edit().remove(resumeKey).apply();
+                } else if (!shortEnd) prefs.edit().remove(resumeKey).apply();
                 playBtn.setShape(Btn.PLAY);
                 showControls(true);
                 break;
@@ -703,6 +722,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
             if (length > 0 && prefTicks < 50) applyPrefs();
             if (!onlineAutoTried && playingSince > 0 && SystemClock.uptimeMillis() - playingSince > 4000) autoOnline();
             if (room) roomTick(t);
+            keepAwake(mp.isPlaying());
             extrasTick();
             updateSkip(t);
             refreshStatus();
@@ -916,7 +936,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
             long from = broke ? lastPos : 0;
             userPaused = false;
             if (from > 0 && !room) { reopen(from); return; }
-            ended = false; broke = false; errorText = null;
+            ended = false; broke = false; shortEnd = false; errorText = null;
             mp.stop();
             mp.play();
             emit("play", false, 0);
@@ -946,7 +966,13 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
             if (stopSec >= 1) m.addOption(":stop-time=" + (long) Math.ceil(stopSec));
             mp.setMedia(m);
             m.release();
-            ended = false; broke = false; errorText = null; autoTried = false; autoAt = 0;
+            ended = false; broke = false; shortEnd = false; errorText = null; autoTried = false; autoAt = 0;
+            // it is a new opening for VLC: the sound and subtitles chosen before, the subtitles added from the internet
+            // and both timings are put back as they come up
+            prefTicks = 0; audioSeen = subsSeen = -1; audioSet = subsSet = Integer.MIN_VALUE; userAudio = userSubs = false;
+            onlineTrack.clear(); trackNames.clear(); onlineAutoTried = false;
+            audioDelayApplied = false; speedApplied = false; playingSince = 0;
+            lastPos = ms;
             opening = true;
             mp.play();
             Wlog.i(TAG, "opened again at " + clock(ms));
@@ -1000,6 +1026,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         if (length > 0) ms = Math.max(0, Math.min(length - 500, ms));
         if (ended && !room) { reopen(ms); return; }   // VLC doesn't move once a video is over: it is opened again there
         mp.setTime(ms);
+        if (!room) lastPos = ms;   // dragged to the very end, it can be over before the next tick reads the place
         if (room) {
             markSeek(ms);
             emit("seek", false, ms / 1000.0);
@@ -2088,7 +2115,10 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
     interface Pick { boolean run(); }   // true: the menu stays (the row drew it again)
 
     /** A menu of choices, in the look of the track menus. */
-    void optionMenu(String title, String hint, String[] labels, int on, final Pick[] acts) {
+    void optionMenu(String title, String hint, String[] labels, int on, final Pick[] acts) { optionMenu(title, hint, labels, on, on, acts); }
+
+    /** on: the row marked as chosen. focus: the row a remote starts on. */
+    void optionMenu(String title, String hint, String[] labels, int on, int focus, final Pick[] acts) {
         menuLayer.removeAllViews();
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -2126,7 +2156,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
             r.setOnFocusChangeListener((v, has) -> v.setBackground(has ? shape(alpha(Color.WHITE, .14f), Color.WHITE, 1.5f, 14) : plain));
             r.setOnClickListener(v -> { if (!acts[n].run()) closeMenu(); });
             box.addView(r);
-            if (is || pick == null) pick = r;
+            if (i == focus || pick == null) pick = r;
         }
         ScrollView sv = new ScrollView(this);
         sv.setVerticalScrollBarEnabled(false);
@@ -2202,10 +2232,12 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
                 names, off ? 0 : sleepAtEnd ? mins.length + 1 : -1, acts);
     }
 
-    void showTiming() {
+    void showTiming() { showTiming(audioDelayMs() == 0 ? 2 : 0); }
+
+    void showTiming(int focus) {
         optionMenu("Sound timing", "Now: " + delayWords(audioDelayMs()) + ". Lips move before you hear them (Bluetooth)? Make the sound earlier. Kept for every video.",
-                new String[] { "Sound earlier  (−50 ms)", "Sound later  (+50 ms)", "Back in sync" }, audioDelayMs() == 0 ? 2 : -1,
-                new Pick[] { () -> { audioDelayBy(-50); showTiming(); return true; }, () -> { audioDelayBy(50); showTiming(); return true; }, () -> { audioDelayBy(0); showTiming(); return true; } });
+                new String[] { "Sound earlier  (−50 ms)", "Sound later  (+50 ms)", "Back in sync" }, audioDelayMs() == 0 ? 2 : -1, focus,
+                new Pick[] { () -> { audioDelayBy(-50); showTiming(0); return true; }, () -> { audioDelayBy(50); showTiming(1); return true; }, () -> { audioDelayBy(0); showTiming(2); return true; } });
     }
 
     /** Faster or slower. libVLC stretches the sound in time, so voices keep their pitch (--audio-time-stretch above). */
@@ -2246,16 +2278,18 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         long now = SystemClock.elapsedRealtime();
         if (!speedApplied) {
             speedApplied = true;
-            if (sleepAt != 0 && sleepAt <= now) sleepAt = 0;   // it ran out while nothing played
+            if (sleepAt != 0 && sleepAt <= now - 600000) sleepAt = 0;   // it ran out long ago, while nothing played
             if (room) { if (mp.getRate() != 1) mp.setRate(1); }   // the room sets the pace
             else if (speed != 1) { mp.setRate(speed); osd("Speed " + speedLabel(speed), 2600); }
         }
         if (!audioDelayApplied && mp.isPlaying() && mp.getTime() > 300) {
             audioDelayApplied = true;
             if (audioDelayMs() != 0) mp.setAudioDelay(audioDelayMs() * 1000);
+            if (subDelayMs != 0) mp.setSpuDelay(subDelayMs * 1000);   // after the same video was opened again
         }
         if (sleepAt != 0 && !room) {
             long left = sleepAt - now;
+            if (left <= 0 && nextNote != null && nextSpin) return;   // the next episode is on its way: it pauses as that arrives
             if (left <= 0) {
                 sleepAt = 0;
                 sleepWarned = false;
