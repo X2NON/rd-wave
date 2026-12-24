@@ -435,7 +435,8 @@ function describe(s) {
   return {
     q, hdr, remux: /remux/i.test(text), dvOnly: dvo, dvHdr: hdr === 'DV' && !dvo && /hdr(?!ip)/i.test(text),
     cam, codec, sound: [sound, chan].filter(Boolean).join(' '), langs: flags || multi,
-    instant: /\[[A-Z]{2}\+\]/.test(String(s.name || '')),   // a debrid add-on says its service has it already: [RD+]
+    instant: /\[[A-Z]{2,3}\s?(\+|\u26a1)/.test(String(s.name || '')),   // a debrid add-on says its service has it already: [RD+], [RD⚡]
+    waits: /\[[A-Z]{2,3}\s?(download|\u2b07|\u23f3)/i.test(String(s.name || '')),   // ... or that it would have to fetch it first: [RD download]
     mb: size ? parseFloat(size[1].replace(',', '.')) * unit[size[2].toUpperCase()] : 0,
     seedN: seeds ? parseInt(seeds[1], 10) : -1,
     size: size ? size[1].replace(',', '.') + ' ' + size[2].toUpperCase() : '',
@@ -1970,7 +1971,9 @@ const Mine = {
         const n = far >= 0 ? vids[far + 1] : null;
         // only an episode that came out after you last watched: one you skipped or left behind stays left behind
         const out = n && n.released ? Date.parse(n.released) : NaN;
-        if (!n || !(out <= Date.now()) || !(out > (e.at || 0)) || e.seen[String(n.id)]) continue;
+        // ticked by hand with no date on it: there is nothing to be "newer than", so it counts from this first look
+        if (!e.at && !e.since) { e.since = Date.now(); this.put(id, e); continue; }
+        if (!n || !(out <= Date.now()) || !(out > (e.at || e.since)) || e.seen[String(n.id)]) continue;
         e.vid = String(n.id); e.sec = 0; e.len = 0; e.at = Date.now(); e.fresh = e.vid;
         if (meta.name) e.name = meta.name;
         if (meta.poster) e.poster = meta.poster;
@@ -3267,7 +3270,7 @@ document.addEventListener('keydown', e => {
   const held = {};
   let wasMine = false;
   let front = true;   // the PC app says when its window is, and isn't, the one in front
-  Host.on('front', m => { front = !!m.on; });
+  Host.on('front', m => { front = !!m.on; if (!front) { wasMine = false; for (const k in held) delete held[k]; } });
   const press = (name, fn, now) => {
     const h0 = held[name];
     if (!h0) { held[name] = { at: now, next: now + 380 }; fn(); }
@@ -3901,14 +3904,16 @@ function sourcesPanel(type, id, ctx, title, label) {
   /** The version "Play best" starts: among those shown that play at once, never a cinema recording or a Dolby-Vision-only
       copy; the quality you picked last (1080p when you never picked) first; then the order the source listed them in. */
   function best() {
-    const pref = filter !== 'All' ? filter : wantQ;
+    const pref = filter !== 'All' ? filter : picked ? 'All' : wantQ;
     const rank = q => (pref !== 'All' && q === pref ? 0 : q === '1080p' ? 1 : q === '4K' ? 2 : q === '720p' ? 3 : 4);
     const ok = rows.filter(r => !r.el.hidden && r.canPlay());
     return ok.sort((a, b) => rank(a.d.q) - rank(b.d.q) || a.n - b.n)[0] || null;
   }
-  let bestBusy = false, bestSig = null;
+  let bestBusy = false, bestSig = null, bestRow = null;
+  /** Still on screen: the title page wasn't left (or covered by a video) while something was being fetched. */
+  const here = () => panel.isConnected && panel.getClientRects().length > 0 && !document.body.classList.contains('cinema');
   function drawBest() {
-    const r = best();
+    const r = bestBusy && bestRow ? bestRow : best();
     const sig = r ? r.n + '|' + bestBusy : '';
     if (sig === bestSig) return;
     bestSig = sig;
@@ -3920,9 +3925,11 @@ function sourcesPanel(type, id, ctx, title, label) {
     const b = btn('primary', 'play', bestBusy ? 'Starting…' : 'Play best', async () => {
       if (bestBusy) return;
       bestBusy = true;
+      bestRow = r;
       drawBest();
-      try { await r.playNow(); } catch (e) { fail(e); }
+      try { await r.playNow(); } catch (e) { if (here()) fail(e); }
       bestBusy = false;
+      bestRow = null;
       drawBest();
     });
     b.title = 'Plays the best version that starts at once. Pick a quality below to change what "best" means.';
@@ -4061,7 +4068,7 @@ function sourcesPanel(type, id, ctx, title, label) {
     /** Whether this one plays at once (for "Play best"): a link, a torrent played directly, or one Real-Debrid has. */
     const canPlay = () => {
       if (d.cam || d.dvOnly) return false;
-      if (d.kind === 'url') return true;
+      if (d.kind === 'url') return !d.waits;
       if (d.kind !== 'torrent' || !d.hash) return false;
       if (!RD.hasAuth()) return Torrent.available();
       const x = Activity.byHash.get(d.hash);
@@ -4076,6 +4083,7 @@ function sourcesPanel(type, id, ctx, title, label) {
         if (acts.hidden) el.click();
         const b = acts.querySelector('.btn.primary');
         if (b) b.click();
+        try { el.scrollIntoView({ block: 'nearest' }); } catch (e) { /* an old TV */ }
         return;
       }
       let x = Activity.byHash.get(d.hash);
@@ -4083,9 +4091,11 @@ function sourcesPanel(type, id, ctx, title, label) {
       if (!x || lacks || x.status === 'failed' || FAILED.includes(x.status)) {
         Skips.remember(d.hash, tctx);
         x = await Activity.add(s, ctx);
+        if (!here()) return;   // you went elsewhere while Real-Debrid took it in: it is in your list, and nothing starts by itself
       }
       if (!DONE.includes(x.status)) { toast('Real-Debrid is fetching it. It will be ready here in a moment.'); return; }
       await ensureInfo(x);
+      if (!here()) return;
       Skips.remember(d.hash, tctx);
       await Player.playTorrent(x.info, title, undefined, tctx);
     }

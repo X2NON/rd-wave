@@ -29,6 +29,9 @@ namespace RdPlayer
         /// <summary>From now on the buttons go to press: "play", "pause", "next", "prev", "stop", "fwd", "back".</summary>
         public static void Start(IntPtr window, string title, string sub, bool next, Action<string> press)
         {
+            // A test copy stays out of Windows' media controls: it would show up there beside the user's own music and
+            // take their play/pause key (and their key would pause the test).
+            if (Paths.TestMode && Environment.GetEnvironmentVariable("RDPLAYER_TEST_MEDIAKEYS") != "1") return;
             try { Open(window, title, sub, next, press); }
             catch (Exception ex) { onPress = null; Paths.Log("media buttons: " + ex.Message); }
         }

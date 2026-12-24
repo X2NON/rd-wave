@@ -35,8 +35,10 @@ const TvPlayer = {
     v.src = o.url;
     // where you left it: Stremio's place when signed in, else the one kept on this TV
     const resume = (typeof resumeFor === 'function' ? resumeFor(o.ctx) : Stremio.resumeFor(o.ctx)) || 0;
+    if (this.openDone) this.openDone();   // an opening still waiting gives way to this one
     await new Promise(ok => {
-      const done = () => { v.removeEventListener('loadedmetadata', done); v.removeEventListener('error', done); ok(); };
+      const done = () => { v.removeEventListener('loadedmetadata', done); v.removeEventListener('error', done); if (this.openDone === done) this.openDone = null; ok(); };
+      this.openDone = done;   // closing while it loads fires neither event: close() ends the wait itself
       v.addEventListener('loadedmetadata', done);
       v.addEventListener('error', done);
     });
@@ -85,6 +87,9 @@ const TvPlayer = {
     v.load();
     this.el.hidden = true;
     this.o = null;
+    if (this.openDone) this.openDone();
+    // the sleep timer was for this sitting: it doesn't pause, or stop autoplay for, whatever is played next time
+    this.sleepAt = 0; this.sleepEnd = false; this.sleepWarned = false;
     document.body.classList.remove('tvp-on');
     Host.emit({ type: 'cinema', on: false });
     const back = this.backTo;
@@ -164,7 +169,10 @@ const TvPlayer = {
     v.addEventListener('progress', () => this.drawBuffered());
     v.addEventListener('waiting', () => this.spin(true));
     v.addEventListener('playing', () => { this.spin(false); this.drawPlay(); });
-    v.addEventListener('pause', () => { this.drawPlay(); this.showOsd(true); });
+    v.addEventListener('pause', () => {
+      this.drawPlay(); this.showOsd(true);
+      if (Date.now() - (this.toldAt || 0) > 15000) this.progress(true);   // paused, and the TV may be switched off like this
+    });
     v.addEventListener('play', () => this.drawPlay());
     v.addEventListener('ended', () => this.finished());
     v.addEventListener('error', () => this.failed());

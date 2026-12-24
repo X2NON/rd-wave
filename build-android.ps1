@@ -6,7 +6,8 @@
 # for emulators.
 # -Test points the app at the mock Real-Debrid server (via adb reverse) and makes it debuggable.
 # -NoSounds leaves out wave\sound (the owner's own files, not published); the app keeps playing the ones it saved.
-param([switch]$Test, [int]$VersionCode = 2, [string]$VersionName = '1.1', [switch]$NoSounds)
+# -To writes the APK somewhere else (a path under this folder), so an experimental build doesn't replace dist\RDWave.apk.
+param([switch]$Test, [int]$VersionCode = 2, [string]$VersionName = '1.1', [switch]$NoSounds, [string]$To = '')
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { Join-Path $env:LOCALAPPDATA 'Android\Sdk' }
@@ -109,7 +110,8 @@ if (-not (Test-Path $ks)) {
   "created signing key: $ks"
 }
 New-Item -ItemType Directory -Force (Join-Path $root 'dist') | Out-Null
-$apk = Join-Path $root ($(if ($Test) { 'dist\RDWave-test.apk' } else { 'dist\RDWave.apk' }))
+$apk = Join-Path $root ($(if ($To) { $To } elseif ($Test) { 'dist\RDWave-test.apk' } else { 'dist\RDWave.apk' }))
+New-Item -ItemType Directory -Force (Split-Path $apk) | Out-Null
 & "$bt\apksigner.bat" sign --ks $ks --ks-key-alias rdwave --ks-pass pass:rdwave-local --key-pass pass:rdwave-local --out $apk "$out\aligned.apk"
 if ($LASTEXITCODE) { throw 'apksigner failed' }
 & "$bt\apksigner.bat" verify $apk

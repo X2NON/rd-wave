@@ -164,6 +164,9 @@ namespace RdPlayer
         long lastPos;              // where it last was while playing: a stream that breaks off also "ends"
         bool stalled;              // the download it plays from has stopped part way
         long restartAt;            // Play after a stream broke off: carry on from here
+        long brokeAt = -1;         // where a stream last broke off
+        bool shortEnd;             // it ended twice at that same place: the copy itself stops there
+        bool endNoted;             // this ending has been looked at
         bool resumeHold;           // "Pick up at…" is unanswered: closing now must not wipe the place
         SizeChangedEventHandler onStageSize;
         DateTime nextSaidAt;       // the last word about the next episode
@@ -521,7 +524,7 @@ namespace RdPlayer
             else Status(null, false);
 
             bool playing = st == VlcPlayback.Playing;
-            if (playing) { autoTried = false; autoAt = default(DateTime); if (t > 0) lastPos = t; }
+            if (playing) { autoTried = false; autoAt = default(DateTime); endNoted = false; if (t > 0) lastPos = t; }
             MediaKeys.State(playing || (buffering && !userPaused) ? "playing" : "paused");
             Watch(st, t);
             SetGlyph(playGlyph, playing || buffering ? GPause : GPlay);
@@ -598,6 +601,17 @@ namespace RdPlayer
         void AtEnd()
         {
             bool really = length > 0 && lastPos >= length - Math.Max(90000, length / 30);
+            // A stream that stops long before its end hasn't ended: the connection went. Say so, and Play carries on from there.
+            // Twice at the same place is the copy itself being cut short: that one is its end (though not a video seen through).
+            bool stream = !really && length > 0 && !req.Room && req.StopSec <= 0 && req.Progress == null && req.Target != null
+                && req.Target.StartsWith("http", StringComparison.OrdinalIgnoreCase);
+            if (stream && !endNoted)
+            {
+                endNoted = true;
+                if (brokeAt >= 0 && Math.Abs(lastPos - brokeAt) < 5000) { shortEnd = true; Paths.Log("player: ended again at " + Fmt.Clock(lastPos / 1000.0) + ": this copy stops here"); }
+                else { brokeAt = lastPos; shortEnd = false; Paths.Log("player: the stream broke off at " + Fmt.Clock(lastPos / 1000.0) + " of " + Fmt.Clock(length / 1000.0)); }
+            }
+            if (stream && !shortEnd) { autoAt = default(DateTime); Status("The connection dropped. Press play to carry on.", false); return; }
             if (SleepHoldsEnd && really && !autoTried)
             {
                 autoTried = true; sleepAtEnd = false; sleepAt = default(DateTime);
@@ -684,7 +698,8 @@ namespace RdPlayer
             int st = LibVlc.libvlc_media_player_get_state(vlc.Mp);
             if (st == VlcPlayback.Ended || st == VlcPlayback.Stopped)
             {
-                restartAt = st == VlcPlayback.Ended && !ReallyEnded() ? lastPos : 0;
+                restartAt = st == VlcPlayback.Ended && !ReallyEnded() && !shortEnd ? lastPos : 0;   // a copy cut short starts over
+                shortEnd = false;
                 LibVlc.libvlc_media_player_stop(vlc.Mp);
                 LibVlc.libvlc_media_player_play(vlc.Mp);
                 userPaused = false;
@@ -2077,7 +2092,7 @@ namespace RdPlayer
             List<KeyValuePair<int, string>> audio = TrackList(false), subs = TrackList(true);
             return "speed=" + SpeedLabel(speed) + " rate=" + LibVlc.libvlc_media_player_get_rate(vlc.Mp).ToString("0.##", CultureInfo.InvariantCulture) + " adelay=" + (LibVlc.libvlc_audio_get_delay(vlc.Mp) / 1000) + " sleep=" + SleepWords().Replace(' ', '_') +
                    " details=" + (detailsOn ? (detailsText.Text ?? "").Replace("\n", " / ") : "off") + " menu=" + (menuOpen ? (menuOpts != null ? menuKind + ":" + string.Join(",", menuOpts.ConvertAll(x => x.Label.Replace(' ', '_')).ToArray()) : "tracks") : "closed") + " paused=" + userPaused +
-                   " state=" + State + " time=" + Fmt.Clock(TimeMs / 1000.0) + " length=" + Fmt.Clock(length / 1000.0) + " video=" + w + "x" + h +
+                   " state=" + State + " says=" + (statusNow ?? "-").Replace(' ', '_') + " time=" + Fmt.Clock(TimeMs / 1000.0) + " length=" + Fmt.Clock(length / 1000.0) + " video=" + w + "x" + h +
                    " audio=[" + string.Join(" | ", audio.ConvertAll(x => x.Key + ":" + x.Value).ToArray()) + "] now=" + CurrentTrack(false) +
                    " subs=[" + string.Join(" | ", subs.ConvertAll(x => x.Key + ":" + x.Value).ToArray()) + "] buffering=" + buffering +
                    " skip=" + (shownSeg == null ? "-" : shownSeg.Kind) + " segments=" + segs.Count + " volume=" + Vol + " vlcvol=" + (vlc == null ? -1 : LibVlc.libvlc_audio_get_volume(vlc.Mp)) + " voice=" + (voiceHud == null ? -1 : voiceHud.Children.Count) + " full=" + win.IsFull +
@@ -2090,6 +2105,7 @@ namespace RdPlayer
             {
                 case "pseek": SeekTo((long)(double.Parse(arg, CultureInfo.InvariantCulture) * 1000)); break;
                 case "ptoggle": Toggle(); break;
+                case "pclose": Close(); break;
                 case "pscale": CycleScale(); break;
                 case "pcrop": CycleCrop(); break;
                 case "paspect": CycleScale(); break;
