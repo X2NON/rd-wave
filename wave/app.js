@@ -3762,7 +3762,7 @@ function viewSearch() {
   /** A search counts once it led somewhere: Enter, or a title opened from its results. */
   function keep() {
     const q = input.value.trim();
-    if (q.length < 2) return;
+    if (q.length < 2 || q.length > 60 || /^magnet:/i.test(q)) return;   // a pasted link isn't a search to offer again
     Store.set('wave.searches', [q].concat(Store.get('wave.searches', []).filter(x => String(x).toLowerCase() !== q.toLowerCase())).slice(0, 8));
   }
   function recent() {
@@ -3781,7 +3781,29 @@ function viewSearch() {
       results.append(recent() || h('div.empty', null, 'Type a title. Results come from the Cinemeta catalogue, the same one Stremio uses.'));
       return;
     }
+    // an IMDb number, or a link with one in it (pasted from a message, a review): that very title
+    const tt = /(?:^|[^a-z0-9])(tt\d{6,10})(?![a-z0-9])/i.exec(q);
+    if (tt) { byNumber(q, tt[1].toLowerCase()); return; }
+    // a magnet link pasted here belongs on Real-Debrid
+    if (/^magnet:\?/i.test(q)) {
+      results.append(h('div.empty', null, h('div', null, RD.hasAuth() ? 'That\'s a magnet link. It can go straight to your Real-Debrid.' : 'That\'s a magnet link. Sign in to Real-Debrid (under Real-Debrid) to add it.'),
+        RD.hasAuth() ? h('div.inline', { style: { marginTop: '16px', justifyContent: 'center' } }, btn('primary', 'plus', 'Add to Real-Debrid', async () => {
+          try { await Activity.add({ url: q }, {}); toast('Added to Real-Debrid.'); input.value = ''; App.setCat('rd', { force: true }); } catch (e) { fail(e); }
+        })) : null));
+      return;
+    }
     results.append(shelf('movie', { title: 'Films', id: 'top', extra: { search: q } }, info), shelf('series', { title: 'Series', id: 'top', extra: { search: q } }, info));
+  }
+  function byNumber(q, id) {
+    results.append(h('div.empty', null, h('span.spinner')));
+    Promise.all(['movie', 'series'].map(t => Addons.meta(t, id).catch(() => null))).then(ms => {
+      if (last !== q || !results.isConnected) return;   // typed on, or left, while it was looked up
+      results.innerHTML = '';
+      const hits = ms.map((m, i) => (m && m.name ? { m, type: i ? 'series' : 'movie' } : null)).filter(Boolean);
+      if (!hits.length) { results.append(h('div.empty', null, 'Nothing in the catalogue has the IMDb number ' + id + '.')); return; }
+      const row = h('div.row', null, hits.map(x => poster(x.type, Object.assign({ id }, x.m), info)));
+      results.append(h('section.shelf', null, h('h2', null, 'IMDb ' + id), row));
+    });
   }
   input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 450); });
   results.addEventListener('click', e => { if (e.target.closest('.poster')) keep(); }, true);
