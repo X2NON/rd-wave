@@ -271,7 +271,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         // one place to continue from per episode (the title alone is the show's, the same for every episode)
         resumeKey = "resume:" + title + (label != null ? " | " + label : file != null && EPISODE.matcher(file).find() ? " | " + file : "");
         ended = false;
-        broke = false; resumeHold = false; offered = 0; speedApplied = false; audioDelayApplied = false; sleepWarned = false;
+        broke = false; resumeHold = false; offerUnseen = false; offered = 0; speedApplied = false; audioDelayApplied = false; sleepWarned = false;
         brokeAt = -1; shortEnd = false; toldWatched = false; reopened = false; onlineChosen = onlineAgain = -1; onlinePicked = false; freshLoad = true; opens++;
         sleepAtEnd = false;       // "when this video ends" was about the one before
         autoTried = false;
@@ -1620,8 +1620,13 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         if (brightSet >= 0) return brightSet;
         try {
             int raw = android.provider.Settings.System.getInt(getContentResolver(), android.provider.Settings.System.SCREEN_BRIGHTNESS);
-            // (some phones count to 2047 or 4095 instead of 255: there the middle is a fairer start than "full")
-            return raw > 255 ? .5f : Math.max(.01f, Math.min(1, raw / 255f));
+            // most phones count to 255, some to 2047 or 4095: the phone says which in a setting of its own
+            int max = 255;
+            try {
+                int id = android.content.res.Resources.getSystem().getIdentifier("config_screenBrightnessSettingMaximum", "integer", "android");
+                if (id != 0) { int m = android.content.res.Resources.getSystem().getInteger(id); if (m >= 255) max = m; }
+            } catch (Exception ignored) { }
+            return raw > max ? .5f : Math.max(.01f, Math.min(1, raw / (float) max));
         } catch (Exception e) { return .5f; }
     }
 
@@ -2235,15 +2240,24 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         ui.removeCallbacks(resumeTimeout);
         ui.postDelayed(resumeTimeout, 12000);
         Wlog.i(TAG, "offered to continue at " + clock((long) (sec * 1000)));
-        if (pip) ui.postDelayed(this::takeOffer, 400);
+        offerUnseen = pip;
+        if (pip) ui.postDelayed(offerRetry, 400);
     }
+
+    /** The offer came up, or was still up, in the small window: nobody could have answered it. */
+    boolean offerUnseen;
+    final Runnable offerRetry = this::takeOffer;
 
     /** In the small window the offer can't be seen or answered, and left alone it would start the video from the
         beginning and, two minutes in, lose the place it had. So it is taken: carrying on is what it was opened for. */
     void takeOffer() {
-        if (!pip || !resumeHold || resumeBox.getVisibility() != View.VISIBLE || mp == null || mp.isReleased()) return;
-        if (!mp.isPlaying()) { ui.postDelayed(this::takeOffer, 700); return; }   // still opening (the offer itself gives up after 12 s)
-        resumeHold = false;
+        ui.removeCallbacks(offerRetry);
+        if (!pip || !resumeHold || mp == null || mp.isReleased() || isFinishing()) return;
+        if (resumeBox.getVisibility() == View.VISIBLE) offerUnseen = true;
+        if (!offerUnseen) return;   // it was shown full-screen and let go by: that is the viewer's answer, as before
+        // still opening, or paused: wait (the offer's own 12 seconds may run out meanwhile, which changes nothing here)
+        if (!mp.isPlaying()) { ui.postDelayed(offerRetry, 700); return; }
+        resumeHold = false; offerUnseen = false;
         mp.setTime((long) (offered * 1000));
         Wlog.i(TAG, "resumed at " + clock((long) (offered * 1000)) + " (small window)");
         hideResume(false);
