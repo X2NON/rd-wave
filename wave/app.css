@@ -1661,3 +1661,12 @@ body.side::after { display: none; }
 .srctest { margin-top: 6px; white-space: normal; }
 .srctest.good { color: var(--good); }
 .srctest.bad { color: var(--bad); }
+
+/* A phone: the corner has no room for the whole word (it pushed the page wider than the screen), and a source's two
+   buttons go under its name instead of squeezing it. */
+@media (max-width: 760px) {
+  #brand .exptag { font-size: 0; padding: 2px 6px; letter-spacing: 0; }
+  #brand .exptag::before { content: 'EXP'; font-size: 9.5px; letter-spacing: .14em; }
+  .item.srcrow { grid-template-columns: 1fr; }
+  .item.srcrow .srcacts { justify-content: flex-end; margin-top: 4px; }
+}

@@ -2099,16 +2099,22 @@ const Upcoming = {
     if (this.recheckAgain) { this.recheckAgain = false; this.recheck().catch(() => null); }
   },
   async refresh(force) {
-    if (this.asking) { if (force) this.again = true; return; }   // asked for while one runs: once more after it
+    if (this.asking) { if (force) this.again = true; else this.stale = true; return; }   // asked for while one runs: looked at again after it
     const ids = this.ids(), key = ids.slice().sort().join(',');
     const got = Store.get(this.KEY, null), age = got ? Date.now() - (got.asked || 0) : Infinity;
     const old = got && Array.isArray(got.shows) ? got.shows : null;
-    // a library that changed (a series added, signed in or out of Stremio) is asked about again, though not more than
-    // once a minute: then it is done when that minute is up
-    if (!force && old && (age < 60e3 || (age < 6 * 3600e3 && got.key === key))) {
-      if (got.key !== key && !this.later) this.later = setTimeout(() => { this.later = 0; this.refresh().catch(() => null); }, Math.max(1000, 60e3 - age + 500));
-      return;
+    if (!force) {
+      if (old && age < 6 * 3600e3 && got.key === key) return;   // known, and the same library
+      // a library that changed (a series added, signed in or out of Stremio) is asked about again, though not more than
+      // once a minute (once in ten after a round nothing answered: offline, the catalogue down): then it is done
+      // when that time is up
+      const wait = Math.max(old ? 60e3 - age : 0, (this.gap || 60e3) - (Date.now() - (this.triedAt || 0)));
+      if (wait > 0) {
+        if (!this.later) this.later = setTimeout(() => { this.later = 0; this.refresh().catch(() => null); }, Math.max(1000, wait + 500));
+        return;
+      }
     }
+    this.triedAt = Date.now();
     this.asking = true;
     try {
       const shows = [];
@@ -2132,10 +2138,12 @@ const Upcoming = {
         shows.push({ _id: id, name: meta.name || '', poster: meta.poster || null, eps });
         if (Stremio.on() && eps.some(e => e.at <= now)) { try { this.seenSets[id] = await this.ticks(meta); } catch (e) { /* unknown: not shown */ } }
       }
-      if (answered || !ids.length) Store.set(this.KEY, { asked: Date.now(), key, shows });   // nothing answered (offline): asked again next time
+      if (answered || !ids.length) Store.set(this.KEY, { asked: Date.now(), key, shows });   // nothing answered (offline): asked again later
+      this.gap = answered || !ids.length ? 60e3 : 600e3;
     } finally { this.asking = false; }
     this.changed();
-    if (this.again) { this.again = false; this.refresh(true).catch(() => null); }
+    if (this.again) { this.again = this.stale = false; this.refresh(true).catch(() => null); }
+    else if (this.stale) { this.stale = false; this.refresh().catch(() => null); }
   }
 };
 // the shelves follow the library: a series taken out, an episode ticked, one that came back as New; a series that is
@@ -2144,6 +2152,7 @@ Mine.watch(() => { Upcoming.changed(); Upcoming.refresh().catch(() => null); });
 // and Stremio's: something watched on another device, or flagged watched before its end, leaves Just out when Stremio says so
 Stremio.watch(() => {
   const on = Stremio.on();
+  if (Upcoming.wasOn === undefined) Upcoming.wasOn = on;
   if (on !== Upcoming.wasOn) { Upcoming.wasOn = on; Upcoming.seenSets = {}; }   // signed in or out: the other library's ticks say nothing here
   Upcoming.changed();
   Upcoming.refresh().catch(() => null);
@@ -3038,9 +3047,8 @@ function stremioShelf(type, title, pick, info, from) {
     ids = items.map(i => i._id);
     if (o) App.lastPoster = o;
     if (f) { f.focus({ preventScroll: true }); App.lastPoster = f; }
-    const back = f || o;
-    if (back) {
-      const a = back.getBoundingClientRect(), b = row.getBoundingClientRect();
+    if (f) {   // the row you are in: the poster you are on is brought into view (it may have moved to the front)
+      const a = f.getBoundingClientRect(), b = row.getBoundingClientRect();
       if (a.width && (a.left < b.left || a.right > b.right)) row.scrollLeft += a.left - b.left - 24;
     }
     return true;
@@ -4756,6 +4764,7 @@ async function testSource(a) {
       r = await Promise.race([Host.json(a.base + '/stream/' + t.type + '/' + enc(t.id) + '.json', { wait: 30000 }),
         new Promise((ok, no) => setTimeout(() => no(new Error('no answer in 35 seconds')), 35000))]);
     } catch (e) {
+      if (said) return said;   // it did answer, for the title before: that is what there is to say
       const why = String(e.message || e).replace(/https?:\/\/\S+/g, 'its address');   // (its address can hold a key: never shown)
       return { ok: false, text: 'It didn\'t answer (' + why + '). It may be down, or blocked on this network.' };
     }
@@ -4811,12 +4820,12 @@ function viewSources() {
         said.textContent = r.text;
         said.classList.add(r.ok ? 'good' : 'bad');
       });
-      list.append(h('div.item', { style: { cursor: 'default' } },
+      list.append(h('div.item.srcrow', { style: { cursor: 'default' } },
         h('div', { style: { display: 'flex', gap: '14px', alignItems: 'center', minWidth: 0 } },
           m.logo ? h('img.addon-logo', { src: m.logo, alt: '', onerror: e => { e.target.style.visibility = 'hidden'; } }) : h('div.addon-logo'),
           h('div', { style: { minWidth: 0 } }, h('div.name', null, (m.name || m.id) + (m.version ? '  ' : ''), m.version ? h('span.faint', null, 'v' + m.version) : null),
             h('div.sub', null, m.description ? String(m.description).slice(0, 140) : new URL(a.url).host), said)),
-        h('div.inline', { style: { flexShrink: 0 } }, test,
+        h('div.inline.srcacts', { style: { flexShrink: 0 } }, test,
           btn('danger', 'trash', 'Remove', async () => {
             if (!await confirmBox('Remove this source?', (m.name || m.id) + ' will stop being asked for streams.', 'Remove', true)) return;
             Addons.remove(a.url);

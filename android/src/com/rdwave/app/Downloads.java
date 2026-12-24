@@ -60,15 +60,17 @@ final class Downloads {
                 || (e instanceof javax.net.ssl.SSLException && !(e instanceof javax.net.ssl.SSLPeerUnverifiedException) && !certFault(e) && !protocolFault(e));
     }
 
-    /** A handshake the two ends couldn't agree on (an old TLS version, a refused cipher, plain text where TLS was
-        expected): the server's doing, the same on every try. A connection lost mid-handshake doesn't read like this. */
+    /** A handshake the two ends couldn't agree on (an old TLS version, a refused cipher): the server's doing, the same
+        on every try. A connection lost mid-handshake doesn't read like this. */
     static boolean protocolFault(Throwable e) {
         for (int i = 0; e != null && i < 8; i++, e = e.getCause()) {
             String m = e.getMessage();
             if (m == null) continue;
             if (m.contains("I/O error") || m.contains("Connection reset") || m.contains("connection abort") || m.contains("closed by peer")) return false;
-            if (m.contains("Failure in SSL library") || m.contains("protocol error") || m.contains("_ALERT_") || m.contains("WRONG_VERSION_NUMBER")
-                    || m.contains("Unable to parse TLS packet header")) return true;
+            // "wrong version number", an unreadable first packet: plain text where TLS was expected. A sign-in page of a
+            // hotel's or a café's Wi-Fi answers like that, and that one does pass: waited for, like no network.
+            if (m.contains("WRONG_VERSION_NUMBER") || m.contains("Unable to parse TLS packet header")) return false;
+            if (m.contains("Failure in SSL library") || m.contains("protocol error") || m.contains("_ALERT_")) return true;
         }
         return false;
     }

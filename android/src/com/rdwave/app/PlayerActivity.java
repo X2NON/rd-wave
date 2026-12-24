@@ -85,6 +85,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
     int onlineAgain = -1;
     boolean onlineQuiet;
     int subsPicks;          // how many times you have chosen subtitles (an automatic add that finishes later doesn't override a choice)
+    int opens;              // how many times a video has been opened here (a new one, or the same one again after a break)
     boolean freshLoad;      // a video was just loaded (not the same one opened again after a break)
     long nextNoteAt;        // when the next episode was last heard about
     static boolean sleepCarry;   // the next episode was asked for: a sleep timer that runs out meanwhile pauses it as it arrives
@@ -268,7 +269,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         resumeKey = "resume:" + title + (label != null ? " | " + label : file != null && EPISODE.matcher(file).find() ? " | " + file : "");
         ended = false;
         broke = false; resumeHold = false; offered = 0; speedApplied = false; audioDelayApplied = false; sleepWarned = false;
-        brokeAt = -1; shortEnd = false; toldWatched = false; reopened = false; onlineChosen = onlineAgain = -1; freshLoad = true;
+        brokeAt = -1; shortEnd = false; toldWatched = false; reopened = false; onlineChosen = onlineAgain = -1; freshLoad = true; opens++;
         sleepAtEnd = false;       // "when this video ends" was about the one before
         autoTried = false;
         autoAt = lastPos = 0;
@@ -955,7 +956,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         if (debug) Wlog.i(TAG, "toggle: " + (mp.isPlaying() ? "pausing" : "playing"));
         if (ended) {
             // after a stream that broke off, it carries on where it was; after the real end, from the start
-            long from = (broke || shortEnd) ? lastPos : 0;
+            long from = broke ? lastPos : 0;
             userPaused = false;
             if (!room && (from > 0 || reopened)) { reopen(from); return; }
             ended = false; broke = false; shortEnd = false; errorText = null;
@@ -993,7 +994,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
             // and both timings are put back as they come up
             prefTicks = 0; audioSeen = subsSeen = -1; audioSet = subsSet = Integer.MIN_VALUE; userAudio = userSubs = false;
             if (onlineChosen >= 0) onlineAgain = onlineChosen;   // (else: the ones still owed from the opening before)
-            onlineChosen = -1;
+            onlineChosen = -1; opens++;
             onlineTrack.clear(); trackNames.clear(); onlineAutoTried = false;
             audioDelayApplied = false; speedApplied = false; playingSince = 0;
             lastPos = ms;
@@ -1272,7 +1273,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         onlineBusy = true;
         final boolean again = onlineQuiet;
         onlineQuiet = false;
-        final int picks = subsPicks;
+        final int picks = subsPicks, opened = opens;
         if (user) osd("Getting " + s[0] + " subtitles…", 4000);
         final String forUrl = url;
         new Thread(() -> {
@@ -1283,6 +1284,11 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
             final String why = err;
             ui.post(() -> {
                 if (mp == null || mp.isReleased() || forUrl == null || !forUrl.equals(url)) { onlineBusy = false; return; }
+                if (opens != opened) {   // opened again meanwhile: asked for anew once this opening's own tracks are known
+                    onlineBusy = false;
+                    if (onlineAutoTried && onlineAgain >= 0) autoOnline();
+                    return;
+                }
                 if (got == null) { onlineBusy = false; Wlog.w(TAG, "online subtitles failed: " + why); if (user) osd("Couldn't get those subtitles. Try another."); return; }
                 final java.util.HashSet<Integer> before = new java.util.HashSet<>();
                 MediaPlayer.TrackDescription[] l0 = mp.getSpuTracks();
@@ -1294,6 +1300,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
                     @Override
                     public void run() {
                         if (mp == null || mp.isReleased() || !forUrl.equals(url)) { onlineBusy = false; return; }
+                        if (opens != opened) { onlineBusy = false; if (onlineAutoTried && onlineAgain >= 0) autoOnline(); return; }
                         MediaPlayer.TrackDescription[] l = mp.getSpuTracks();
                         int id = -1;
                         if (l != null) for (MediaPlayer.TrackDescription d : l) if (d.id >= 0 && !before.contains(d.id)) { id = d.id; break; }
