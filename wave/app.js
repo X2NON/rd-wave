@@ -2101,7 +2101,8 @@ const Upcoming = {
   async refresh(force) {
     if (this.asking) { if (force) this.again = true; else this.stale = true; return; }   // asked for while one runs: looked at again after it
     const ids = this.ids(), key = ids.slice().sort().join(',');
-    const got = Store.get(this.KEY, null), age = got ? Date.now() - (got.asked || 0) : Infinity;
+    const got = Store.get(this.KEY, null), since = got ? Date.now() - (got.asked || 0) : Infinity;
+    const age = since < 0 ? Infinity : since;   // "asked in the future": the clock was changed, so it counts as old
     const old = got && Array.isArray(got.shows) ? got.shows : null;
     if (!force) {
       if (old && age < 6 * 3600e3 && got.key === key) return;   // known, and the same library
@@ -2110,7 +2111,7 @@ const Upcoming = {
       // when that time is up
       const wait = Math.max(old ? 60e3 - age : 0, (this.gap || 60e3) - (Date.now() - (this.triedAt || 0)));
       if (wait > 0) {
-        if (!this.later) this.later = setTimeout(() => { this.later = 0; this.refresh().catch(() => null); }, Math.max(1000, wait + 500));
+        if (!this.later) this.later = setTimeout(() => { this.later = 0; this.refresh().catch(() => null); }, Math.min(600e3, Math.max(1000, wait + 500)));
         return;
       }
     }
@@ -3653,7 +3654,15 @@ const Layer = {
     L.innerHTML = '';
     document.body.classList.remove('layered');
     const f = document.querySelector('#stage .poster:focus, #stage .f');
-    if (App.lastPoster && document.body.contains(App.lastPoster)) App.lastPoster.focus({ preventScroll: true });
+    if (App.lastPoster && document.body.contains(App.lastPoster)) {
+      const p = App.lastPoster, row = p.parentElement;
+      p.focus({ preventScroll: true });
+      // (the page keeps its place; only the shelf slides, and only when the poster isn't in view along it)
+      if (row && row.classList.contains('row')) {
+        const a = p.getBoundingClientRect(), b = row.getBoundingClientRect();
+        if (a.width && (a.left < b.left || a.right > b.right)) row.scrollLeft += a.left - b.left - 24;
+      }
+    }
     else if (f) f.focus({ preventScroll: true });
   }
 };
@@ -4755,7 +4764,8 @@ async function testSource(a) {
   try { titles = await pick('movie'); if (!titles.length) titles = await pick('series'); }
   catch (e) { return { ok: false, text: 'The catalogue didn\'t answer, so there was no title to ask it about. Try again in a moment.' }; }
   if (!titles.length) return { ok: false, text: 'It doesn\'t offer streams for films or series.' };
-  let said = null;
+  let said = null, first = '';
+  const none = [];
   for (const t of titles) {
     const t0 = Date.now();
     let r = null;
@@ -4770,7 +4780,9 @@ async function testSource(a) {
     }
     const sec = (Date.now() - t0) / 1000, s = sec.toFixed(1), n = (r && r.streams && r.streams.length) || 0;
     if (n) return { ok: true, text: (sec >= 15 ? 'It answered, but slowly: ' + s + ' s, with ' : 'It answered in ' + s + ' s with ') + n + (n === 1 ? ' stream' : ' streams') + ' for ' + t.name + '.' };
-    said = said || { ok: false, text: 'It answered in ' + s + ' s, but with no streams for ' + titles.map(x => x.name).join(' or ') + '. Its own settings (a debrid key, which providers are on) may need a look.' };
+    none.push(t.name);   // (only the titles it did answer for are named)
+    said = { ok: false, text: 'It answered in ' + (first || s) + ' s, but with no streams for ' + none.join(' or ') + '. Its own settings (a debrid key, which providers are on) may need a look.' };
+    first = first || s;
   }
   return said;
 }

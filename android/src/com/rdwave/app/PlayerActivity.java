@@ -1286,7 +1286,8 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
                 if (mp == null || mp.isReleased() || forUrl == null || !forUrl.equals(url)) { onlineBusy = false; return; }
                 if (opens != opened) {   // opened again meanwhile: asked for anew once this opening's own tracks are known
                     onlineBusy = false;
-                    if (onlineAutoTried && onlineAgain >= 0) autoOnline();
+                    if (user && subsPicks == picks) onlineAgain = i;   // the ones you had just picked
+                    if (onlineAutoTried) autoOnline();   // (its own try was turned away while this was in the air)
                     return;
                 }
                 if (got == null) { onlineBusy = false; Wlog.w(TAG, "online subtitles failed: " + why); if (user) osd("Couldn't get those subtitles. Try another."); return; }
@@ -1300,7 +1301,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
                     @Override
                     public void run() {
                         if (mp == null || mp.isReleased() || !forUrl.equals(url)) { onlineBusy = false; return; }
-                        if (opens != opened) { onlineBusy = false; if (onlineAutoTried && onlineAgain >= 0) autoOnline(); return; }
+                        if (opens != opened) { onlineBusy = false; if (user && subsPicks == picks) onlineAgain = i; if (onlineAutoTried) autoOnline(); return; }
                         MediaPlayer.TrackDescription[] l = mp.getSpuTracks();
                         int id = -1;
                         if (l != null) for (MediaPlayer.TrackDescription d : l) if (d.id >= 0 && !before.contains(d.id)) { id = d.id; break; }
