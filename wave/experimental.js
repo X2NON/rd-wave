@@ -40,5 +40,5 @@ window.WAVE_EXPERIMENTAL = {
 - Android downloads wait for the internet to come back instead of failing.
 - Keys and private parts of addresses are removed from the log that goes into problem reports.
 
-**Not yet tried on a real device:** the Android and LG TV parts of this build have been built and reviewed, but not run on a phone or a TV.`
+**How far it has been tried:** the PC parts on a PC; the Android parts on an emulated phone, not a real one; the LG TV parts only inside the PC's window, not on a TV.`
 };
