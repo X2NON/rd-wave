@@ -57,7 +57,20 @@ final class Downloads {
                 || e instanceof java.net.SocketTimeoutException || e instanceof java.net.SocketException || e instanceof java.io.EOFException
                 // a certificate that is wrong stays wrong: that one is the server's fault, and waiting won't mend it.
                 // (A connection lost in the middle of the handshake is also a handshake failure, and that one is the network's.)
-                || (e instanceof javax.net.ssl.SSLException && !(e instanceof javax.net.ssl.SSLPeerUnverifiedException) && !certFault(e));
+                || (e instanceof javax.net.ssl.SSLException && !(e instanceof javax.net.ssl.SSLPeerUnverifiedException) && !certFault(e) && !protocolFault(e));
+    }
+
+    /** A handshake the two ends couldn't agree on (an old TLS version, a refused cipher, plain text where TLS was
+        expected): the server's doing, the same on every try. A connection lost mid-handshake doesn't read like this. */
+    static boolean protocolFault(Throwable e) {
+        for (int i = 0; e != null && i < 8; i++, e = e.getCause()) {
+            String m = e.getMessage();
+            if (m == null) continue;
+            if (m.contains("I/O error") || m.contains("Connection reset") || m.contains("connection abort") || m.contains("closed by peer")) return false;
+            if (m.contains("Failure in SSL library") || m.contains("protocol error") || m.contains("_ALERT_") || m.contains("WRONG_VERSION_NUMBER")
+                    || m.contains("Unable to parse TLS packet header")) return true;
+        }
+        return false;
     }
 
     /** Was it the server's certificate that failed (anywhere in what caused it)? */

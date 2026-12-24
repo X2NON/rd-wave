@@ -2103,8 +2103,12 @@ const Upcoming = {
     const ids = this.ids(), key = ids.slice().sort().join(',');
     const got = Store.get(this.KEY, null), age = got ? Date.now() - (got.asked || 0) : Infinity;
     const old = got && Array.isArray(got.shows) ? got.shows : null;
-    // a library that changed is asked about again, though not more than every ten minutes
-    if (!force && old && (age < 600e3 || (age < 6 * 3600e3 && got.key === key))) return;
+    // a library that changed (a series added, signed in or out of Stremio) is asked about again, though not more than
+    // once a minute: then it is done when that minute is up
+    if (!force && old && (age < 60e3 || (age < 6 * 3600e3 && got.key === key))) {
+      if (got.key !== key && !this.later) this.later = setTimeout(() => { this.later = 0; this.refresh().catch(() => null); }, Math.max(1000, 60e3 - age + 500));
+      return;
+    }
     this.asking = true;
     try {
       const shows = [];
@@ -2134,14 +2138,20 @@ const Upcoming = {
     if (this.again) { this.again = false; this.refresh(true).catch(() => null); }
   }
 };
-// the shelves follow the library: a series taken out, an episode ticked, one that came back as New
-Mine.watch(() => { Upcoming.changed(); });
+// the shelves follow the library: a series taken out, an episode ticked, one that came back as New; a series that is
+// new to it is asked about
+Mine.watch(() => { Upcoming.changed(); Upcoming.refresh().catch(() => null); });
 // and Stremio's: something watched on another device, or flagged watched before its end, leaves Just out when Stremio says so
 Stremio.watch(() => {
+  const on = Stremio.on();
+  if (on !== Upcoming.wasOn) { Upcoming.wasOn = on; Upcoming.seenSets = {}; }   // signed in or out: the other library's ticks say nothing here
   Upcoming.changed();
+  Upcoming.refresh().catch(() => null);
   clearTimeout(Upcoming.recheckTimer);
   Upcoming.recheckTimer = setTimeout(() => Upcoming.recheck().catch(() => null), 2000);
 });
+// and the clock: left open overnight, "Tomorrow" becomes "Today" and what has aired moves to Just out
+setInterval(() => { Upcoming.changed(); Upcoming.recheck().catch(() => null); }, 300e3);
 // soon after opening: what is kept is read against Stremio's ticks (they aren't kept), and the catalogue is asked if that is due
 setTimeout(() => { Upcoming.recheck().catch(() => null); Upcoming.refresh().catch(e => console.warn('Coming up:', e.message)); }, 20000);
 setInterval(() => Upcoming.refresh().catch(e => console.warn('Coming up:', e.message)), 3600e3);
@@ -3028,6 +3038,11 @@ function stremioShelf(type, title, pick, info, from) {
     ids = items.map(i => i._id);
     if (o) App.lastPoster = o;
     if (f) { f.focus({ preventScroll: true }); App.lastPoster = f; }
+    const back = f || o;
+    if (back) {
+      const a = back.getBoundingClientRect(), b = row.getBoundingClientRect();
+      if (a.width && (a.left < b.left || a.right > b.right)) row.scrollLeft += a.left - b.left - 24;
+    }
     return true;
   };
   fill();
@@ -3329,13 +3344,16 @@ const Nav = {
       if (first) this.focus(first);
       return;
     }
+    // Where each thing sits, not where it floats: the picked card is lifted a few pixels off the page, which made
+    // the cards beside it count as "below" it, so Down went sideways along a shelf instead of to the next one.
+    const up = e => { try { return Juice.lift(e) || 0; } catch (x) { return 0; } };
     const r = cur.getBoundingClientRect();
-    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2 + up(cur);
     let best = null, score = Infinity;
     for (const e of items) {
       if (e === cur) continue;
       const q = e.getBoundingClientRect();
-      const dx = q.left + q.width / 2 - cx, dy = q.top + q.height / 2 - cy;
+      const dx = q.left + q.width / 2 - cx, dy = q.top + q.height / 2 + up(e) - cy;
       let s;
       if (dir === 'right') { if (dx <= 4) continue; s = dx + Math.abs(dy) * 2.6; }
       else if (dir === 'left') { if (dx >= -4) continue; s = -dx + Math.abs(dy) * 2.6; }
@@ -3858,17 +3876,26 @@ function viewSearch() {
       results.append(recent() || h('div.empty', null, 'Type a title. Results come from the Cinemeta catalogue, the same one Stremio uses.'));
       return;
     }
-    // an IMDb number, or a link with one in it (pasted from a message, a review): that very title
-    const tt = /(?:^|[^a-z0-9])(tt\d{6,10})(?![a-z0-9])/i.exec(q);
-    if (tt) { byNumber(q, tt[1].toLowerCase()); return; }
     // a magnet link pasted here belongs on Real-Debrid
     if (/^magnet:\?/i.test(q)) {
+      let adding = false;
       results.append(h('div.empty', null, h('div', null, RD.hasAuth() ? 'That\'s a magnet link. It can go straight to your Real-Debrid.' : 'That\'s a magnet link. Sign in to Real-Debrid (under Real-Debrid) to add it.'),
         RD.hasAuth() ? h('div.inline', { style: { marginTop: '16px', justifyContent: 'center' } }, btn('primary', 'plus', 'Add to Real-Debrid', async () => {
-          try { await Activity.add({ url: q }, {}); toast('Added to Real-Debrid.'); input.value = ''; App.setCat('rd', { force: true }); } catch (e) { fail(e); }
+          if (adding) return;   // Real-Debrid can take a while over a magnet: one press adds it once
+          adding = true;
+          try {
+            await Activity.add({ url: q }, {});
+            toast('Added to Real-Debrid.');
+            // still here, looking at this: on to the Real-Debrid page (not when you have moved on meanwhile)
+            if (results.isConnected && last === q && $('#layer').hidden) { input.value = ''; App.setCat('rd', { force: true }); }
+          } catch (e) { fail(e); }
+          adding = false;
         })) : null));
       return;
     }
+    // an IMDb number, or a link with one in it (pasted from a message, a review): that very title
+    const tt = /(?:^|[^a-z0-9])(tt\d{6,10})(?![a-z0-9])/i.exec(q);
+    if (tt) { byNumber(q, tt[1].toLowerCase()); return; }
     results.append(shelf('movie', { title: 'Films', id: 'top', extra: { search: q } }, info), shelf('series', { title: 'Series', id: 'top', extra: { search: q } }, info));
   }
   function byNumber(q, id) {
@@ -3876,7 +3903,8 @@ function viewSearch() {
     Promise.all(['movie', 'series'].map(t => Addons.meta(t, id).catch(() => null))).then(ms => {
       if (last !== q || !results.isConnected) return;   // typed on, or left, while it was looked up
       results.innerHTML = '';
-      const hits = ms.map((m, i) => (m && m.name ? { m, type: i ? 'series' : 'movie' } : null)).filter(Boolean);
+      // (a catalogue that answers a film's number under "series" too would show it twice: only what it says it is)
+      const hits = ms.map((m, i) => { const type = i ? 'series' : 'movie'; return m && m.name && (!m.type || m.type === type) ? { m, type } : null; }).filter(Boolean);
       if (!hits.length) { results.append(h('div.empty', null, 'Nothing in the catalogue has the IMDb number ' + id + '.')); return; }
       const row = h('div.row', null, hits.map(x => poster(x.type, Object.assign({ id }, x.m), info)));
       results.append(h('section.shelf', null, h('h2', null, 'IMDb ' + id), row));
@@ -4549,21 +4577,26 @@ function viewDownloads() {
   const each = (what, pick) => async () => {
     // on a phone they come down one after another: the ones still waiting are paused first, or each would start as the one before it stops
     const todo = current.filter(pick).sort((a, b) => (b.speed > 0 ? 0 : 1) - (a.speed > 0 ? 0 : 1));
-    for (const it of todo) { try { await Downloads.act(what, it); } catch (e) { fail(e); break; } }
+    // one that can't (its link has gone) doesn't hold the others up: it is said once, at the end
+    let wrong = null;
+    for (const it of todo) { try { await Downloads.act(what, it); } catch (e) { wrong = wrong || e; } }
+    if (wrong) fail(wrong);
     Downloads.poke();
   };
-  const pauseAll = btn('', 'pause', 'Pause all', each('pause', x => x.state === 'downloading'));
-  const resumeAll = btn('', 'down', 'Resume all', each('resume', x => x.state === 'paused' && x.canResume));
+  const going = x => x.state === 'downloading';
+  const held = x => x.state === 'paused' && x.canResume && (pc || !!x.link);   // (a phone's download carries on from its Real-Debrid link)
+  const pauseAll = btn('', 'pause', 'Pause all', each('pause', going));
+  const resumeAll = btn('', 'down', 'Resume all', each('resume', held));
   const tally = h('span.faint.dltally');
   pauseAll.hidden = resumeAll.hidden = true;
   tools.append(pauseAll, resumeAll, tally);
   /** What is going on in all: how many, how fast, how long still; or how much is here. */
   function totals(items) {
     current = items;
-    const live = items.filter(x => x.state === 'downloading'), held = items.filter(x => x.state === 'paused' && x.canResume);
+    const live = items.filter(going);
     const was = document.activeElement;
     pauseAll.hidden = live.length < 2;
-    resumeAll.hidden = held.length < 2;
+    resumeAll.hidden = items.filter(held).length < 2;
     if ((was === pauseAll && pauseAll.hidden) || (was === resumeAll && resumeAll.hidden)) {   // the button that was pressed has gone: the other one, or the list
       const to = !resumeAll.hidden ? resumeAll : !pauseAll.hidden ? pauseAll : list.querySelector('.item');
       if (to) to.focus({ preventScroll: true });
@@ -4706,28 +4739,31 @@ const TORRENTIO_URL = 'https://torrentio.strem.fun/manifest.json';
     to know when a title shows no sources. */
 async function testSource(a) {
   const m = a.manifest;
-  const pick = async type => {
-    const t = (await Addons.catalog(type, 'top', {})).find(x => x && /^tt\d+$/.test(x.id || ''));
-    if (!t) return null;
-    const id = type === 'series' ? t.id + ':1:1' : t.id;
-    return addonServes(m, 'stream', type, id) ? { type, id, name: (t.name || 'a popular title') + (type === 'series' ? ', season 1 episode 1' : '') } : null;
-  };
-  let t = null;
-  try { t = (await pick('movie')) || (await pick('series')); }
+  // two titles: the newest hit can simply have nothing yet for a source that only lists what a debrid service holds
+  const pick = async type => (await Addons.catalog(type, 'top', {})).filter(x => x && /^tt\d+$/.test(x.id || '')).slice(0, 2)
+    .map(t => ({ type, id: type === 'series' ? t.id + ':1:1' : t.id, name: (t.name || 'a popular title') + (type === 'series' ? ', season 1 episode 1' : '') }))
+    .filter(t => addonServes(m, 'stream', t.type, t.id));
+  let titles = [];
+  try { titles = await pick('movie'); if (!titles.length) titles = await pick('series'); }
   catch (e) { return { ok: false, text: 'The catalogue didn\'t answer, so there was no title to ask it about. Try again in a moment.' }; }
-  if (!t) return { ok: false, text: 'It doesn\'t offer streams for films or series.' };
-  const t0 = Date.now();
-  let r = null;
-  try {
-    r = await Promise.race([Host.json(a.base + '/stream/' + t.type + '/' + enc(t.id) + '.json', { wait: 15000 }),
-      new Promise((ok, no) => setTimeout(() => no(new Error('no answer in 20 seconds')), 20000))]);
-  } catch (e) {
-    const why = String(e.message || e).replace(/https?:\/\/\S+/g, 'its address');   // (its address can hold a key: never shown)
-    return { ok: false, text: 'It didn\'t answer (' + why + '). It may be down, or blocked on this network.' };
+  if (!titles.length) return { ok: false, text: 'It doesn\'t offer streams for films or series.' };
+  let said = null;
+  for (const t of titles) {
+    const t0 = Date.now();
+    let r = null;
+    try {
+      // as long as a title's own page waits for it (half a minute a try), so "slow" isn't called "down"
+      r = await Promise.race([Host.json(a.base + '/stream/' + t.type + '/' + enc(t.id) + '.json', { wait: 30000 }),
+        new Promise((ok, no) => setTimeout(() => no(new Error('no answer in 35 seconds')), 35000))]);
+    } catch (e) {
+      const why = String(e.message || e).replace(/https?:\/\/\S+/g, 'its address');   // (its address can hold a key: never shown)
+      return { ok: false, text: 'It didn\'t answer (' + why + '). It may be down, or blocked on this network.' };
+    }
+    const sec = (Date.now() - t0) / 1000, s = sec.toFixed(1), n = (r && r.streams && r.streams.length) || 0;
+    if (n) return { ok: true, text: (sec >= 15 ? 'It answered, but slowly: ' + s + ' s, with ' : 'It answered in ' + s + ' s with ') + n + (n === 1 ? ' stream' : ' streams') + ' for ' + t.name + '.' };
+    said = said || { ok: false, text: 'It answered in ' + s + ' s, but with no streams for ' + titles.map(x => x.name).join(' or ') + '. Its own settings (a debrid key, which providers are on) may need a look.' };
   }
-  const s = ((Date.now() - t0) / 1000).toFixed(1), n = (r && r.streams && r.streams.length) || 0;
-  if (!n) return { ok: false, text: 'It answered in ' + s + ' s, but with no streams for ' + t.name + '. Its own settings (a debrid key, which providers are on) may need a look.' };
-  return { ok: true, text: 'It answered in ' + s + ' s with ' + n + (n === 1 ? ' stream' : ' streams') + ' for ' + t.name + '.' };
+  return said;
 }
 
 function viewSources() {

@@ -159,5 +159,9 @@ const Juice = (() => {
     if (current && e.target === current && (!s || !s.ptr)) release(current);
   });
 
-  return { select: el => { if (el && el.matches && el.matches(SEL)) select(el, false); }, release, SEL };
+  return {
+    select: el => { if (el && el.matches && el.matches(SEL)) select(el, false); }, release, SEL,
+    /** How far (px) a card is lifted off its place right now: the arrow keys judge where things are by where they sit, not where they float. */
+    lift: el => { const s = live.get(el); return s ? s.y : 0; }
+  };
 })();

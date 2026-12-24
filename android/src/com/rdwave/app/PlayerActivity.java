@@ -84,6 +84,8 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
     int onlineChosen = -1;  // the subtitles from the internet that are on (their place in the list), to put back after opening again
     int onlineAgain = -1;
     boolean onlineQuiet;
+    int subsPicks;          // how many times you have chosen subtitles (an automatic add that finishes later doesn't override a choice)
+    boolean freshLoad;      // a video was just loaded (not the same one opened again after a break)
     long nextNoteAt;        // when the next episode was last heard about
     static boolean sleepCarry;   // the next episode was asked for: a sleep timer that runs out meanwhile pauses it as it arrives
     boolean awake = true;   // the screen is being kept on
@@ -266,7 +268,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         resumeKey = "resume:" + title + (label != null ? " | " + label : file != null && EPISODE.matcher(file).find() ? " | " + file : "");
         ended = false;
         broke = false; resumeHold = false; offered = 0; speedApplied = false; audioDelayApplied = false; sleepWarned = false;
-        brokeAt = -1; shortEnd = false; toldWatched = false; reopened = false; onlineChosen = onlineAgain = -1;
+        brokeAt = -1; shortEnd = false; toldWatched = false; reopened = false; onlineChosen = onlineAgain = -1; freshLoad = true;
         sleepAtEnd = false;       // "when this video ends" was about the one before
         autoTried = false;
         autoAt = lastPos = 0;
@@ -368,6 +370,9 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         if (startSec >= 1) m.addOption(":start-time=" + (long) startSec);
         if (stopSec >= 1) m.addOption(":stop-time=" + (long) Math.ceil(stopSec));
         if (room) m.addOption(":start-paused");
+        // this Media begins in the middle: Play after its end opens it anew, from the start (a clip, which has an end
+        // set too, plays its own stretch again)
+        reopened = startSec >= 1 && stopSec < 1;
         mp.setMedia(m);
         m.release();
         mp.play();
@@ -950,7 +955,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         if (debug) Wlog.i(TAG, "toggle: " + (mp.isPlaying() ? "pausing" : "playing"));
         if (ended) {
             // after a stream that broke off, it carries on where it was; after the real end, from the start
-            long from = broke ? lastPos : 0;
+            long from = (broke || shortEnd) ? lastPos : 0;
             userPaused = false;
             if (!room && (from > 0 || reopened)) { reopen(from); return; }
             ended = false; broke = false; shortEnd = false; errorText = null;
@@ -987,7 +992,8 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
             // it is a new opening for VLC: the sound and subtitles chosen before, the subtitles added from the internet
             // and both timings are put back as they come up
             prefTicks = 0; audioSeen = subsSeen = -1; audioSet = subsSet = Integer.MIN_VALUE; userAudio = userSubs = false;
-            onlineAgain = onlineChosen; onlineChosen = -1;
+            if (onlineChosen >= 0) onlineAgain = onlineChosen;   // (else: the ones still owed from the opening before)
+            onlineChosen = -1;
             onlineTrack.clear(); trackNames.clear(); onlineAutoTried = false;
             audioDelayApplied = false; speedApplied = false; playingSince = 0;
             lastPos = ms;
@@ -1177,6 +1183,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
     void remember(boolean subs, int id, String desc) {
         if (subs) {
             userSubs = true;
+            subsPicks++;
             onlineChosen = onlineAgain = -1;
             TrackPrefs.subsOn = id >= 0;
             if (id >= 0) { TrackPrefs.subLang = TrackPrefs.lang(desc); TrackPrefs.subName = desc; }
@@ -1260,11 +1267,12 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         if (i < 0 || i >= online.size() || mp == null || mp.isReleased()) return;
         final String[] s = online.get(i);
         Integer have = onlineTrack.get(i);
-        if (have != null) { mp.setSpuTrack(have); if (user) { remember(true, have, s[0] + " · online"); osd("Subtitles: " + s[0] + " · online"); } onlineChosen = i; return; }
+        if (have != null) { mp.setSpuTrack(have); if (user) { remember(true, have, s[0] + " · online"); osd("Subtitles: " + s[0] + " · online"); } onlineChosen = i; onlineAgain = -1; return; }
         if (onlineBusy) return;
         onlineBusy = true;
         final boolean again = onlineQuiet;
         onlineQuiet = false;
+        final int picks = subsPicks;
         if (user) osd("Getting " + s[0] + " subtitles…", 4000);
         final String forUrl = url;
         new Thread(() -> {
@@ -1295,11 +1303,13 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
                         String name = s[0] + " · online";
                         trackNames.put(id, name);
                         onlineTrack.put(i, id);
+                        // 8: you chose something else (or Off) while it was being fetched: it joins the list, and your choice stays
+                        if (!user && subsPicks != picks) { onlineAgain = -1; Wlog.i(TAG, "online subtitles " + s[0] + " added, not switched to (you chose meanwhile)"); return; }
                         mp.setSpuTrack(id);
                         subsSet = id;
                         if (user) { remember(true, id, name); osd("Subtitles: " + name); }
                         else { userSubs = true; if (!again) osd("Subtitles: " + name + " (this video has none in " + s[0] + ")", 4000); }
-                        onlineChosen = i;
+                        onlineChosen = i; onlineAgain = -1;
                         Wlog.i(TAG, "online subtitles " + s[0] + (user ? "" : " (added by itself)") + " for " + s[3] + " (track " + id + ")");
                     }
                 }, 150);
@@ -1335,9 +1345,9 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
     void autoOnline() {
         onlineAutoTried = true;
         if (onlineAgain >= 0) {   // the same video opened again: the subtitles that were on, not the first in that language
-            int i = onlineAgain;
-            onlineAgain = -1;
+            int i = onlineAgain;   // (it stays owed until it is on: a break in the middle of fetching it asks again)
             if (!room && i < online.size()) { onlineQuiet = true; addOnline(i, false); onlineQuiet = false; return; }
+            onlineAgain = -1;
         }
         if (userSubs || online.isEmpty() || room || !Boolean.TRUE.equals(TrackPrefs.subsOn) || TrackPrefs.subLang == null) return;
         if (TrackPrefs.best(mp.getSpuTracks(), TrackPrefs.subLang, TrackPrefs.subName) >= 0) return;   // the file has it
@@ -2064,6 +2074,9 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
                 if (subs) mp.setSpuTrack(d.id);
                 else mp.setAudioTrack(d.id);
                 remember(subs, d.id, trackName(d));
+                if (subs && d.id >= 0)
+                    for (java.util.Map.Entry<Integer, Integer> en : onlineTrack.entrySet())
+                        if (en.getValue() != null && en.getValue() == d.id) { onlineChosen = en.getKey(); break; }
                 osd((subs ? "Subtitles: " : "Audio: ") + (d.id < 0 ? "off" : trackName(d)));
                 closeMenu();
             });
@@ -2307,8 +2320,8 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         if (!speedApplied) {
             speedApplied = true;
             // a timer that ran out while nothing played is over, unless this is the next episode it was waiting for
-            if (sleepAt != 0 && sleepAt <= now && !(sleepCarry && sleepAt > now - 600000)) sleepAt = 0;
-            sleepCarry = false;
+            if (freshLoad && sleepAt != 0 && sleepAt <= now && !(sleepCarry && sleepAt > now - 600000)) sleepAt = 0;
+            sleepCarry = false; freshLoad = false;
             if (room) { if (mp.getRate() != 1) mp.setRate(1); }   // the room sets the pace
             else if (speed != 1) { mp.setRate(speed); osd("Speed " + speedLabel(speed), 2600); }
         }

@@ -752,7 +752,10 @@ namespace RdPlayer
                 }
             }
             LibVlc.libvlc_media_player_set_time(vlc.Mp, ms);
-            if (!req.Room) lastPos = ms;   // dragged to the very end, it can be over before the next tick reads the place
+            // Dragged to the very end, it can be over before the next tick reads the place. Not once it has ended, though:
+            // a jump does nothing then, and where the video really stopped is what says "ended" or "the connection dropped".
+            int stNow = LibVlc.libvlc_media_player_get_state(vlc.Mp);
+            if (!req.Room && stNow != VlcPlayback.Ended && stNow != VlcPlayback.Stopped && stNow != VlcPlayback.Error) lastPos = ms;
             if (length > 0) SetBar((double)ms / length, lastDown);
             Emit("seek", false, ms);
         }

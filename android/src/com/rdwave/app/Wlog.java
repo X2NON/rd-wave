@@ -68,17 +68,24 @@ final class Wlog {
         if (s == null) return s;
         // Android's JSON errors quote the whole text they were given ("… at character 12 of {…}"): a settings file, a list
         // of downloads with their links. Where it went wrong is enough.
-        int at = s.indexOf(" at character ");
-        if (at >= 0) {
+        // (What follows the quoted text, the list of where in the code it happened, is kept; a "Caused by" further
+        // down can quote it again, so every one is cut.)
+        for (int from = 0, guard = 0; guard < 8; guard++) {
+            int at = s.indexOf(" at character ", from);
+            if (at < 0) break;
             int of = at + 14;
             while (of < s.length() && Character.isDigit(s.charAt(of))) of++;
-            if (of > at + 14 && s.startsWith(" of ", of)) s = s.substring(0, of);
+            if (of > at + 14 && s.startsWith(" of ", of)) {
+                int trace = s.indexOf("\n\tat ", of);
+                s = s.substring(0, of) + (trace >= 0 ? s.substring(trace) : "");
+            }
+            from = of;
         }
-        // and "Value {…} of type X cannot be converted to Y" quotes the value
+        // and "Value {…} of type X cannot be converted to Y" quotes the value (which may itself say "Value": from the first)
         int conv = s.indexOf(" cannot be converted to ");
         if (conv > 0) {
-            int val = s.lastIndexOf("Value ", conv), type = s.lastIndexOf(" of type ", conv);
-            if (val >= 0 && type > val) s = s.substring(0, val + 5) + s.substring(type);
+            int val = s.indexOf("Value "), type = s.lastIndexOf(" of type ", conv);
+            if (val >= 0 && val < conv && type > val) s = s.substring(0, val + 5) + s.substring(type);
         }
         if (s.indexOf('=') < 0 && s.indexOf(':') < 0 && !s.contains("earer")) return s;
         try {
