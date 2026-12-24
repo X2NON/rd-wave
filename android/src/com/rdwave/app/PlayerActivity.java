@@ -383,7 +383,11 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         if (in) {
             if (menuLayer.getVisibility() == View.VISIBLE) closeMenu();
             showControls(false);
+            takeOffer();
         }
+        // a brightness set by swiping is for the full-screen video: the small window sits over other apps, which keep
+        // the phone's own brightness
+        if (brightSet >= 0) applyBrightness(in ? -1 : brightSet);
         aside(in);
         if (!in) {
             immersive();
@@ -405,7 +409,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
     void closedSmall() {
         if (isFinishing()) return;
         Wlog.i(TAG, "the small window was closed: closing the player");
-        try { finishAndRemoveTask(); } catch (Exception e) { finish(); }
+        endApart();
     }
 
     @Override
@@ -438,9 +442,26 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         if (!p.stopped && !(p.pip && roomVideo)) { p.takeOver(i); return true; }   // (stopped: the screen is off, or it is out of sight)
         Wlog.i(TAG, "an earlier player is closed for the new video");
         p.replaced = true;
-        try { p.finishAndRemoveTask(); } catch (Exception e) { p.finish(); }
+        // (a small window is already "paused" as Android counts it, so nothing else would hush it before it has gone)
+        try { if (p.mp != null && !p.mp.isReleased() && p.mp.isPlaying()) p.mp.pause(); } catch (Exception ignored) { }
+        p.endApart();
         if (live == p) live = null;
         return false;
+    }
+
+    /** Closes this player when it sits in a task of its own, and takes that task off the recent-apps list with it,
+        but only when the player is all the task holds: never anything else that has since been opened in it. */
+    void endApart() {
+        boolean alone = false;
+        try {
+            android.app.ActivityManager am = (android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE);
+            for (android.app.ActivityManager.AppTask t : am.getAppTasks()) {
+                android.app.ActivityManager.RecentTaskInfo ti = t.getTaskInfo();
+                int id = Build.VERSION.SDK_INT >= 29 ? ti.taskId : ti.persistentId;
+                if (id == getTaskId()) alone = ti.numActivities <= 1;
+            }
+        } catch (Exception ignored) { }
+        try { if (alone) finishAndRemoveTask(); else finish(); } catch (Exception e) { finish(); }
     }
 
     static final float PIP_ASIDE = 100000f;
@@ -1592,20 +1613,32 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
 
     // ------------------------------------------------------------------ brightness (this video only; the phone's own setting is left alone)
 
+    /** The brightness chosen by swiping in this video, or -1 while the phone's own is in use. */
+    float brightSet = -1;
+
     float brightnessNow() {
-        float b = getWindow().getAttributes().screenBrightness;
-        if (b >= 0) return b;
+        if (brightSet >= 0) return brightSet;
         try {
-            return Math.max(.01f, Math.min(1, android.provider.Settings.System.getInt(getContentResolver(), android.provider.Settings.System.SCREEN_BRIGHTNESS) / 255f));
+            int raw = android.provider.Settings.System.getInt(getContentResolver(), android.provider.Settings.System.SCREEN_BRIGHTNESS);
+            // (some phones count to 2047 or 4095 instead of 255: there the middle is a fairer start than "full")
+            return raw > 255 ? .5f : Math.max(.01f, Math.min(1, raw / 255f));
         } catch (Exception e) { return .5f; }
     }
 
     void setBrightness(float v) {
         v = Math.max(.01f, Math.min(1, v));   // never fully dark: the way back would be invisible
-        WindowManager.LayoutParams lp = getWindow().getAttributes();
-        lp.screenBrightness = v;
-        getWindow().setAttributes(lp);
+        brightSet = v;
+        if (!pip) applyBrightness(v);
         osd("Brightness " + Math.round(v * 100) + " %");
+    }
+
+    /** 0.01 to 1, or -1 for the phone's own brightness. */
+    void applyBrightness(float v) {
+        try {
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.screenBrightness = v;
+            getWindow().setAttributes(lp);
+        } catch (Exception e) { Wlog.w(TAG, "brightness: " + e); }
     }
 
     // ------------------------------------------------------------------ volume (up to 150 %, as on the PC)
@@ -2202,6 +2235,18 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         ui.removeCallbacks(resumeTimeout);
         ui.postDelayed(resumeTimeout, 12000);
         Wlog.i(TAG, "offered to continue at " + clock((long) (sec * 1000)));
+        if (pip) ui.postDelayed(this::takeOffer, 400);
+    }
+
+    /** In the small window the offer can't be seen or answered, and left alone it would start the video from the
+        beginning and, two minutes in, lose the place it had. So it is taken: carrying on is what it was opened for. */
+    void takeOffer() {
+        if (!pip || !resumeHold || resumeBox.getVisibility() != View.VISIBLE || mp == null || mp.isReleased()) return;
+        if (!mp.isPlaying()) { ui.postDelayed(this::takeOffer, 700); return; }   // still opening (the offer itself gives up after 12 s)
+        resumeHold = false;
+        mp.setTime((long) (offered * 1000));
+        Wlog.i(TAG, "resumed at " + clock((long) (offered * 1000)) + " (small window)");
+        hideResume(false);
     }
 
     void hideResume(boolean fade) {

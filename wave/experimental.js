@@ -44,5 +44,5 @@ window.WAVE_EXPERIMENTAL = {
 - On the PC and LG TVs, RD Wave says when the internet has gone and when it is back, and a page that failed meanwhile loads again by itself.
 - Keys and private parts of addresses are removed from the log that goes into problem reports.
 
-**How far it has been tried:** the PC parts on a PC; the Android parts on an emulated phone, not a real one; the LG TV parts only inside the PC's window, not on a TV.`
+**How far it has been tried:** the PC parts on a PC; the Android parts on an emulated phone and an emulated TV, not real ones (the small window only on Android 15); the LG TV parts only inside the PC's window, not on a TV.`
 };
