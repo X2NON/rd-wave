@@ -1729,11 +1729,21 @@ const Stremio = {
     if (!ctx || !/^tt\d+$/.test(ctx.imdb || '')) return;
     const type = ctx.type === 'series' ? 'series' : 'movie';
     if (type === 'series' && (ctx.season == null || ctx.episode == null)) return;
+    const vid = this.vid(Object.assign({}, ctx, { type }));
+    const ms = Math.round(m.sec * 1000), dur = Math.round(m.len * 1000);
+    // A player can say where it is more than once (the phone went to the background at the end, then the video was
+    // closed). The ending of one viewing counts once: a second word from the credits of the same video is dropped.
+    const ending = !!m.watched || ms > dur * 0.9;
+    if (ending && this.credited === vid) return;
+    this.credited = ending ? vid : null;
+    try { await this.record(m, ctx, type, vid, ms, dur); }
+    catch (e) { if (ending && this.credited === vid) this.credited = null; throw e; }
+  },
+  async record(m, ctx, type, vid, ms, dur) {
     let meta = null;
     try { meta = await Addons.meta(type, ctx.imdb); } catch (e) { /* saved without the episode list */ }
     const it = await this.fresh(type, ctx.imdb, meta);
-    const s = it.state, vid = this.vid(Object.assign({}, ctx, { type }));
-    const ms = Math.round(m.sec * 1000), dur = Math.round(m.len * 1000);
+    const s = it.state;
     if (s.video_id === vid && ms < 30000 && !m.watched && (s.timeOffset || 0) > 30000) return;   // opened and closed again
     if (s.video_id !== vid) { s.overallTimeWatched += s.timeWatched; s.timeWatched = 0; s.flaggedWatched = 0; s.video_id = vid; s.timeOffset = 0; }
     const gain = Math.max(0, ms - (s.timeOffset || 0));
