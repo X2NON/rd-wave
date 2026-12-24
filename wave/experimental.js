@@ -14,7 +14,7 @@ window.WAVE_EXPERIMENTAL = {
 - **Sources you can sort and filter:** by size or seeders, by quality, HDR only, or only what your debrid service already has. Cinema recordings and Dolby-Vision-only copies go to the bottom.
 - **Your own library, on this device.** Continue watching, My list and watched ticks work without a Stremio account.
 - **New episodes.** When a series you are caught up on puts out an episode, it comes back to Continue watching with a NEW badge.
-- **Coming up.** The Series page shows the next episode of each series you follow, with the day it airs. It works with your Stremio library too.
+- **Just out and Coming up.** The Series page shows episodes of your series that aired this week and you haven't watched, and the next episode of each with the day it airs. Both work with your Stremio library too.
 - **Browse by genre**, with Surprise me, and your **recent searches** under the search box.
 - Press **?** for a card of every keyboard shortcut.
 

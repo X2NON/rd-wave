@@ -1986,7 +1986,8 @@ const Mine = {
   }
 };
 /** Coming up: the next episode that hasn't aired yet, with its date, for the series in your library (Stremio's when
-    signed in, else this device's). The catalogue is asked at most every six hours, for the 30 you touched last. */
+    signed in, else this device's). And Just out: the newest episode, when it aired within the last week and you
+    haven't watched it. The catalogue is asked at most every six hours, for the 30 series you touched last. */
 const Upcoming = {
   KEY: 'wave.upcoming',
   listeners: [],
@@ -2005,7 +2006,9 @@ const Upcoming = {
   words(at, now) {
     const day = t => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
     const n = Math.round((day(at) - day(now)) / 86400e3);
-    if (n <= 0) return 'Today';
+    if (n === 0) return 'Today';
+    if (n === -1) return 'Yesterday';
+    if (n < 0) return -n + ' days ago';
     if (n === 1) return 'Tomorrow';
     if (n < 7) return 'In ' + n + ' days';
     return new Date(at).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
@@ -2018,6 +2021,15 @@ const Upcoming = {
     return got.list.filter(x => x && x.at > now && mine.has(x._id)).sort((a, b) => a.at - b.at)
       .map(x => Object.assign({}, x, { when: this.words(x.at, now) }));
   },
+  /** Aired in the last week and not watched, newest first. */
+  out() {
+    const got = Store.get(this.KEY, null), now = Date.now();
+    if (!got || !Array.isArray(got.out)) return [];
+    const mine = new Set(this.ids()), own = !Stremio.on();
+    return got.out.filter(x => x && x.at <= now && now - x.at < 7 * 86400e3 && mine.has(x._id)
+        && !(own && Mine.seen(x._id).has(x.state.video_id)))   // ticked since it was last asked about
+      .sort((a, b) => b.at - a.at).map(x => Object.assign({}, x, { when: this.words(x.at, now) }));
+  },
   async refresh(force) {
     if (this.asking) return;
     const ids = this.ids(), key = ids.slice().sort().join(',');
@@ -2026,25 +2038,34 @@ const Upcoming = {
     if (!force && got && (age < 600e3 || (age < 6 * 3600e3 && got.key === key))) return;
     this.asking = true;
     try {
-      const list = [];
+      const list = [], out = [];
       let answered = 0;
       for (const id of ids) {
         let meta = null;
         try { meta = await Addons.meta('series', id); answered++; } catch (e) { continue; }
+        if (!meta) continue;
         const now = Date.now();
-        const next = ((meta && meta.videos) || [])
-          .filter(v => v.season != null && v.season !== 0 && v.released && Date.parse(v.released) > now)
-          .sort((a, b) => Date.parse(a.released) - Date.parse(b.released))[0];
-        if (!next || Date.parse(next.released) - now > 60 * 86400e3) continue;   // further off than two months isn't "coming up"
-        list.push({ _id: id, name: meta.name || '', poster: meta.poster || null, type: 'series', at: Date.parse(next.released),
-          state: { video_id: id + ':' + next.season + ':' + (next.episode || next.number) } });
+        const eps = (meta.videos || []).filter(v => v.season != null && v.season !== 0 && v.released && !isNaN(Date.parse(v.released)))
+          .sort((a, b) => Date.parse(a.released) - Date.parse(b.released));
+        const item = v => ({ _id: id, name: meta.name || '', poster: meta.poster || null, type: 'series', at: Date.parse(v.released),
+          state: { video_id: id + ':' + v.season + ':' + (v.episode || v.number) } });
+        const next = eps.find(v => Date.parse(v.released) > now);
+        if (next && Date.parse(next.released) - now <= 60 * 86400e3) list.push(item(next));   // further off than two months isn't "coming up"
+        const last = eps.filter(v => Date.parse(v.released) <= now).pop();
+        if (last && now - Date.parse(last.released) < 7 * 86400e3) {
+          let seen = false;
+          try { seen = (Stremio.on() ? await Stremio.watchedIn(meta) : Mine.seen(id)).has(String(last.id)); } catch (e) { /* unknown: shown */ }
+          if (!seen) out.push(item(last));
+        }
       }
-      if (answered || !ids.length) Store.set(this.KEY, { asked: Date.now(), key, list });   // nothing answered (offline): asked again next time
+      if (answered || !ids.length) Store.set(this.KEY, { asked: Date.now(), key, list, out });   // nothing answered (offline): asked again next time
     } finally { this.asking = false; }
     this.changed();
   }
 };
 setTimeout(() => Upcoming.refresh().catch(e => console.warn('Coming up:', e.message)), 20000);
+// an episode watched to its end leaves Just out without waiting for the next look
+Host.on('played', m => { if (m && m.watched) setTimeout(() => Upcoming.refresh(true).catch(() => null), 8000); });
 setInterval(() => Upcoming.refresh().catch(e => console.warn('Coming up:', e.message)), 3600e3);
 
 /** Now and then (and soon after opening): has a show you are caught up on put out an episode? */
@@ -3710,6 +3731,7 @@ function viewCatalog(type) {
     : [stremioShelf(type, 'Continue watching', () => Mine.continuing(type), info, Mine),
        stremioShelf(type, 'My list', () => Mine.saved(type), info, Mine)];
   if (type === 'series') {
+    mine.push(stremioShelf(type, 'Just out', () => Upcoming.out(), info, Upcoming));
     mine.push(stremioShelf(type, 'Coming up', () => Upcoming.list(), info, Upcoming));
     Upcoming.refresh().catch(e => console.warn('Coming up:', e.message));
   }
