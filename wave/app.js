@@ -223,6 +223,7 @@ const RD = {
       if (body) headers['Content-Type'] = 'application/x-www-form-urlencoded';
       res = await Host.http(CFG.rdBase + '/rest/1.0' + path, { method, headers, body });
       if (res.status === 401 && !retried && this.auth.refresh && await this.refresh()) return this.call(method, path, form, true);
+      if (res.status === 401) { this.auth = null; this.user = null; Store.del('rd.auth'); }
     }
     const text = await res.text();
     let data = null;
@@ -349,12 +350,22 @@ const Addons = {
   },
   remove(url) { this.list = this.list.filter(a => a.url !== url); this.save(); },
 
+  flying: new Map(),   // address -> the request under way (a page drawn twice asks once)
   async cached(url, ttl, keep) {
     const hit = this.cache.get(url);
     if (hit && Date.now() - hit.t < Math.max(ttl || 600e3, hit.keep || 0)) return hit.v;
-    const v = await Host.json(url);
-    this.cache.set(url, { t: Date.now(), v, keep: keep || 0 });
-    return v;
+    if (this.flying.has(url)) return this.flying.get(url);
+    const done = () => this.flying.delete(url);
+    const p = Host.json(url).then(v => {
+      done();
+      // "no sources" is often a source that timed out: asked again soon, not kept for the next episode
+      const empty = v && 'streams' in v && !(v.streams && v.streams.length);
+      this.cache.set(url, { t: empty ? Date.now() - Math.max(0, (ttl || 600e3) - 20e3) : Date.now(), v, keep: empty ? 0 : keep || 0 });
+      if (this.cache.size > 300) this.cache.delete(this.cache.keys().next().value);
+      return v;
+    }, e => { done(); throw e; });
+    this.flying.set(url, p);
+    return p;
   },
 
   /** Asks every source now and keeps good answers a while (Next episode, ahead of time). */
@@ -390,7 +401,7 @@ const Addons = {
     shows those purple and green. "DV HDR" releases and Blu-ray ones carry HDR10 and play fine. */
 function dvOnly(text) {
   text = String(text || '');
-  return /\bdv\b|dolby.?vision|\bdovi\b/i.test(text) && !/hdr/i.test(text) && !/remux|blu-?ray|\bbdrip\b|\bbd\b|\bbdmv\b/i.test(text);
+  return /\bdv\b|dolby.?vision|\bdovi\b/i.test(text) && !/hdr(?!ip)/i.test(text) && !/remux|blu-?ray|\bbdrip\b|\bbd\b|\bbdmv\b/i.test(text);
 }
 const DV_ONLY_TIP = 'Dolby Vision only: the colours will look purple and green in the player. Pick an HDR or non-DV version.';
 
@@ -398,16 +409,19 @@ const DV_ONLY_TIP = 'Dolby Vision only: the colours will look purple and green i
 function describe(s) {
   const hint = (s.behaviorHints && s.behaviorHints.filename) || '';
   const text = [s.name, s.title, s.description, hint].filter(Boolean).join('\n');
-  const q = /2160p|\b4k\b|\buhd\b/i.test(text) ? '4K' : /1080p/i.test(text) ? '1080p' : /720p/i.test(text) ? '720p' : /480p|\bsd\b/i.test(text) ? 'SD' : '';
-  const hdr = /\bdv\b|dolby.?vision|\bdovi\b/i.test(text) ? 'DV' : /hdr/i.test(text) ? 'HDR' : '';
+  // the resolution written in the name wins: "UHD.BluRay.1080p" and "4K.Remastered.1080p" are 1080p copies of a 4K master
+  const q = /2160p/i.test(text) ? '4K' : /1080[pi]/i.test(text) ? '1080p' : /720p/i.test(text) ? '720p' : /480p|576p|\bsd\b/i.test(text) ? 'SD' : /\b4k\b|\buhd\b/i.test(text) ? '4K' : '';
+  const hdr = /\bdv\b|dolby.?vision|\bdovi\b/i.test(text) ? 'DV' : /hdr(?!ip)/i.test(text) ? 'HDR' : '';   // HDRip is not HDR
   const dvo = dvOnly(text);
-  const size = text.match(/(\d+(?:[.,]\d+)?)\s*(TB|GB|MB)\b/i);
-  const seeds = text.match(/(?:👤|seeds?:?|seeders:?)\s*(\d+)/i);
+  // the add-on's own figures first (💾 this file, 👤 seeders): a size or the word "seed" can be part of the release's name
+  const size = text.match(/💾\s*(\d+(?:[.,]\d+)?)\s*(TB|GB|MB)\b/i) || text.match(/(\d+(?:[.,]\d+)?)\s*(TB|GB|MB)\b/i);
+  const seeds = text.match(/👤\s*(\d+)/) || text.match(/(?:seeds?:|seeders:?)\s*(\d+)/i);
   const lines = String(s.title || s.description || '').split('\n').map(x => x.trim()).filter(Boolean);
   // What kind of copy it is, read from the release's own name (the add-on's label can't be trusted with "TS")
   const rel = [lines[0], hint].filter(Boolean).map(x => x.replace(/\.(mkv|mp4|avi|m4v|mov|ts|m2ts|wmv|webm)$/i, '')).join(' ');
   // a bare TS or TC counts only after the year or the resolution, where release names put it (a show can be called "The TS Files")
-  const cam = /(^|[\s._\-\[(])(cam|camrip|hdcam|hd-cam|hdts|hd-ts|telesync|hdtc|telecine)(?=$|[\s._\-\])])/i.test(rel) || /((19|20)\d\d|\d{3,4}p)\S*[\s._\-](TS|TC)(?=$|[\s._\-])/.test(rel);
+  // and a bare CAM too: a film can be called "Cam", a show "Body Cam"
+  const cam = /(^|[\s._\-\[(])(camrip|hdcam|hd-cam|hdts|hd-ts|telesync|hdtc|telecine)(?=$|[\s._\-\])])/i.test(rel) || /((19|20)\d\d|\d{3,4}p)\S*[\s._\-](TS|TC|CAM)(?=$|[\s._\-\])])/.test(rel);
   const codec = /\bav1\b/i.test(rel) ? 'AV1' : /\b(hevc|[xh]\.?265)\b/i.test(rel) ? 'HEVC' : /\b(avc|[xh]\.?264)\b/i.test(rel) ? 'H.264' : '';
   const sound = /atmos/i.test(rel) ? 'Atmos' : /dts[\s.\-:]?x\b/i.test(rel) ? 'DTS:X' : /true\s?hd/i.test(rel) ? 'TrueHD' : /dts[\s.\-]?(hd|ma)/i.test(rel) ? 'DTS-HD' : /\bdts\b/i.test(rel) ? 'DTS' :
     /\b(ddp|dd\+|e-?ac-?3)/i.test(rel) ? 'Dolby Digital+' : '';
@@ -417,7 +431,7 @@ function describe(s) {
   const unit = { TB: 1024 * 1024, GB: 1024, MB: 1 };
   const kind = s.infoHash || (s.url && /^magnet:/i.test(s.url)) ? 'torrent' : s.url && /^https?:/i.test(s.url) ? 'url' : 'other';
   return {
-    q, hdr, remux: /remux/i.test(text), dvOnly: dvo, dvHdr: hdr === 'DV' && !dvo && /hdr/i.test(text),
+    q, hdr, remux: /remux/i.test(text), dvOnly: dvo, dvHdr: hdr === 'DV' && !dvo && /hdr(?!ip)/i.test(text),
     cam, codec, sound: [sound, chan].filter(Boolean).join(' '), langs: flags || multi,
     instant: /\[[A-Z]{2}\+\]/.test(String(s.name || '')),   // a debrid add-on says its service has it already: [RD+]
     mb: size ? parseFloat(size[1].replace(',', '.')) * unit[size[2].toUpperCase()] : 0,
@@ -480,26 +494,98 @@ const Activity = {
   on(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); },
   emit() { this.listeners.forEach(fn => { try { fn(); } catch (e) { console.error(e); } }); },
 
+  ids: new Map(),   // info hash -> every torrent of the account with it (a pack is added once per episode)
+
   /** The account's torrents, kept for 30 s, to show which sources are already there. */
   async known() {
     if (this.rdList && Date.now() - this.rdListAt < 30e3) return this.rdList;
     try {
-      this.rdList = (await RD.call('GET', '/torrents?limit=500')) || [];
-      this.rdListAt = Date.now();
-      for (const t of this.rdList) {
-        const k = (t.hash || '').toLowerCase();
-        if (k && !this.byHash.has(k)) this.byHash.set(k, { id: t.id, status: t.status, progress: t.progress, speed: t.speed, info: null });
-      }
+      this.take((await RD.call('GET', '/torrents?limit=500')) || [], 500);
     } catch (e) {
       this.rdList = this.rdList || [];
     }
     return this.rdList;
   },
 
+  /** The account's list as just read: what is new is learnt, what moved on is brought up to date, what was deleted is forgotten. */
+  take(list, limit) {
+    this.rdList = list;
+    this.rdListAt = Date.now();
+    const there = new Set(), ids = new Map();
+    for (const t of list) {
+      const k = (t.hash || '').toLowerCase();
+      if (!k) continue;
+      there.add(t.id);
+      if (!ids.has(k)) ids.set(k, []);
+      ids.get(k).push(t);
+    }
+    this.ids = ids;
+    let changed = false, live = false;
+    // only a whole list says what is gone (a list cut at its limit doesn't)
+    if (list.length < limit) for (const [k, x] of this.byHash) {
+      if (x.id && !x.busy && !there.has(x.id)) { this.byHash.delete(k); changed = true; }
+    }
+    for (const [k, ts] of ids) {
+      const x = this.byHash.get(k);
+      if (!x) { const t = ts[0]; this.byHash.set(k, { id: t.id, status: t.status, progress: t.progress, speed: t.speed, info: null }); changed = true; }
+      else if (!x.busy) {
+        const t = ts.find(y => y.id === x.id);
+        if (t && (t.status !== x.status || t.progress !== x.progress)) {
+          if (t.status !== x.status) x.info = null;
+          Object.assign(x, { status: t.status, progress: t.progress, speed: t.speed || 0 });
+          changed = true;
+        }
+      }
+      const now = this.byHash.get(k);
+      if (now && now.id && !DONE.includes(now.status) && !FAILED.includes(now.status) && now.status !== 'failed') live = true;
+    }
+    if (live) this.watch();
+    if (changed) this.emit();
+  },
+
+  /** A pack on Real-Debrid holds only the files that were asked for. Does it hold this episode?
+      true or false, or null while it is finding out (everyone listening is told when it knows). */
+  fits(hash, ep) {
+    const x = this.byHash.get(hash);
+    if (!x || !x.id || !DONE.includes(x.status)) return null;
+    const key = ep.season + 'x' + ep.episode;
+    x.fit = x.fit || {};
+    if (key in x.fit) return x.fit[key];
+    x.asking = x.asking || {};
+    if (x.asking[key]) return null;
+    x.asking[key] = true;
+    this.fitsNow(hash, ep).then(() => { delete x.asking[key]; this.emit(); });
+    return null;
+  },
+
+  /** The same question, waited for. When the account has the pack several times, the copy with this episode becomes the one in use. */
+  async fitsNow(hash, ep) {
+    const x = this.byHash.get(hash);
+    if (!x || !x.id || !DONE.includes(x.status)) return false;
+    const key = ep.season + 'x' + ep.episode;
+    x.fit = x.fit || {};
+    if (key in x.fit) return x.fit[key];
+    // a torrent whose files carry no episode numbers at all is taken as it is
+    const has = info => { const v = torrentFiles(info).filter(f => isVideo(f.name)); return v.some(f => Next.is(f.name, ep)) || !v.some(f => Next.ep(f.name)); };
+    let ok = true;
+    try {
+      if (!x.info || !x.info.links || !x.info.links.length) x.info = await RD.call('GET', '/torrents/info/' + x.id);
+      ok = has(x.info);
+      if (!ok) {
+        for (const t of (this.ids.get(hash) || []).filter(y => y.id !== x.id && DONE.includes(y.status)).slice(0, 8)) {
+          const info = await RD.call('GET', '/torrents/info/' + t.id);
+          if (has(info)) { x.id = t.id; x.info = info; x.fit = {}; ok = true; break; }
+        }
+      }
+    } catch (e) { ok = true; /* can't tell: Play says what is wrong */ }
+    x.fit[key] = ok;
+    return ok;
+  },
+
   async add(s, ctx) {
     const d = describe(s);
     const key = d.hash;
-    const slot = { id: null, status: 'adding', progress: 0, speed: 0, info: null, error: null };
+    const slot = { id: null, status: 'adding', progress: 0, speed: 0, info: null, error: null, busy: true, s, ctx };
     if (key) this.byHash.set(key, slot);
     this.emit();
     try {
@@ -524,6 +610,7 @@ const Activity = {
       slot.error = e.message;
       throw e;
     } finally {
+      slot.busy = false;
       this.emit();
     }
     return slot;
@@ -536,8 +623,13 @@ const Activity = {
       if (!live.length) { clearInterval(this.timer); this.timer = null; return; }
       for (const x of live) {
         try {
-          const info = await RD.call('GET', '/torrents/info/' + x.id);
+          let info = await RD.call('GET', '/torrents/info/' + x.id);
           const was = x.status;
+          // a magnet that took its time: the files are chosen now, as they would have been at once
+          if (info.status === 'waiting_files_selection' && x.s && !x.busy) {
+            await RD.call('POST', '/torrents/selectFiles/' + x.id, { files: pickFiles(info, x.s, x.ctx).join(',') });
+            info = await RD.call('GET', '/torrents/info/' + x.id);
+          }
           Object.assign(x, { status: info.status, progress: info.progress, speed: info.speed || 0, info });
           if (!DONE.includes(was) && DONE.includes(info.status)) toast('Ready on Real-Debrid: ' + (info.filename || 'your download'), false, 'trophy');
         } catch (e) { /* try again next round */ }
@@ -706,15 +798,25 @@ const Player = {
   label() { return 'Play'; },
 
   /** Plays a Real-Debrid file. On the PC it downloads (fast, many connections) and plays as soon as the start is in. */
-  async play(file, title, ctx) {
+  /** One start at a time: a second press while the first is getting ready does nothing, and a slow start says so. */
+  async once(key, fn) {
+    if (this.starting === key && Date.now() - this.startingAt < 20e3) return;
+    this.starting = key;
+    this.startingAt = Date.now();
+    const slow = setTimeout(() => toast('Starting…'), 1200);
+    try { return await fn(); }
+    finally { clearTimeout(slow); if (this.starting === key) this.starting = null; }
+  },
+
+  play(file, title, ctx) { return this.once('p:' + (file && (file.link || file.name)), () => this.playNow(file, title, ctx)); },
+  async playNow(file, title, ctx) {
     Music.holdForVideo();
     if (dvOnly(file && file.name)) toast(DV_ONLY_TIP);
     Next.remember(file, title, ctx, 'play');
     OnlineSubs.early(ctx, file && file.name);
-    const skips = await Skips.safe(ctx);
-    if (Host.kind === 'pc') {
-      const label = await Eps.labelFor(ctx);
-      const subs = await OnlineSubs.param(ctx, file.name);
+    const pc = Host.kind === 'pc';
+    const [skips, label, subs] = await Promise.all([Skips.safe(ctx), pc ? Eps.labelFor(ctx).catch(() => '') : '', pc ? OnlineSubs.param(ctx, file.name) : '']);
+    if (pc) {
       const r = await Host.pc('play', { link: file.link, name: file.name || '', title: title || '', label, size: file.bytes || 0, skips: skips ? JSON.stringify(skips) : '', resume: resumeFor(ctx) || null, subs });
       if (r.message) toast(r.message);
       return;
@@ -735,8 +837,7 @@ const Player = {
   async androidPlay(url, title, skips, file, ctx, link) {
     if (Store.get('wave.player', 'builtin') === 'builtin' && Host.android.playInternal) {
       // "S1 · E8 · Name" under the title, and Next episode for a stream whose link doesn't say it's an episode
-      const label = await Eps.labelFor(ctx).catch(() => '');
-      const subs = await OnlineSubs.find(ctx, file).catch(() => []);
+      const [label, subs] = await Promise.all([Eps.labelFor(ctx).catch(() => ''), OnlineSubs.find(ctx, file).catch(() => [])]);
       const extra = JSON.stringify({ resume: resumeFor(ctx) || 0, link: link || url, file: file || '', label: label || '', ep: !!(ctx && ctx.type === 'series'), subs });
       Host.android.playInternal(url, title, 0, 0, Settings.skipIntro === false ? 'off' : JSON.stringify(Object.assign({ file: file || '' }, skips || {})), extra);
     } else Host.android.play(url, title);
@@ -744,18 +845,18 @@ const Player = {
 
   /** Plays a link without keeping it. opts: {file} the Real-Debrid file it came from, {binge} the source's
       release group (Torrentio's bingeGroup), so Next episode carries on with the same release. */
-  async stream(url, title, ctx, file, opts) {
+  stream(url, title, ctx, file, opts) { return this.once('s:' + url, () => this.streamNow(url, title, ctx, file, opts)); },
+  async streamNow(url, title, ctx, file, opts) {
     Music.holdForVideo();
     if (dvOnly(file)) toast(DV_ONLY_TIP);
     if (ctx) Plays.remember({ link: url }, ctx);
     const rd = opts && opts.file;
     Next.remember(rd ? Object.assign({}, rd, { name: file || rd.name }) : { name: file || '', link: url }, title, ctx, 'stream', opts && opts.binge);
     OnlineSubs.early(ctx, file);
-    const skips = await Skips.safe(ctx);
-    if (Host.kind === 'pc') {
+    const pc = Host.kind === 'pc';
+    const [skips, label, subs] = await Promise.all([Skips.safe(ctx), pc ? Eps.labelFor(ctx).catch(() => '') : '', pc ? OnlineSubs.param(ctx, file) : '']);
+    if (pc) {
       // the file's name and whether it's an episode let the player offer Next episode for a stream too
-      const label = await Eps.labelFor(ctx);
-      const subs = await OnlineSubs.param(ctx, file);
       const r = await Host.pc('stream', { url, title: title || '', file: file || '', ep: ctx && ctx.type === 'series' ? '1' : '', label, skips: skips ? JSON.stringify(skips) : '', resume: resumeFor(ctx) || null, subs });
       if (r.message) toast(r.message);
     } else if (Host.android) await this.androidPlay(url, title || '', skips, file || '', ctx, url);
@@ -768,7 +869,13 @@ const Player = {
     const files = torrentFiles(info);
     if (!files.length) throw new Error('Real-Debrid has no links for this torrent yet.');
     let pick = files[0];
-    const vids = files.filter(f => isVideo(f.name));
+    let vids = files.filter(f => isVideo(f.name));
+    const ep = ctx && ctx.season != null && ctx.episode != null ? { season: +ctx.season, episode: +ctx.episode } : null;
+    if (ep && vids.length) {
+      const mine = vids.filter(f => Next.is(f.name, ep));
+      if (mine.length) vids = mine;
+      else if (vids.some(f => Next.ep(f.name))) throw new Error('Real-Debrid has other episodes of this pack, but not this one. Add it to Real-Debrid from here to get it.');
+    }
     if (vids.length > 1) {
       const i = await choose('Which file?', vids.map(f => f.name + (f.bytes ? '  ·  ' + fmtBytes(f.bytes) : '') + (dvOnly(f.name) ? '  ·  DV only, colours will be off' : '')));
       if (i == null) return;
@@ -1152,6 +1259,8 @@ const Next = {
       }
       Skips.remember(d.hash, ctx);
       let x = d.hash && Activity.byHash.get(d.hash);
+      // the pack is on Real-Debrid from an earlier episode, without this one: it is asked for too
+      if (x && x.id && DONE.includes(x.status) && !(await Activity.fitsNow(d.hash, w))) x = null;
       if (!x || !x.id || x.status === 'failed' || FAILED.includes(x.status)) {
         say('Adding S' + w.season + ' E' + w.episode + ' to Real-Debrid');
         x = await Activity.add(pick, ctx);
@@ -1168,7 +1277,7 @@ const Next = {
       }
       if (!x.info || !x.info.links || !x.info.links.length) x.info = await RD.call('GET', '/torrents/info/' + x.id);
       const files = torrentFiles(x.info).filter(f => isVideo(f.name));
-      const f = files.find(y => this.is(y.name, w)) || (files.length === 1 ? files[0] : null);
+      const f = files.find(y => this.is(y.name, w)) || (files.length === 1 && !this.ep(files[0].name) ? files[0] : null);   // never another episode
       if (f) return { file: f, title: titleOf(x.info, f), ctx, label, hash: x.info.hash };
     }
     return null;
@@ -1622,6 +1731,7 @@ const Stremio = {
     const it = await this.fresh(type, ctx.imdb, meta);
     const s = it.state, vid = this.vid(Object.assign({}, ctx, { type }));
     const ms = Math.round(m.sec * 1000), dur = Math.round(m.len * 1000);
+    if (s.video_id === vid && ms < 30000 && !m.watched && (s.timeOffset || 0) > 30000) return;   // opened and closed again
     if (s.video_id !== vid) { s.overallTimeWatched += s.timeWatched; s.timeWatched = 0; s.flaggedWatched = 0; s.video_id = vid; s.timeOffset = 0; }
     const gain = Math.max(0, ms - (s.timeOffset || 0));
     s.timeWatched += gain;
@@ -1722,6 +1832,7 @@ const Mine = {
     if (!meta) meta = this.known.get(ctx.imdb) || null;   // the catalogue didn't answer: what the title's page showed
     const e = this.get(ctx.imdb) || this.blank(type, meta);
     const vid = Stremio.vid(Object.assign({}, ctx, { type }));
+    if (e.vid === vid && m.sec < 30 && !m.watched && e.sec > 30) return;   // opened and closed again: the place stays
     e.type = type;
     if (meta) { e.name = meta.name || e.name; e.poster = meta.poster || e.poster; }
     e.at = Date.now();
@@ -1831,7 +1942,8 @@ const Mine = {
 Host.on('played', m => Mine.played(m).catch(e => console.warn('Library:', e.message)));
 
 /** Where to pick up a film or an episode: Stremio's place when signed in, else the one kept here. */
-function resumeFor(ctx) { return Stremio.resumeFor(ctx) || Mine.resumeFor(ctx); }
+// Signed in to Stremio, Stremio's place is the one (it may have moved on from another device); otherwise this device's own.
+function resumeFor(ctx) { return Stremio.on() ? Stremio.resumeFor(ctx) : Mine.resumeFor(ctx); }
 
 // No sound after switching to another window, and sound again on coming back (it always starts with
 // sound). The PC app says when that changes (the page's own focus events miss it whenever the video
@@ -1854,7 +1966,7 @@ async function stremioByCode() {
   try { r = await Stremio.linkStart(); } catch (e) { fail(e); return false; }
   let stop = false;
   return modal(done => {
-    const finish = v => { stop = true; done(v); };
+    const finish = v => { if (stop) return; stop = true; done(v); };
     const st = h('div.dimtext', { style: { marginTop: '14px', minHeight: '20px' } }, h('span.spinner'), ' Waiting for you to confirm it…');
     (async () => {
       const until = Date.now() + 10 * 60e3;
@@ -1880,7 +1992,7 @@ async function stremioByCode() {
         h('div', null, h('div.code', null, r.code), h('button.linkish.f', { onclick: () => Host.openUrl(r.link) }, r.link.replace(/^https?:\/\//, '')))),
       st,
       h('div.acts', { style: { marginTop: '18px' } }, btn('quiet', null, 'Cancel', () => finish(false))));
-  });
+  }).then(v => { stop = true; return v; });
 }
 
 /** Stremio's sign-in with email and password, typed here and sent only to Stremio. */
@@ -3080,6 +3192,7 @@ document.addEventListener('keydown', e => {
   // a TV's text box takes OK to open the keyboard, and lets left and right move on until then
   if (Nav.tv && isTextBox(a) && !TvKeys.editing(a) && (e.key === 'Enter' || e.keyCode === 23)) { e.preventDefault(); TvKeys.open(a); return; }
   const typing = /^(INPUT|TEXTAREA)$/.test(a && a.tagName) && TvKeys.editing(a);
+  if (e.repeat && !typing && (e.key === 'Enter' || e.key === ' ' || e.key === 'Escape' || e.key === 'Backspace' || e.key === 'BrowserBack' || e.key === 'GoBack' || e.keyCode === 461)) { e.preventDefault(); return; }
   const dirs = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
   if (dirs[e.key] && !(typing && (e.key === 'ArrowLeft' || e.key === 'ArrowRight'))) {
     e.preventDefault();
@@ -3099,7 +3212,7 @@ document.addEventListener('keydown', e => {
   const press = (name, fn, now) => {
     const h0 = held[name];
     if (!h0) { held[name] = { at: now, next: now + 380 }; fn(); }
-    else if (now >= h0.next) { h0.next = now + 120; fn(); }
+    else if (now >= h0.next && name !== 'ok' && name !== 'back') { h0.next = now + 120; fn(); }
   };
   function poll(now) {
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
@@ -3251,7 +3364,8 @@ const Layer = {
     const L = $('#layer');
     const top = this.stack[this.stack.length - 1];
     if (top && top.onBack && top.onBack()) return;
-    this.stack.pop();
+    const gone = this.stack.pop();
+    if (gone && gone.cleanup) { try { gone.cleanup(); } catch (e) { console.error(e); } gone.cleanup = null; }
     if (!this.stack.length) { this.close(); return; }
     L.innerHTML = '';
     L.append(this.stack[this.stack.length - 1]());
@@ -3357,6 +3471,8 @@ function genreBar(type) {
 }
 
 async function surprise(type) {
+  if (surprise.busy) return;
+  surprise.busy = true;
   try {
     // one of the first few hundred of the most popular, so it is something worth watching
     const metas = await Addons.catalog(type, 'top', { skip: Math.floor(Math.random() * 4) * 100 || null });
@@ -3365,12 +3481,13 @@ async function surprise(type) {
     const m = pool[Math.floor(Math.random() * pool.length)];
     openTitle(type, m.id, m);
   } catch (e) { fail(e); }
+  finally { surprise.busy = false; }
 }
 
 /** Everything in one genre, as a wall of posters that keeps filling as you go down. */
 function openGenre(type, genre) {
   const SORTS = [['top', 'Most popular'], ['imdbRating', 'Best rated']];
-  let by = 'top', skip = 0, busy = false, end = false, run = 0, top = 0, last = null;
+  let by = 'top', skip = 0, busy = false, end = false, run = 0, top = 0, last = null, failed = false;
   const seen = new Set();
   const grid = h('div.grid');
   const note = h('div.note');
@@ -3388,6 +3505,7 @@ function openGenre(type, genre) {
   async function more() {
     if (busy || end) return;
     busy = true;
+    failed = false;
     const mine = run;
     note.innerHTML = '';
     note.append(h('span.spinner'));
@@ -3399,7 +3517,6 @@ function openGenre(type, genre) {
         if (!m || !m.id || seen.has(m.id)) continue;
         seen.add(m.id);
         const p = poster(type, m, null);
-        p.addEventListener('click', () => { last = m.id; top = $('#layer').scrollTop; }, true);
         p.dataset.id = m.id;
         grid.append(h('div.gcell', null, p, h('div.gname', null, m.name || ''), h('div.gsub', null, [m.releaseInfo || m.year, m.imdbRating ? '★ ' + m.imdbRating : ''].filter(Boolean).join('  ·  '))));
         added++;
@@ -3413,14 +3530,17 @@ function openGenre(type, genre) {
       note.innerHTML = '';
       note.append('Couldn\'t load this: ' + e.message + '  ', btn('', 'refresh', 'Try again', () => more()));
       end = false;
+      failed = true;   // it waits for "Try again" (or for more scrolling), it doesn't hammer the catalogue
     } finally {
       if (mine === run) busy = false;
     }
     // a tall screen shows the whole first page: keep going until there is something to scroll
     const L = $('#layer');
-    if (mine === run && !end && el.isConnected && L.scrollHeight <= L.clientHeight + 200) more();
+    if (mine === run && !end && !failed && el.isConnected && L.scrollHeight <= L.clientHeight + 200) more();
   }
-  const onScroll = () => { const L = $('#layer'); if (el.isConnected && L.scrollTop + L.clientHeight > L.scrollHeight - 900) more(); };
+  // where the wall was when a poster was opened (heard on the way down, before the poster opens its title)
+  grid.addEventListener('click', e => { const p = e.target.closest && e.target.closest('.poster'); if (p && p.dataset.id) { last = p.dataset.id; top = $('#layer').scrollTop; } }, true);
+  const onScroll = () => { const L = $('#layer'); if (el.isConnected && !failed && L.scrollTop + L.clientHeight > L.scrollHeight - 900) more(); };
   grid.addEventListener('focusin', e => { const cells = grid.children; const i = [...cells].indexOf(e.target.closest('.gcell')); if (i > cells.length - 12) more(); });
   const render = () => {
     // coming back from a title: the same wall, at the same place
@@ -3523,10 +3643,15 @@ function extrasLine(type, m) {
 }
 
 async function openTitle(type, id, preview) {
+  // a press that repeats (a held OK, a double click) opens the title once
+  const onTop = Layer.stack[Layer.stack.length - 1];
+  if (onTop && onTop.titleId === type + ':' + id) return;
   let meta = preview || { id, name: '' };
   Mine.note(meta);
   let right = null;            // what the right-hand column shows
   let episode = null;          // for series: the chosen episode
+  let keepRight = false;       // the details arrived: the sources already listed stay as they are
+  let failed = null;           // why the details (and a series' episodes) couldn't be loaded
   const render = () => {
     const m = meta;
     const left = h('div.left', null, m.poster ? h('img', { src: art(m.poster), alt: '' }) : null,
@@ -3543,8 +3668,8 @@ async function openTitle(type, id, preview) {
           m.director && m.director.length ? h('div', null, 'Directed by ' + [].concat(m.director).slice(0, 3).join(', ')) : null,
           m.cast && m.cast.length ? h('div', null, 'With ' + m.cast.slice(0, 6).join(', ')) : null)
         : null);
-    right = h('div.rightcol');
-    fillRight();
+    if (!(keepRight && right)) { right = h('div.rightcol'); fillRight(); }
+    keepRight = false;
     return h('div.view.title', null, btn('quiet.back', 'back', 'Back', () => Layer.back()), left, mid, right);
   };
   function fillRight() {
@@ -3564,7 +3689,9 @@ async function openTitle(type, id, preview) {
   let season = null;
   function episodesPanel() {
     const vids = (meta.videos || []).filter(v => v.season != null);
-    if (!vids.length) return h('div.panel', { style: { padding: '18px' } }, meta.videos ? h('div.empty', null, 'No episodes listed.') : h('span.spinner'));
+    if (!vids.length) return h('div.panel', { style: { padding: '18px' } },
+      failed ? h('div.empty', null, 'Couldn\'t load the episodes: ' + failed, h('div', { style: { marginTop: '12px' } }, btn('', 'refresh', 'Try again', () => { failed = null; fillRight(); load(); })))
+        : meta.videos ? h('div.empty', null, 'No episodes listed.') : h('span.spinner'));
     const seasons = [...new Set(vids.map(v => v.season))].sort((a, b) => (a === 0) - (b === 0) || a - b);
     const st = Stremio.on() ? (Stremio.item(meta.id || id) || {}).state || null : Mine.state(meta.id || id);
     const upTo = st && st.video_id ? vids.find(v => String(v.id) === st.video_id) : null;   // Stremio's next or current episode
@@ -3601,26 +3728,42 @@ async function openTitle(type, id, preview) {
     if (type === 'series' && episode) { episode = null; fillRight(); return true; }
     return false;
   };
+  renderer.titleId = type + ':' + id;
   Layer.open(renderer);
-  try {
-    const full = await Addons.meta(type, id);
-    if (type === 'series') Eps.keep(full);
-    if (full) {
+  async function load() {
+    try {
+      const full = await Addons.meta(type, id);
+      if (type === 'series') Eps.keep(full);
+      if (!full) {
+        if (type === 'series') throw new Error('the catalogue doesn\'t list this show');
+        return;   // a film the catalogue doesn't know: what the poster told us stays, and its sources are there already
+      }
+      const sameId = (full.id || id) === (meta.id || id);
       meta = Object.assign({}, preview || {}, full);
       Mine.note(meta);
       if (Layer.stack[Layer.stack.length - 1] === renderer) {
         const L = $('#layer');
         const keep = L.scrollTop;
+        // a film's sources (or an episode's) are already there, maybe open or starting: only what is around them is redrawn
+        const had = document.activeElement;
+        keepRight = !!(right && right.isConnected && sameId && (type !== 'series' || episode));
+        const kept = keepRight;
         L.innerHTML = '';
         L.append(renderer());
         L.scrollTop = keep;
-        const f = L.querySelector(type === 'series' ? '.chip.on, .ep' : '.src, .btn:not(.back)') || L.querySelector('.f');
-        if (f) f.focus({ preventScroll: true });
+        if (kept && had && right.contains(had)) had.focus({ preventScroll: true });
+        else {
+          const f = L.querySelector(type === 'series' ? '.chip.on, .ep' : '.src, .btn:not(.back)') || L.querySelector('.f');
+          if (f) f.focus({ preventScroll: true });
+        }
       }
+    } catch (e) {
+      failed = e.message;
+      if (type === 'series' && !episode && Layer.stack[Layer.stack.length - 1] === renderer) fillRight();
+      else fail(new Error('Couldn\'t load details: ' + e.message));
     }
-  } catch (e) {
-    fail(new Error('Couldn\'t load details: ' + e.message));
   }
+  await load();
 }
 
 function sourcesPanel(type, id, ctx, title, label) {
@@ -3712,6 +3855,8 @@ function sourcesPanel(type, id, ctx, title, label) {
       st, acts);
     acts.hidden = true;
     let busy = null, runs = 0;   // a torrent starting here, played directly: how it goes
+    let shown = null;            // what the buttons were last drawn for
+    const ep = ctx && ctx.season != null && ctx.episode != null ? { season: +ctx.season, episode: +ctx.episode } : null;
     /** A button that gets the torrent going in the app itself, then hands its link to then(r). */
     function viaTorrent(cls, ic, label, then) {
       return btn(cls, ic, label, async ev => {
@@ -3734,20 +3879,32 @@ function sourcesPanel(type, id, ctx, title, label) {
         r => Player.stream(r.url, title, tctx, r.name, { binge: bh.bingeGroup || null }));
     }
     function draw() {
+      const at = acts.contains(document.activeElement) ? [...acts.querySelectorAll('.btn')].indexOf(document.activeElement) : -1;
+      if (!paint() || at < 0) return;
+      const b = acts.querySelectorAll('.btn');
+      (b[Math.min(at, b.length - 1)] || el).focus({ preventScroll: true });
+    }
+    /** Draws the row's line of status and, when something about them changed, its buttons (true when it did). */
+    function paint() {
       const x = d.hash ? Activity.byHash.get(d.hash) : null;
+      // a pack on Real-Debrid holds the episodes that were asked for: is this one of them?
+      const fit = x && ep && d.kind === 'torrent' && DONE.includes(x.status) ? Activity.fits(d.hash, ep) : null;
       st.innerHTML = '';
       if (busy) st.append(h('span', null, busy));
       else if (x) {
-        st.append(h('span', null, statusText(x)));
+        st.append(h('span', null, fit === false ? 'On Real-Debrid, but without this episode yet' : statusText(x)));
         if (x.status === 'downloading' || x.status === 'compressing' || x.status === 'uploading') st.append(h('div.bar', null, h('i', { style: { width: (x.progress || 0) + '%' } })));
       }
-      if (acts.hidden) return;
+      if (acts.hidden) { shown = null; return false; }
+      const now = [!!busy, x ? x.id + ':' + x.status : '', fit, RD.hasAuth(), Room.hosting()].join('|');
+      if (now === shown) return false;
+      shown = now;
       acts.innerHTML = '';
       if (busy) {
         acts.append(btn('', 'back', 'Stop', ev => { ev.stopPropagation(); runs++; busy = null; draw(); }));
-        return;
+        return true;
       }
-      const ready = x && DONE.includes(x.status);
+      const ready = x && DONE.includes(x.status) && fit !== false;
       if (d.kind === 'torrent' && !RD.hasAuth() && Torrent.available()) {
         // no Real-Debrid: straight from the people sharing it, as in Stremio
         acts.append(direct(true));
@@ -3764,8 +3921,8 @@ function sourcesPanel(type, id, ctx, title, label) {
           if (Host.kind === 'pc') acts.append(btn('', 'wave', 'Stream', async ev => { ev.stopPropagation(); try { await ensureInfo(x); Skips.remember(d.hash, tctx); await Player.playTorrent(x.info, title, 'stream', tctx); } catch (e) { fail(e); } }));
           if (Downloads.available()) acts.append(btn('', 'down', 'Download', async ev => { ev.stopPropagation(); try { await ensureInfo(x); Skips.remember(d.hash, tctx); await Player.playTorrent(x.info, title, 'save', tctx); } catch (e) { fail(e); } }));
           if (Room.hosting()) acts.append(btn('', 'group', 'Watch together', async ev => { ev.stopPropagation(); try { await ensureInfo(x); Skips.remember(d.hash, tctx); await Player.playTorrent(x.info, title, 'room', tctx, { hash: d.hash, q: d.q }); } catch (e) { fail(e); } }));
-        } else if (!x || x.status === 'failed' || FAILED.includes(x.status)) {
-          acts.append(btn('primary', 'plus', 'Add to Real-Debrid', async ev => {
+        } else if (!x || x.status === 'failed' || FAILED.includes(x.status) || fit === false) {
+          acts.append(btn('primary', 'plus', fit === false ? 'Get this episode' : 'Add to Real-Debrid', async ev => {
             ev.stopPropagation();
             if (!RD.hasAuth()) { App.setCat('rd'); return; }
             try {
@@ -3786,8 +3943,7 @@ function sourcesPanel(type, id, ctx, title, label) {
           try { await Room.pick({ url: s.url, name: bh.filename || '' }, title, tctx, { hash: d.hash, binge: bh.bingeGroup, q: d.q }); } catch (e) { fail(e); }
         }));
       } else acts.append(h('span.faint', null, 'This source type isn\'t supported here.'));
-      const f = acts.querySelector('.btn');
-      if (f && document.activeElement === el) { /* keep focus on the row; Enter again or arrow down reaches the buttons */ }
+      return true;
     }
     el.addEventListener('click', () => {
       const open = acts.hidden;
@@ -3807,7 +3963,11 @@ function sourcesPanel(type, id, ctx, title, label) {
     if (!x.info || !x.info.links || !x.info.links.length) x.info = await RD.call('GET', '/torrents/info/' + x.id);
   }
 
-  const off = Activity.on(() => { rows.forEach(r => r.draw()); if (only === 'instant') apply(); });
+  const off = Activity.on(() => {
+    if (!panel.isConnected && rows.length) { off(); return; }   // the page it was on is gone
+    rows.forEach(r => r.draw());
+    if (only === 'instant') apply();
+  });
   const stop = () => off();
   const top = Layer.stack[Layer.stack.length - 1];
   if (top) { const prev = top.cleanup; top.cleanup = () => { stop(); if (prev) prev(); }; }
@@ -3917,8 +4077,8 @@ function viewRD() {
       list.append(h('div.empty', null, e.message, h('div', { style: { marginTop: '12px' } }, btn('', 'refresh', 'Try again', load))));
       return;
     }
-    Activity.rdList = ts;
-    Activity.rdListAt = Date.now();
+    if (!v.isConnected) return;   // the view was left while Real-Debrid answered: no list to draw, nothing to keep asking
+    Activity.take(ts, 200);
     const keep = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.tid : null;
     // rows that haven't changed stay as they are (an open one keeps its buttons and focus); only the rest are rebuilt
     const old = new Map();
@@ -3979,7 +4139,12 @@ function viewRD() {
       acts.append(btn('danger', 'trash', 'Delete', async ev => {
         ev.stopPropagation();
         if (!await confirmBox('Delete from Real-Debrid?', '"' + (t.filename || t.id) + '" will be removed from your Real-Debrid account. Files already on your devices stay.', 'Delete', true)) return;
-        try { await RD.call('DELETE', '/torrents/delete/' + t.id); open = null; toast('Deleted.'); Activity.rdListAt = 0; load(); } catch (e) { fail(e); }
+        try {
+          await RD.call('DELETE', '/torrents/delete/' + t.id);
+          // its sources say "Add to Real-Debrid" again, not "Ready"
+          for (const [k, x] of Activity.byHash) if (x.id === t.id) Activity.byHash.delete(k);
+          open = null; toast('Deleted.'); Activity.rdListAt = 0; Activity.emit(); load();
+        } catch (e) { fail(e); }
       }));
       const b = focus && acts.querySelector('.btn');
       if (b) b.focus({ preventScroll: true });
