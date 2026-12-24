@@ -428,6 +428,7 @@ namespace RdPlayer
             if (started && req.SkipIntro && chapterTries < 12) FindSegments();
             if (started && prefTicks < 50) ApplyPrefs();
             if (started && !onlineAutoTried) AutoOnline();
+            ExtrasTick(st);
 
             // A file that is still downloading: don't play past what has arrived.
             long[] pr = req.Progress != null ? req.Progress() : null;
@@ -570,6 +571,11 @@ namespace RdPlayer
         void AtEnd()
         {
             bool really = length > 0 && lastPos >= length - Math.Max(90000, length / 30);
+            if (SleepHoldsEnd && really && !autoTried)
+            {
+                autoTried = true; sleepAtEnd = false; sleepAt = default(DateTime);
+                Paths.Log("player: the end, and the sleep timer stops here");
+            }
             if (!PlayerPrefs.Autoplay || !CanAutoplay || autoTried || !really) { autoAt = default(DateTime); Status("The end", false); return; }
             if (autoAt == default(DateTime)) { autoAt = DateTime.Now.AddSeconds(5); Paths.Log("player: the end, next episode in 5 s (autoplay)"); }
             double left = (autoAt - DateTime.Now).TotalSeconds;
@@ -902,8 +908,12 @@ namespace RdPlayer
                     case Key.Up: MenuMove(-1); break;
                     case Key.Down: MenuMove(1); break;
                     case Key.Enter: case Key.Space: case Key.Right: MenuPick(menuIndex); break;
-                    case Key.Escape: case Key.Left: case Key.Back: HideMenu(); break;
+                    case Key.Escape: case Key.Left: case Key.Back:
+                        if (menuOpts != null && menuKind != "more") MoreMenu();   // a menu inside More: back to More
+                        else HideMenu();
+                        break;
                     case Key.A: case Key.S: ShowMenu(k == Key.S); break;
+                    case Key.P: MoreMenu(); break;
                     case Key.G: SubDelayBy(shift ? -1000 : -100); break;
                     case Key.H: SubDelayBy(shift ? 1000 : 100); break;
                     default: return;
@@ -959,6 +969,13 @@ namespace RdPlayer
                     break;
                 case Key.H: SubDelayBy(shift ? 1000 : 100); break;
                 case Key.D: if (!req.Room || drawLayer == null) return; Pen(!penOn); break;
+                // More: speed, sleep timer, sound timing, details
+                case Key.P: MoreMenu(); break;
+                case Key.OemOpenBrackets: SpeedBy(-1); break;
+                case Key.OemCloseBrackets: SpeedBy(1); break;
+                case Key.OemComma: AudioDelayBy(-50); break;
+                case Key.OemPeriod: AudioDelayBy(50); break;
+                case Key.Tab: ToggleDetails(); break;
                 case Key.D1: case Key.D2: case Key.D3: case Key.D4:
                     if (!req.Room) return;
                     SendReact(ReactKeys[k - Key.D1]);
@@ -1074,7 +1091,10 @@ namespace RdPlayer
         /// <summary>The track list: a panel that slides in from the right, one row per track, like RD Wave's menus.</summary>
         void ShowMenu(bool subs)
         {
-            if (menuOpen && menuSubs == subs) { HideMenu(); return; }
+            if (menuOpen && menuOpts == null && menuSubs == subs) { HideMenu(); return; }
+            menuOpts = null;
+            menuKind = "";
+            menuRedraw = null;
             menuSubs = subs;
             menuItems.Clear();
             menuItems.AddRange(TrackList(subs));
@@ -1135,6 +1155,7 @@ namespace RdPlayer
         {
             if (!menuOpen) return;
             menuOpen = false;
+            menuKind = "";
             DoubleAnimation fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(200)) { EasingFunction = Out };
             fade.Completed += delegate { if (!menuOpen) menu.Visibility = Visibility.Collapsed; };
             menu.BeginAnimation(UIElement.OpacityProperty, fade);
@@ -1157,6 +1178,7 @@ namespace RdPlayer
 
         void MenuPick(int i)
         {
+            if (PickOption(i)) return;
             if (i < 0 || i >= menuItems.Count) { HideMenu(); return; }
             KeyValuePair<int, string> kv = menuItems[i];
             if (menuSubs && kv.Key <= OnlineKey) AddOnline(OnlineKey - kv.Key, true);
@@ -1227,6 +1249,7 @@ namespace RdPlayer
             BuildResume();
             BuildSkip();
             BuildOsd();
+            BuildDetails();
             if (req.Room) { BuildSocial(); BuildVoice(); }
 
             ov.Show();
@@ -1347,6 +1370,7 @@ namespace RdPlayer
 
             StackPanel right = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
             if (CanAutoplay) right.Children.Add(AutoplayButton());
+            right.Children.Add(IconButton("M5,12 A1.2,1.2 0 1 1 5,12.01 Z M12,12 A1.2,1.2 0 1 1 12,12.01 Z M19,12 A1.2,1.2 0 1 1 19,12.01 Z", 44, 22, false, delegate { MoreMenu(); }, "More: speed, sleep timer, sound timing, details (P)"));
             right.Children.Add(IconButton("M5,6 H19 A2,2 0 0 1 21,8 V16 A2,2 0 0 1 19,18 H5 A2,2 0 0 1 3,16 V8 A2,2 0 0 1 5,6 Z M6.5,11 H10 M12,11 H17.5 M6.5,14.5 H14", 44, 22, false, delegate { ShowMenu(true); }, "Subtitles (S)"));
             right.Children.Add(IconButton("M9,18 V7 L20,5 V16 M9,18 A2.5,2.5 0 1 1 4,18 A2.5,2.5 0 1 1 9,18 Z M20,16 A2.5,2.5 0 1 1 15,16 A2.5,2.5 0 1 1 20,16 Z", 44, 21, false, delegate { ShowMenu(false); }, "Audio track (A)"));
             right.Children.Add(IconButton("M7,3 V17 H21 M3,7 H17 V21", 44, 20, false, delegate { CycleCrop(); }, "Crop (C)"));
@@ -2005,7 +2029,9 @@ namespace RdPlayer
             uint w = 0, h = 0;
             LibVlc.libvlc_video_get_size(vlc.Mp, 0, out w, out h);
             List<KeyValuePair<int, string>> audio = TrackList(false), subs = TrackList(true);
-            return "state=" + State + " time=" + Fmt.Clock(TimeMs / 1000.0) + " length=" + Fmt.Clock(length / 1000.0) + " video=" + w + "x" + h +
+            return "speed=" + SpeedLabel(speed) + " rate=" + LibVlc.libvlc_media_player_get_rate(vlc.Mp).ToString("0.##", CultureInfo.InvariantCulture) + " adelay=" + (LibVlc.libvlc_audio_get_delay(vlc.Mp) / 1000) + " sleep=" + SleepWords().Replace(' ', '_') +
+                   " details=" + (detailsOn ? (detailsText.Text ?? "").Replace("\n", " / ") : "off") + " menu=" + (menuOpen ? (menuOpts != null ? menuKind + ":" + string.Join(",", menuOpts.ConvertAll(x => x.Label.Replace(' ', '_')).ToArray()) : "tracks") : "closed") + " paused=" + userPaused +
+                   " state=" + State + " time=" + Fmt.Clock(TimeMs / 1000.0) + " length=" + Fmt.Clock(length / 1000.0) + " video=" + w + "x" + h +
                    " audio=[" + string.Join(" | ", audio.ConvertAll(x => x.Key + ":" + x.Value).ToArray()) + "] now=" + CurrentTrack(false) +
                    " subs=[" + string.Join(" | ", subs.ConvertAll(x => x.Key + ":" + x.Value).ToArray()) + "] buffering=" + buffering +
                    " skip=" + (shownSeg == null ? "-" : shownSeg.Kind) + " segments=" + segs.Count + " volume=" + Vol + " vlcvol=" + (vlc == null ? -1 : LibVlc.libvlc_audio_get_volume(vlc.Mp)) + " voice=" + (voiceHud == null ? -1 : voiceHud.Children.Count) + " full=" + win.IsFull +
@@ -2044,6 +2070,13 @@ namespace RdPlayer
                 case "phud": PostVoice("hud", true); break;
                 case "pstick": if (arg == "pause") LibVlc.libvlc_media_player_set_pause(vlc.Mp, userPaused ? 0 : 1); else fakeStill = true; break;   // VLC out of step, or a picture that seems to stand still
                 case "pdelay": SubDelayBy(int.Parse(arg, CultureInfo.InvariantCulture)); break;
+                case "pspeed": SetSpeed(double.Parse(arg, CultureInfo.InvariantCulture), true); break;
+                case "pspeedby": SpeedBy(int.Parse(arg, CultureInfo.InvariantCulture)); break;
+                case "padelay": AudioDelayBy(int.Parse(arg, CultureInfo.InvariantCulture)); break;
+                case "psleep": if (arg == "end") SetSleep(0, true); else if (arg == "soon") { SetSleep(1, false); sleepAt = DateTime.Now.AddSeconds(4); } else SetSleep(int.Parse(arg, CultureInfo.InvariantCulture), false); break;
+                case "pdetails": ToggleDetails(); break;
+                case "pmore": if (arg == "speed") SpeedMenu(); else if (arg == "sleep") SleepMenu(); else if (arg == "timing") TimingMenu(); else MoreMenu(); break;
+                case "ppick": MenuPick(int.Parse(arg, CultureInfo.InvariantCulture)); break;
                 case "pvopen": TestOpenVolume(); break;   // the first other person's volume, as a click on their name
                 case "pvset": TestSetVolume(arg); break;  // n (0-100) or "off", as the slider or the mute button
                 case "ponline": AddOnline(int.Parse(arg, CultureInfo.InvariantCulture), true); break;
@@ -2083,6 +2116,7 @@ namespace RdPlayer
         public static string AudioLang, AudioName;
         public static int Volume = -1;           // -1: never changed
         public static bool Autoplay = true;      // at the end of an episode the next one starts by itself
+        public static long AudioDelayMs;         // the sound moved earlier (-) or later (+), for speakers that play late
         public static string SubStyle;           // how subtitles look (JSON from Settings, see SubStyleArgs)
         public static Dictionary<string, string> Pictures = new Dictionary<string, string>();   // film or show -> "aspect|crop" picked for it
         static List<string> pictureOrder = new List<string>();   // oldest first, so the list stays short
@@ -2126,6 +2160,7 @@ namespace RdPlayer
                 AudioName = Json.S(o, "audioName");
                 if (Json.Get(o, "volume") != null) Volume = (int)Json.L(o, "volume");
                 if (Json.Get(o, "autoplay") is bool) Autoplay = (bool)Json.Get(o, "autoplay");
+                if (Json.Get(o, "audioDelay") != null) AudioDelayMs = Math.Max(-3000, Math.Min(3000, Json.L(o, "audioDelay")));
                 SubStyle = Json.S(o, "subStyle");
                 Dictionary<string, object> pics = Json.Get(o, "pictures") as Dictionary<string, object>;
                 if (pics != null) foreach (KeyValuePair<string, object> kv in pics)
@@ -2151,6 +2186,7 @@ namespace RdPlayer
                 d["audioName"] = AudioName;
                 d["volume"] = Volume;
                 d["autoplay"] = Autoplay;
+                d["audioDelay"] = AudioDelayMs;
                 if (SubStyle != null) d["subStyle"] = SubStyle;
                 Dictionary<string, object> pics = new Dictionary<string, object>();
                 foreach (string k in pictureOrder) pics[k] = Pictures[k];

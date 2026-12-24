@@ -58,7 +58,12 @@ namespace RdPlayer
         [DllImport(L, CallingConvention = C)] public static extern int libvlc_media_player_get_state(IntPtr mp);
         [DllImport(L, CallingConvention = C)] public static extern int libvlc_media_player_is_seekable(IntPtr mp);
         [DllImport(L, CallingConvention = C)] public static extern int libvlc_media_player_set_rate(IntPtr mp, float rate);
+        [DllImport(L, CallingConvention = C)] public static extern float libvlc_media_player_get_rate(IntPtr mp);
 
+        [DllImport(L, CallingConvention = C)] public static extern long libvlc_audio_get_delay(IntPtr mp);
+        [DllImport(L, CallingConvention = C)] public static extern int libvlc_audio_set_delay(IntPtr mp, long microseconds);
+        [DllImport(L, CallingConvention = C)] public static extern uint libvlc_media_tracks_get(IntPtr md, out IntPtr tracks);
+        [DllImport(L, CallingConvention = C)] public static extern void libvlc_media_tracks_release(IntPtr tracks, uint count);
         [DllImport(L, CallingConvention = C)] public static extern int libvlc_audio_get_volume(IntPtr mp);
         [DllImport(L, CallingConvention = C)] public static extern int libvlc_audio_set_volume(IntPtr mp, int volume);
         [DllImport(L, CallingConvention = C)] public static extern int libvlc_audio_get_mute(IntPtr mp);

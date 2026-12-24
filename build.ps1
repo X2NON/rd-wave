@@ -3,11 +3,12 @@
 # Windows 11 ships), whose two small .NET libraries and loader go next to the exe.
 # -NoSounds leaves out wave\sound (the menu sounds and music are the owner's own files, not published): the app
 # then plays whatever it saved to %LOCALAPPDATA%\RD Wave\sound from an earlier build that had them.
-param([switch]$NoSounds)
+# -Out <folder> builds somewhere else than dist\ (an experimental build beside the released one).
+param([switch]$NoSounds, [string]$Out = '')
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $fw = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319'
-$dist = Join-Path $root 'dist'
+$dist = if ($Out) { $Out } else { Join-Path $root 'dist' }
 New-Item -ItemType Directory -Force $dist | Out-Null
 
 # WebView2 SDK (Microsoft.Web.WebView2 from NuGet). x86, like the exe: the installed VLC is 32-bit.
@@ -24,7 +25,7 @@ foreach ($f in @($wvCore, $wvWpf, $wvLoader)) {
 $waveDir = Join-Path $root 'wave'
 $waveFiles = Get-ChildItem $waveDir -File -Recurse | Where-Object { -not ($NoSounds -and $_.FullName.StartsWith((Join-Path $waveDir 'sound'))) -and $_.Name -ne 'config.js' } | ForEach-Object { "/resource:$($_.FullName),wave/$($_.FullName.Substring($waveDir.Length + 1).Replace('\', '/'))" }
 # config.js: the repository's, plus the app's service keys from keys.local.json (never committed: see .gitignore)
-$cfgFile = Join-Path $root 'dist\config.build.js'
+$cfgFile = Join-Path $dist 'config.build.js'
 New-Item -ItemType Directory -Force (Split-Path $cfgFile) | Out-Null
 $cfgText = Get-Content (Join-Path $waveDir 'config.js') -Raw
 $keysFile = Join-Path $root 'keys.local.json'
