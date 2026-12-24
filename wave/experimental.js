@@ -6,5 +6,34 @@
 window.WAVE_EXPERIMENTAL = {
   name: 'Experimental build',
   date: '2026-12-25',
-  notes: `**This is a test build.** It has new things that haven't been through a normal release yet. If something misbehaves, Settings → Report a problem says which build you are on.`
+  notes: `**This is a test build.** It has new things that haven't been through a normal release yet. If something misbehaves, Settings → Report a problem says which build you are on.
+
+**Finding something to watch**
+
+- **Play best.** A title's sources now start with one button that plays the best version that can start right away. Pick a quality chip to change what "best" means.
+- **Sources you can sort and filter:** by size or seeders, by quality, HDR only, or only what your debrid service already has. Cinema recordings and Dolby-Vision-only copies go to the bottom.
+- **Your own library, on this device.** Continue watching, My list and watched ticks work without a Stremio account.
+- **New episodes.** When a series you are caught up on puts out an episode, it comes back to Continue watching with a NEW badge.
+- **Coming up.** The Series page shows the next episode of each series you follow, with the day it airs. It works with your Stremio library too.
+- **Browse by genre**, with Surprise me, and your **recent searches** under the search box.
+- Press **?** for a card of every keyboard shortcut.
+
+**The player**
+
+- **Speed** from 0.5× to 2×. Voices keep their pitch.
+- **Sleep timer:** 15 to 90 minutes, or when this video ends. It pauses and keeps your place.
+- **Sound timing**, for Bluetooth speakers that lag behind the picture. It is remembered.
+- On the PC: **Tab** shows details about the video, and **P** opens More.
+- On Android: a More button (three dots) has the same three. The video also pauses when headphones are unplugged or a call comes in.
+- On LG TVs: speed and the sleep timer, and the TV now saves your place while you watch, not only when you leave.
+
+**Fixes**
+
+- A stream whose connection drops is no longer treated as "watched to the end". The player says the connection dropped, and Play carries on from where it stopped.
+- Opening a video for a few seconds no longer wipes the place you had in it.
+- A game controller only steers RD Wave while RD Wave is the window in front. Before, playing a game beside it could move its menus and press its buttons.
+- Android downloads wait for the internet to come back instead of failing.
+- Keys and private parts of addresses are removed from the log that goes into problem reports.
+
+**Not yet tried on a real device:** the Android and LG TV parts of this build have been built and reviewed, but not run on a phone or a TV.`
 };

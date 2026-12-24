@@ -1985,6 +1985,68 @@ const Mine = {
     return back;
   }
 };
+/** Coming up: the next episode that hasn't aired yet, with its date, for the series in your library (Stremio's when
+    signed in, else this device's). The catalogue is asked at most every six hours, for the 30 you touched last. */
+const Upcoming = {
+  KEY: 'wave.upcoming',
+  listeners: [],
+  watch(f) { this.listeners.push(f); },
+  changed() { this.listeners = this.listeners.filter(f => f() !== false); },
+  ids() {
+    if (Stremio.on()) {
+      return (Stremio.lib || []).filter(i => i.type === 'series' && (!i.removed || i.temp))
+        .sort((a, b) => Stremio.when(b._mtime) - Stremio.when(a._mtime)).slice(0, 30).map(i => i._id);
+    }
+    const m = Mine.all(), last = e => Math.max(e.at || 0, e.saved || 0);
+    return Object.keys(m).filter(id => m[id].type === 'series' && (m[id].saved || m[id].vid || Object.keys(m[id].seen || {}).length))
+      .sort((a, b) => last(m[b]) - last(m[a])).slice(0, 30);
+  },
+  /** "Today", "Tomorrow", "In 4 days", then the date. */
+  words(at, now) {
+    const day = t => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
+    const n = Math.round((day(at) - day(now)) / 86400e3);
+    if (n <= 0) return 'Today';
+    if (n === 1) return 'Tomorrow';
+    if (n < 7) return 'In ' + n + ' days';
+    return new Date(at).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+  },
+  /** What is known now, soonest first: shelf items, each with the words for its date. */
+  list() {
+    const got = Store.get(this.KEY, null), now = Date.now();
+    if (!got || !Array.isArray(got.list)) return [];
+    const mine = new Set(this.ids());
+    return got.list.filter(x => x && x.at > now && mine.has(x._id)).sort((a, b) => a.at - b.at)
+      .map(x => Object.assign({}, x, { when: this.words(x.at, now) }));
+  },
+  async refresh(force) {
+    if (this.asking) return;
+    const ids = this.ids(), key = ids.slice().sort().join(',');
+    const got = Store.get(this.KEY, null), age = got ? Date.now() - (got.asked || 0) : Infinity;
+    // a library that changed is asked about again, though not more than every ten minutes
+    if (!force && got && (age < 600e3 || (age < 6 * 3600e3 && got.key === key))) return;
+    this.asking = true;
+    try {
+      const list = [];
+      let answered = 0;
+      for (const id of ids) {
+        let meta = null;
+        try { meta = await Addons.meta('series', id); answered++; } catch (e) { continue; }
+        const now = Date.now();
+        const next = ((meta && meta.videos) || [])
+          .filter(v => v.season != null && v.season !== 0 && v.released && Date.parse(v.released) > now)
+          .sort((a, b) => Date.parse(a.released) - Date.parse(b.released))[0];
+        if (!next || Date.parse(next.released) - now > 60 * 86400e3) continue;   // further off than two months isn't "coming up"
+        list.push({ _id: id, name: meta.name || '', poster: meta.poster || null, type: 'series', at: Date.parse(next.released),
+          state: { video_id: id + ':' + next.season + ':' + (next.episode || next.number) } });
+      }
+      if (answered || !ids.length) Store.set(this.KEY, { asked: Date.now(), key, list });   // nothing answered (offline): asked again next time
+    } finally { this.asking = false; }
+    this.changed();
+  }
+};
+setTimeout(() => Upcoming.refresh().catch(e => console.warn('Coming up:', e.message)), 20000);
+setInterval(() => Upcoming.refresh().catch(e => console.warn('Coming up:', e.message)), 3600e3);
+
 /** Now and then (and soon after opening): has a show you are caught up on put out an episode? */
 function mineAiring() {
   Mine.airing().then(back => {
@@ -2851,6 +2913,7 @@ function stremioShelf(type, title, pick, info, from) {
         if (m) p.append(h('div.epbadge', null, 'S' + m[1] + ' E' + m[2]));
       }
       if (i.fresh) p.append(h('div.newbadge', null, 'NEW'));
+      if (i.when) p.append(h('div.whenbadge', null, i.when));
       row.append(p);
     });
     return true;
@@ -3646,6 +3709,10 @@ function viewCatalog(type) {
     stremioShelf(type, type === 'movie' ? 'Your films' : 'Your series', () => Stremio.saved(type), info)]
     : [stremioShelf(type, 'Continue watching', () => Mine.continuing(type), info, Mine),
        stremioShelf(type, 'My list', () => Mine.saved(type), info, Mine)];
+  if (type === 'series') {
+    mine.push(stremioShelf(type, 'Coming up', () => Upcoming.list(), info, Upcoming));
+    Upcoming.refresh().catch(e => console.warn('Coming up:', e.message));
+  }
   const shelves = defs.map(d => shelf(type, d, info));
   shelves.splice(1, 0, genreBar(type));
   return h('div.view', null, info.el, mine, shelves);
