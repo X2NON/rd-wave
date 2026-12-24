@@ -18,6 +18,7 @@ window.WAVE_EXPERIMENTAL = {
 - **Find in your Real-Debrid.** A long list gets a box to find things by name, and a line saying how many items there are and how big.
 - **Pause all and Resume all** on the Downloads page when several are going, with a line that adds up their speed and the time left.
 - **Search takes links.** Paste an IMDb link or number to open that exact title, or a magnet link to send it to Real-Debrid.
+- **Test a source.** Each source on the Sources page has a Test button: it says whether the source answers, how fast, and with how many streams.
 - **Browse by genre**, with Surprise me, and your **recent searches** under the search box.
 - Press **?** for a card of every keyboard shortcut.
 

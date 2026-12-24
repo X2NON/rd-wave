@@ -4701,6 +4701,35 @@ function clock(s) {
 /** The plain Torrentio add-on, offered on the Sources page while no sources have been added. */
 const TORRENTIO_URL = 'https://torrentio.strem.fun/manifest.json';
 
+/** Asks one source for the streams of a title everyone has (the first of the catalogue's popular films, or series
+    for a source that only does those), and says how that went. Whether a source answers at all is the first thing
+    to know when a title shows no sources. */
+async function testSource(a) {
+  const m = a.manifest;
+  const pick = async type => {
+    const t = (await Addons.catalog(type, 'top', {})).find(x => x && /^tt\d+$/.test(x.id || ''));
+    if (!t) return null;
+    const id = type === 'series' ? t.id + ':1:1' : t.id;
+    return addonServes(m, 'stream', type, id) ? { type, id, name: (t.name || 'a popular title') + (type === 'series' ? ', season 1 episode 1' : '') } : null;
+  };
+  let t = null;
+  try { t = (await pick('movie')) || (await pick('series')); }
+  catch (e) { return { ok: false, text: 'The catalogue didn\'t answer, so there was no title to ask it about. Try again in a moment.' }; }
+  if (!t) return { ok: false, text: 'It doesn\'t offer streams for films or series.' };
+  const t0 = Date.now();
+  let r = null;
+  try {
+    r = await Promise.race([Host.json(a.base + '/stream/' + t.type + '/' + enc(t.id) + '.json', { wait: 15000 }),
+      new Promise((ok, no) => setTimeout(() => no(new Error('no answer in 20 seconds')), 20000))]);
+  } catch (e) {
+    const why = String(e.message || e).replace(/https?:\/\/\S+/g, 'its address');   // (its address can hold a key: never shown)
+    return { ok: false, text: 'It didn\'t answer (' + why + '). It may be down, or blocked on this network.' };
+  }
+  const s = ((Date.now() - t0) / 1000).toFixed(1), n = (r && r.streams && r.streams.length) || 0;
+  if (!n) return { ok: false, text: 'It answered in ' + s + ' s, but with no streams for ' + t.name + '. Its own settings (a debrid key, which providers are on) may need a look.' };
+  return { ok: true, text: 'It answered in ' + s + ' s with ' + n + (n === 1 ? ' stream' : ' streams') + ' for ' + t.name + '.' };
+}
+
 function viewSources() {
   const field = h('input.field.f', { placeholder: 'https://…/manifest.json  or  stremio://…', autocomplete: 'off', spellcheck: false });
   const list = h('div.list');
@@ -4733,16 +4762,30 @@ function viewSources() {
     }
     Addons.list.forEach(a => {
       const m = a.manifest;
+      const said = h('div.sub.srctest', { hidden: true });
+      let testing = false;   // (not the button's own "disabled": that would drop the focus it has)
+      const test = btn('', 'refresh', 'Test', async () => {
+        if (testing) return;
+        testing = true;
+        said.hidden = false; said.className = 'sub srctest'; said.textContent = 'Asking it…';
+        let r;
+        try { r = await testSource(a); } catch (e) { r = { ok: false, text: 'The test couldn\'t be run: ' + e.message }; }
+        testing = false;
+        if (!said.isConnected) return;
+        said.textContent = r.text;
+        said.classList.add(r.ok ? 'good' : 'bad');
+      });
       list.append(h('div.item', { style: { cursor: 'default' } },
         h('div', { style: { display: 'flex', gap: '14px', alignItems: 'center', minWidth: 0 } },
           m.logo ? h('img.addon-logo', { src: m.logo, alt: '', onerror: e => { e.target.style.visibility = 'hidden'; } }) : h('div.addon-logo'),
           h('div', { style: { minWidth: 0 } }, h('div.name', null, (m.name || m.id) + (m.version ? '  ' : ''), m.version ? h('span.faint', null, 'v' + m.version) : null),
-            h('div.sub', null, m.description ? String(m.description).slice(0, 140) : new URL(a.url).host))),
-        btn('danger', 'trash', 'Remove', async () => {
-          if (!await confirmBox('Remove this source?', (m.name || m.id) + ' will stop being asked for streams.', 'Remove', true)) return;
-          Addons.remove(a.url);
-          draw();
-        })));
+            h('div.sub', null, m.description ? String(m.description).slice(0, 140) : new URL(a.url).host), said)),
+        h('div.inline', { style: { flexShrink: 0 } }, test,
+          btn('danger', 'trash', 'Remove', async () => {
+            if (!await confirmBox('Remove this source?', (m.name || m.id) + ' will stop being asked for streams.', 'Remove', true)) return;
+            Addons.remove(a.url);
+            draw();
+          }))));
     });
   }
   async function add() {

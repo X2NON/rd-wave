@@ -1656,3 +1656,8 @@ body.side::after { display: none; }
 
 /* Downloads: what is going on in all, beside the buttons */
 .dltally { font-size: 12.5px; white-space: nowrap; }
+
+/* Sources: what a test of a source said */
+.srctest { margin-top: 6px; white-space: normal; }
+.srctest.good { color: var(--good); }
+.srctest.bad { color: var(--bad); }
