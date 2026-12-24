@@ -95,7 +95,8 @@ public class MainActivity extends Activity {
         web.setWebViewClient(new Client());
         web.setWebChromeClient(new Chrome());
 
-        takeMagnet(getIntent());
+        // a magnet link opened RD Wave once: not again when Android rebuilds the screen or reopens it from Recents
+        if (saved == null && (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) takeMagnet(getIntent());
         if (saved != null && web.restoreState(saved) != null) loaded = true;
         else web.loadUrl(HOME);
     }
@@ -157,6 +158,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        Images.down.clear();   // back in the app, perhaps on another network: servers it couldn't reach get another try
         if (web != null && loaded) web.evaluateJavascript("window.onAppResume && window.onAppResume()", null);
         if (vizWanted) vizStart();
     }
@@ -199,6 +201,7 @@ public class MainActivity extends Activity {
     void takeMagnet(Intent i) {
         if (i != null && Intent.ACTION_VIEW.equals(i.getAction()) && i.getData() != null && "magnet".equals(i.getData().getScheme())) {
             pendingMagnet = i.getDataString();
+            setIntent(new Intent(Intent.ACTION_MAIN));   // taken: this screen no longer carries it
         }
     }
 
@@ -431,7 +434,9 @@ public class MainActivity extends Activity {
         @Override public boolean onConsoleMessage(android.webkit.ConsoleMessage m) {
             if (m.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR) {
                 String t = m.message() == null ? "" : m.message();
-                String src = m.sourceId() == null ? "" : m.sourceId().replaceFirst("^.*/", "");
+                // only the file's name: an address's ?query can hold a key, and this log goes into reports
+                String src = m.sourceId() == null ? "" : m.sourceId().replaceFirst("[?#].*$", "").replaceFirst("^.*/", "");
+                t = t.replaceAll("(https?://[^\\s?#\"']+)[?#][^\\s\"']*", "$1");
                 Wlog.w("RDWave.Page", (t.length() > 300 ? t.substring(0, 300) : t) + (src.isEmpty() ? "" : " (" + src + ":" + m.lineNumber() + ")"));
             }
             return false;

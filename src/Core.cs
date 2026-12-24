@@ -77,15 +77,51 @@ namespace RdPlayer
             get { return typeof(Paths).Assembly.Location; }
         }
 
-        /// <summary>Never pass tokens or direct download links here.</summary>
+        static readonly Regex secretNamed = new Regex(@"\b(realdebrid|alldebrid|premiumize|debridlink|torbox|offcloud|putio|easydebrid|token|apikey|api_key|auth_token|access_token|refresh_token|authKey|password)=[^\s|/&""']{6,}", RegexOptions.IgnoreCase);
+        static readonly Regex secretBearer = new Regex(@"\bBearer\s+[A-Za-z0-9._\-]{8,}", RegexOptions.IgnoreCase);
+        static readonly Regex secretQuery = new Regex(@"(https?://[^\s?#""']+)\?[^\s""']*");
+        static readonly Regex secretPath = new Regex(@"(https?://[^\s/""']+/)[A-Za-z0-9_\-=%|.~]{48,}(?=/)");
+
+        /// <summary>The log goes into problem reports: whatever a caller passes, keys and the private parts of addresses
+        /// (an addon's settings in its path, anything after a ?) never reach the file.</summary>
+        public static string Scrub(string s)
+        {
+            if (string.IsNullOrEmpty(s) || (s.IndexOf('=') < 0 && s.IndexOf("://", StringComparison.Ordinal) < 0 && s.IndexOf("earer", StringComparison.Ordinal) < 0)) return s;
+            try
+            {
+                s = secretNamed.Replace(s, "$1=…");
+                s = secretBearer.Replace(s, "Bearer …");
+                s = secretQuery.Replace(s, "$1");
+                s = secretPath.Replace(s, "$1…");
+            }
+            catch { }
+            return s;
+        }
+
+        /// <summary>Never pass tokens or direct download links here (Scrub is the second line of defence, not the first).</summary>
         public static void Log(string msg)
         {
             try
             {
+                msg = Scrub(msg);
                 lock (logLock)
                 {
                     string f = Path.Combine(DataDir, "log.txt");
-                    if (File.Exists(f) && new FileInfo(f).Length > 512 * 1024) File.Delete(f);
+                    // past half a megabyte the newer half stays (it used to start empty, losing what a report needs)
+                    if (File.Exists(f) && new FileInfo(f).Length > 512 * 1024)
+                    {
+                        try
+                        {
+                            byte[] all = File.ReadAllBytes(f);
+                            int from = all.Length - 256 * 1024;
+                            while (from < all.Length && all[from] != (byte)'\n') from++;
+                            from = Math.Min(all.Length, from + 1);
+                            byte[] keep = new byte[all.Length - from];
+                            Buffer.BlockCopy(all, from, keep, 0, keep.Length);
+                            File.WriteAllBytes(f, keep);
+                        }
+                        catch { File.Delete(f); }
+                    }
                     File.AppendAllText(f, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss ", CultureInfo.InvariantCulture) + msg + Environment.NewLine);
                 }
             }

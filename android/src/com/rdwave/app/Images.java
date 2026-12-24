@@ -121,8 +121,8 @@ final class Images {
                 if (type != null && !type.startsWith("image/")) return null;
                 return Net.readAll(r.body, 8 << 20);
             } catch (IOException e) {
+                // one picture that failed isn't a server that can't be reached: the next one asks again (reachable() decides)
                 up.remove(u.getHost());
-                down.put(u.getHost(), System.currentTimeMillis() + BLOCKED_FOR);
                 return null;
             } finally {
                 if (r != null) r.close();

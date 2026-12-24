@@ -49,6 +49,14 @@ final class Downloads {
     static final int PIECE = 8 << 20;
     static final int CONNECTIONS = 4;
     static final int TRIES = 6;             // a connection gives up after this many failures in a row
+    static final long OFFLINE_FOR = 20 * 60000L;   // a dropped connection (no Wi-Fi, a tunnel, the router restarting) is waited out this long
+
+    /** A failure of the connection itself, not of the file or of Real-Debrid's link. */
+    static boolean offline(Throwable e) {
+        return e instanceof java.net.UnknownHostException || e instanceof java.net.ConnectException || e instanceof java.net.NoRouteToHostException
+                || e instanceof java.net.SocketTimeoutException || e instanceof java.net.SocketException || e instanceof java.io.EOFException
+                || e instanceof javax.net.ssl.SSLException;
+    }
 
     private static Downloads instance;
     final Context app;
@@ -386,11 +394,13 @@ final class Downloads {
 
     final Runnable tick = new Runnable() {
         long lastMoved;
+        Run lastRun;
         @Override
         public void run() {
             Run r;
             synchronized (Downloads.this) { r = run; }
             if (r == null) return;
+            if (r != lastRun) { lastRun = r; lastMoved = 0; }   // each download counts from its own start
             long moved = r.moved.get();
             long d = moved - lastMoved;
             lastMoved = moved;
@@ -398,7 +408,8 @@ final class Downloads {
             it.speed = it.speed == 0 ? d : (long) (it.speed * 0.6 + d * 0.4);
             long have = it.have();
             int pct = it.size > 0 ? (int) (have * 100 / it.size) : 0;
-            String line = pct + "%" + (it.speed > 0 ? "  ·  " + speed(it.speed) : "")
+            String waits = it.speed <= 0 ? it.message : null;
+            String line = pct + "%" + (it.speed > 0 ? "  ·  " + speed(it.speed) : waits != null ? "  ·  " + waits : "")
                     + (it.speed > 0 && it.size > 0 ? "  ·  " + eta((it.size - have) / it.speed) + " left" : "");
             DownloadService.progress(it.title.isEmpty() ? it.name : it.title, line, it.size > 0 ? pct : -1, waiting());
             if (System.currentTimeMillis() - savedAt > 5000) save();
@@ -444,9 +455,44 @@ final class Downloads {
 
         void start() { new Thread(this::main, "rdwave-download").start(); }
 
+        volatile long lastGood = System.currentTimeMillis();   // when something last arrived
+
+        /** A line under the download while it waits ("waiting for the internet"), or null to take it away. */
+        void note(String m) {
+            synchronized (Downloads.this) {
+                if (stopped || (m == null ? it.message == null : m.equals(it.message))) return;
+                it.message = m;
+            }
+            changed();
+        }
+
+        /** Waits, unless the download is paused or removed meanwhile (then false, within a quarter of a second). */
+        boolean nap(long ms) {
+            long until = System.currentTimeMillis() + ms;
+            while (!stopped && System.currentTimeMillis() < until) {
+                try { Thread.sleep(250); } catch (InterruptedException e) { return false; }
+            }
+            return !stopped;
+        }
+
+        /** prepare(), waiting out a connection that isn't there yet. */
+        void prepareOnline() throws IOException {
+            for (int n = 0; ; n++) {
+                try { prepare(); note(null); return; }
+                catch (Gone g) { throw g; }
+                catch (IOException e) {
+                    if (stopped || !offline(e) || System.currentTimeMillis() - lastGood > OFFLINE_FOR) throw e;
+                    Wlog.i(TAG, "finding the file: " + e);
+                    close();
+                    note("waiting for the internet");
+                    if (!nap(Math.min(30000, 3000L << Math.min(n, 4)))) throw e;
+                }
+            }
+        }
+
         void main() {
             try {
-                prepare();
+                prepareOnline();
                 int n = ranges ? CONNECTIONS : 1;
                 Thread[] t = new Thread[n];
                 for (int i = 0; i < n; i++) {
@@ -567,13 +613,17 @@ final class Downloads {
 
         void work(int slot) {
             if (!ranges) { whole(); return; }
-            int fails = 0;
+            int fails = 0, drops = 0;
+            long seen = moved.get();
             while (!stopped) {
                 int p = claim();
                 if (p < 0) return;
                 try {
                     piece(slot, p);
                     fails = 0;
+                    drops = 0;
+                    lastGood = System.currentTimeMillis();
+                    note(null);
                     synchronized (Downloads.this) { it.pieces.set(p); it.part.remove(p); }
                     synchronized (this) { taken.clear(p); }
                 } catch (Gone g) {
@@ -586,8 +636,13 @@ final class Downloads {
                     synchronized (this) { taken.clear(p); }
                     if (stopped) return;
                     Wlog.i(TAG, "piece " + p + ": " + e);
-                    if (++fails >= TRIES) { stop("error", say(e)); return; }
-                    try { Thread.sleep(Math.min(30000, 1500L << fails)); } catch (InterruptedException ie) { return; }
+                    long m = moved.get();
+                    if (m != seen) { seen = m; lastGood = System.currentTimeMillis(); }   // some of it still arrives
+                    // the connection went (not the file, not the link): it waits for it to come back rather than failing the whole queue
+                    boolean net = offline(e) && System.currentTimeMillis() - lastGood < OFFLINE_FOR;
+                    if (net) { if (++drops >= 2) note("waiting for the internet"); }
+                    else if (offline(e) || ++fails >= TRIES) { stop("error", say(e)); return; }
+                    if (!nap(Math.min(30000, 1500L << Math.min(net ? drops : fails, 5)))) return;
                 }
             }
         }

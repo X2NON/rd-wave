@@ -54,7 +54,26 @@ final class Wlog {
     static int e(String tag, String m) { line(tag, "error: " + m); return Log.e(tag, m); }
     static int e(String tag, String m, Throwable e) { line(tag, "error: " + m + "\n" + Log.getStackTraceString(e)); return Log.e(tag, m, e); }
 
+    static final java.util.regex.Pattern NAMED = java.util.regex.Pattern.compile("\\b(realdebrid|alldebrid|premiumize|debridlink|torbox|offcloud|putio|easydebrid|token|apikey|api_key|auth_token|access_token|refresh_token|authKey|password)=[^\\s|/&\"']{6,}", java.util.regex.Pattern.CASE_INSENSITIVE);
+    static final java.util.regex.Pattern BEARER = java.util.regex.Pattern.compile("\\bBearer\\s+[A-Za-z0-9._\\-]{8,}", java.util.regex.Pattern.CASE_INSENSITIVE);
+    static final java.util.regex.Pattern QUERY = java.util.regex.Pattern.compile("(https?://[^\\s?#\"']+)\\?[^\\s\"']*");
+    static final java.util.regex.Pattern PATH = java.util.regex.Pattern.compile("(https?://[^\\s/\"']+/)[A-Za-z0-9_\\-=%|.~]{48,}(?=/)");
+
+    /** The log goes into problem reports: whatever a caller passes, keys and the private parts of addresses
+        (an addon's settings in its path, anything after a ?) never reach the file. */
+    static String scrub(String s) {
+        if (s == null || (s.indexOf('=') < 0 && !s.contains("://") && !s.contains("earer"))) return s;
+        try {
+            s = NAMED.matcher(s).replaceAll("$1=…");
+            s = BEARER.matcher(s).replaceAll("Bearer …");
+            s = QUERY.matcher(s).replaceAll("$1");
+            s = PATH.matcher(s).replaceAll("$1…");
+        } catch (Exception ignored) { }
+        return s;
+    }
+
     private static synchronized void line(String tag, String m) {
+        m = scrub(m);
         String t = tag.replaceFirst("^RDWave\\.?", "").toLowerCase(Locale.US);
         String l = when.format(new Date()) + " " + (t.isEmpty() ? "app" : t) + ": " + m + "\n";
         if (file == null) { if (early.size() < 200) early.add(l); return; }

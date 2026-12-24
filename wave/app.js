@@ -4181,6 +4181,7 @@ function viewDownloads() {
       if (it.game) bits.push(h('span', { title: 'Game mode: slowed while ' + it.game + ' runs (Settings → Downloads)' }, 'game mode'));
       if (it.eta > 0) bits.push(h('span', null, eta(it.eta) + ' left'));
       if (it.waiting) bits.push(h('span', null, 'plays once the start is in'));
+      if (it.message && !(it.speed > 0)) bits.push(h('span', null, it.message));
     } else if (it.state === 'done') bits.push(h('span', null, fmtBytes(it.want)), it.resume > 30 ? h('span', null, 'watched to ' + clock(it.resume)) : null);
     else if (it.state === 'error') bits.push(h('span', { style: { color: 'var(--bad)' } }, 'Stopped: ' + (it.message || 'the download failed')));
     else bits.push(h('span', null, 'Paused at ' + Math.floor(it.pct) + '%'), h('span', null, fmtBytes(it.have) + ' of ' + fmtBytes(it.want)));

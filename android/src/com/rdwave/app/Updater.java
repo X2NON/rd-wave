@@ -36,6 +36,9 @@ final class Updater {
     private static String state = "idle", error, version;
     private static long got, total;
     private static boolean hooked;
+    private static int session = -1;          // the installer's session for this update
+    private static Intent confirmAgain;       // the installer's question, to show again if it was left unanswered
+    private static long installingAt;
 
     private Updater() { }
 
@@ -60,7 +63,19 @@ final class Updater {
         if (sum.startsWith("sha256:")) sum = sum.substring(7);
         if (!allowed(url, debug)) return fail("That isn't an RD Wave release.");
         if (!sum.matches("[0-9a-f]{64}")) return fail("The release doesn't say what the APK's checksum is, so it can't be checked.");
-        if ("downloading".equals(state) || "verifying".equals(state) || "installing".equals(state)) return state();
+        if ("downloading".equals(state) || "verifying".equals(state)) return state();
+        if ("installing".equals(state)) {
+            // Android's question was left open (Home, a call) and never answered: show it again rather than sit in "installing" for good
+            PackageInstaller pi = a.getPackageManager().getPackageInstaller();
+            PackageInstaller.SessionInfo si = null;
+            try { if (session >= 0) si = pi.getSessionInfo(session); } catch (Exception ignored) { }
+            if (si != null && confirmAgain != null) {
+                try { a.startActivity(new Intent(confirmAgain)); return state(); }
+                catch (Exception e) { Wlog.w(TAG, "asking again: " + e); }
+            } else if (si != null && System.currentTimeMillis() - installingAt < 20000) return state();   // Android is still getting to it
+            if (si != null) try { pi.abandonSession(session); } catch (Exception ignored) { }
+            session = -1; confirmAgain = null;   // Android dropped it: from the start
+        }
         state = "downloading"; error = null; got = 0; total = Math.max(0, size); version = ver;
         final String want = sum;
         final Context app = a.getApplicationContext();
@@ -110,14 +125,15 @@ final class Updater {
             for (byte b : md.digest()) have.append(String.format(Locale.ROOT, "%02x", b));
             if (size > 0 && apk.length() != size) throw new IOException("The download came out the wrong size. Try again.");
             if (!have.toString().equals(want)) throw new IOException("The download doesn't match the release's checksum, so it wasn't installed. Try again.");
-            set("installing", null);
+            synchronized (Updater.class) { state = "installing"; error = null; installingAt = System.currentTimeMillis(); confirmAgain = null; }
             install(c, apk);
         } catch (Exception e) {
             Wlog.w(TAG, "update failed", e);
-            apk.delete();
             String m = e.getMessage();
             // its own reasons end in a full stop; anything else is the connection's
             set("error", m != null && m.endsWith(".") ? m : "Couldn't download the update (" + (m != null ? m : e.toString()) + ").");
+        } finally {
+            apk.delete();   // the installer has its own copy by now: 100 MB doesn't stay behind in the cache
         }
     }
 
@@ -128,6 +144,7 @@ final class Updater {
         p.setAppPackageName(c.getPackageName());
         if (Build.VERSION.SDK_INT >= 31) p.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED);
         int id = pi.createSession(p);
+        synchronized (Updater.class) { session = id; }
         try (PackageInstaller.Session s = pi.openSession(id)) {
             try (InputStream in = new FileInputStream(apk); OutputStream out = s.openWrite("RDWave.apk", 0, apk.length())) {
                 byte[] buf = new byte[1 << 16];
@@ -141,6 +158,18 @@ final class Updater {
         }
     }
 
+    /** The installer's question opens Android's own screen: never one of this app's, and it carries no access to files. */
+    private static boolean safe(Context c, Intent in) {
+        try {
+            in.setFlags(in.getFlags() & ~(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION));
+            String mine = c.getPackageName();
+            if (mine.equals(in.getPackage()) || (in.getComponent() != null && mine.equals(in.getComponent().getPackageName()))) return false;
+            android.content.pm.ResolveInfo ri = c.getPackageManager().resolveActivity(in, 0);
+            return ri == null || ri.activityInfo == null || !mine.equals(ri.activityInfo.packageName);
+        } catch (Exception e) { return false; }
+    }
+
     /** What the installer says: it needs the user to confirm (shown at once), or it's done, or it failed. */
     private static synchronized void hook(Context app) {
         if (hooked) return;
@@ -149,9 +178,20 @@ final class Updater {
             @Override
             public void onReceive(Context c, Intent i) {
                 int st = i.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+                // Before Android 13 any app can send this broadcast: there, only the installer's word about this very update counts
+                synchronized (Updater.class) {
+                    if (Build.VERSION.SDK_INT < 33 && (!"installing".equals(state) || i.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1) != session)) {
+                        Wlog.w(TAG, "ignored an installer message that isn't about this update");
+                        return;
+                    }
+                }
                 if (st == PackageInstaller.STATUS_PENDING_USER_ACTION) {
                     Intent confirm = i.getParcelableExtra(Intent.EXTRA_INTENT);
-                    if (confirm != null) { confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); c.startActivity(confirm); }
+                    if (confirm != null && safe(c, confirm)) {
+                        confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        synchronized (Updater.class) { confirmAgain = new Intent(confirm); }
+                        c.startActivity(confirm);
+                    }
                     set("installing", null);
                 } else if (st == PackageInstaller.STATUS_SUCCESS) {
                     set("done", null);
