@@ -80,6 +80,7 @@ namespace RdPlayer
         static readonly Regex secretNamed = new Regex(@"\b(realdebrid|alldebrid|premiumize|debridlink|torbox|offcloud|putio|easydebrid|token|apikey|api_key|auth_token|access_token|refresh_token|authKey|password)=[^\s|/&""']{6,}", RegexOptions.IgnoreCase);
         static readonly Regex secretBearer = new Regex(@"\bBearer\s+[A-Za-z0-9._\-]{8,}", RegexOptions.IgnoreCase);
         static readonly Regex secretQuery = new Regex(@"(https?://[^\s?#""']+)\?[^\s""']*");
+        static readonly Regex secretLink = new Regex(@"(https?://[^\s/""']*real-debrid\.com/d/)[^\s/""']+", RegexOptions.IgnoreCase);
         static readonly Regex secretPath = new Regex(@"(https?://[^\s/""']+/)[A-Za-z0-9_\-=%|.~]{48,}(?=/)");
 
         /// <summary>The log goes into problem reports: whatever a caller passes, keys and the private parts of addresses
@@ -92,6 +93,7 @@ namespace RdPlayer
                 s = secretNamed.Replace(s, "$1=…");
                 s = secretBearer.Replace(s, "Bearer …");
                 s = secretQuery.Replace(s, "$1");
+                s = secretLink.Replace(s, "$1…");
                 s = secretPath.Replace(s, "$1…");
             }
             catch { }

@@ -17,6 +17,7 @@ const TvPlayer = {
     if (was && !this.el.contains(was) && was !== document.body) this.backTo = was;   // where the remote goes after
     this.o = o;
     this.ended = false;
+    this.toldAt = Date.now();   // the first word on where it is comes a minute and a half in
     this.cues = null; this.subOn = null; this.subs = null;
     this.closeMenu();
     this.hideUpNext();
@@ -32,7 +33,8 @@ const TvPlayer = {
     v.removeAttribute('src');
     v.load();
     v.src = o.url;
-    const resume = Stremio.resumeFor(o.ctx) || 0;
+    // where you left it: Stremio's place when signed in, else the one kept on this TV
+    const resume = (typeof resumeFor === 'function' ? resumeFor(o.ctx) : Stremio.resumeFor(o.ctx)) || 0;
     await new Promise(ok => {
       const done = () => { v.removeEventListener('loadedmetadata', done); v.removeEventListener('error', done); ok(); };
       v.addEventListener('loadedmetadata', done);
@@ -50,6 +52,7 @@ const TvPlayer = {
   start(at) {
     const v = this.v;
     if (at > 0) try { v.currentTime = at; } catch (e) { /* before it can seek: from the start */ }
+    if (this.rate !== 1) try { v.playbackRate = this.rate; } catch (e) { /* this TV plays at its own speed */ }
     const p = v.play();
     if (p && p.catch) p.catch(() => {});
     this.showOsd(true);
@@ -98,6 +101,18 @@ const TvPlayer = {
     Host.emit({ type: 'played', link: o.link || o.url, file: o.file || '', sec, len, watched: ended || sec > len * 0.9 });
   },
 
+  /** A TV gets switched off in the middle of a film: where it is gets told every minute and a half while it plays, and
+      whenever the app leaves the screen, so "carry on" is there next time. The last tenth is left to the real ending. */
+  progress(now) {
+    const o = this.o, v = this.v;
+    if (!o || !v || this.ended || (this.resumeBox && !this.resumeBox.hidden)) return;
+    const len = this.len(), sec = v.currentTime || 0;
+    if (!(len > 0) || sec < 30 || sec > len * 0.9) return;
+    if (!now && Date.now() - (this.toldAt || 0) < 90000) return;
+    this.toldAt = Date.now();
+    Host.emit({ type: 'played', link: o.link || o.url, file: o.file || '', sec, len, watched: false });
+  },
+
   len() { const d = this.v && this.v.duration; return isFinite(d) && d > 0 ? d : 0; },
   isEpisode() { const o = this.o; return !!o && ((o.ctx && o.ctx.type === 'series') || !!Next.ep(o.file) || !!Next.ep(o.title)); },
 
@@ -125,8 +140,9 @@ const TvPlayer = {
     this.audioBtn = b('', 'Audio', '<span>Audio</span>', () => this.audioMenu());
     this.subBtn = b('', 'Subtitles', '<span>Subtitles</span>', () => this.subMenu());
     this.autoBtn = b('.sw', 'Autoplay', '<span>Autoplay</span><i></i>', () => this.setAuto(!this.auto()));
+    this.moreBtn = b('', 'More: speed and sleep timer', '<span>More</span>', () => this.moreMenu());
     this.btns = [b('', 'Back 10 seconds', '<span>−10</span>', () => this.skip(-10)), this.playBtn, b('', 'Forward 30 seconds', '<span>+30</span>', () => this.skip(30)),
-      this.nextBtn, this.audioBtn, this.subBtn, this.autoBtn];
+      this.nextBtn, this.audioBtn, this.subBtn, this.moreBtn, this.autoBtn];
     this.osd = h('div.tvp-osd', null,
       h('div.tvp-head', null, this.titleEl, this.labelEl),
       h('div.tvp-seek', null, this.timeEl, this.bar, this.lenEl),
@@ -155,6 +171,12 @@ const TvPlayer = {
     v.addEventListener('loadedmetadata', () => { this.drawAudio(); this.tick(); });
     this.el.addEventListener('mousemove', () => this.showOsd());   // the Magic Remote's pointer
     addEventListener('keydown', e => this.key(e), true);
+    setInterval(() => { if (this.o && !this.v.paused) this.progress(false); this.sleepCheck(); }, 15000);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden || !this.o) return;
+      this.progress(true);    // leaving the app (Home, the TV going off): say where it is now
+      if (!this.v.paused) this.v.pause();
+    });
     this.drawAuto();
   },
 
@@ -255,7 +277,10 @@ const TvPlayer = {
   finished() {
     this.ended = true;
     this.report(true);
-    if (this.isEpisode() && this.auto()) this.countdown();
+    // the sleep timer: this ending is where the evening stops
+    const sleeping = this.sleepEnd || (this.sleepAt && this.sleepAt - Date.now() < 20000);
+    if (sleeping) { this.sleepEnd = false; this.sleepAt = 0; }
+    if (this.isEpisode() && this.auto() && !sleeping) this.countdown();
     else setTimeout(() => { if (this.ended) this.close(); }, 1500);
   },
 
@@ -284,6 +309,61 @@ const TvPlayer = {
     if (seg) this.skipEl.textContent = 'OK: Skip ' + (seg[0] === 'recap' ? 'recap' : 'intro');
   },
   skipIntro() { if (this.skipSeg) this.seekTo(this.skipSeg[1]); },
+
+  // ------------------------------------------------------------------ more: speed and a sleep timer
+
+  SPEEDS: [0.5, 0.75, 1, 1.25, 1.5, 2],
+  rate: 1, sleepAt: 0, sleepEnd: false,
+
+  moreMenu() {
+    this.openMenu('More', [
+      { label: 'Speed  ·  ' + (this.rate === 1 ? 'normal' : this.rate + '×'), pick: () => this.speedMenu() },
+      { label: 'Sleep timer  ·  ' + this.sleepWords(), pick: () => this.sleepMenu() }]);
+  },
+  speedMenu() {
+    this.openMenu('Speed', this.SPEEDS.map(s => ({ label: s === 1 ? 'Normal' : s + '×', on: s === this.rate, pick: () => this.setRate(s) })));
+  },
+  /** Faster or slower; the TV keeps voices at their own pitch. Not every TV plays at every speed: it says so. */
+  setRate(s) {
+    const v = this.v;
+    this.rate = s;
+    try { v.playbackRate = s; } catch (e) { /* said below */ }
+    setTimeout(() => {
+      if (!this.o) return;
+      if (Math.abs((v.playbackRate || 1) - s) > 0.01) { this.rate = 1; try { v.playbackRate = 1; } catch (e) { /* as it was */ } this.note('This TV can\'t play at ' + s + '×.', true); }
+      else this.note(s === 1 ? 'Normal speed' : 'Speed ' + s + '×');
+    }, 400);
+  },
+  sleepWords() {
+    if (this.sleepEnd) return 'when this ends';
+    if (!this.sleepAt) return 'off';
+    const left = this.sleepAt - Date.now();
+    return left <= 60000 ? 'under a minute' : Math.ceil(left / 60000) + ' min left';
+  },
+  sleepMenu() {
+    const off = !this.sleepAt && !this.sleepEnd;
+    this.openMenu('Sleep timer', [{ label: 'Off', on: off, pick: () => this.setSleep(0, false) }]
+      .concat([15, 30, 45, 60, 90].map(m => ({ label: m + ' minutes', pick: () => this.setSleep(m, false) })))
+      .concat([{ label: 'When this video ends', on: this.sleepEnd, pick: () => this.setSleep(0, true) }]));
+  },
+  setSleep(min, atEnd) {
+    this.sleepEnd = !!atEnd;
+    this.sleepAt = min > 0 ? Date.now() + min * 60000 : 0;
+    this.sleepWarned = false;
+    this.note(atEnd ? 'Pausing when this video ends' : min > 0 ? 'Pausing in ' + min + ' minutes' : 'Sleep timer off');
+  },
+  /** Every few seconds: the timer's minute of warning, then a pause that keeps your place. */
+  sleepCheck() {
+    if (!this.sleepAt || !this.o) return;
+    const left = this.sleepAt - Date.now();
+    if (left <= 0) {
+      this.sleepAt = 0;
+      this.sleepWarned = false;
+      if (!this.v.paused) this.v.pause();
+      this.progress(true);
+      this.note('Sleep timer: paused. Your place is kept.');
+    } else if (left <= 60000 && !this.sleepWarned) { this.sleepWarned = true; this.note('Pausing in a minute'); }
+  },
 
   // ------------------------------------------------------------------ audio
 

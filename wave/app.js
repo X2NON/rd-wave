@@ -10,6 +10,8 @@ const CFG = Object.assign({
   subtitles: 'https://opensubtitles-v3.strem.io',
   version: '1.0'
 }, window.WAVE_CONFIG || {});
+/** Set in an experimental build (experimental.js): its name, date and what it is trying. */
+const EXP = window.WAVE_EXPERIMENTAL && window.WAVE_EXPERIMENTAL.notes ? window.WAVE_EXPERIMENTAL : null;
 const RD_CLIENT_ID = 'X245A4XAIBGVM';   // Real-Debrid's client id for open-source apps
 
 // ------------------------------------------------------------------ small helpers
@@ -1833,6 +1835,7 @@ const Mine = {
     const e = this.get(ctx.imdb) || this.blank(type, meta);
     const vid = Stremio.vid(Object.assign({}, ctx, { type }));
     if (e.vid === vid && m.sec < 30 && !m.watched && e.sec > 30) return;   // opened and closed again: the place stays
+    delete e.fresh; delete e.quiet;   // you are watching it again
     e.type = type;
     if (meta) { e.name = meta.name || e.name; e.poster = meta.poster || e.poster; }
     e.at = Date.now();
@@ -1856,7 +1859,7 @@ const Mine = {
 
   /** Entries in the shape of Stremio's library items, so the same shelves draw them. */
   item(id, e) {
-    return { _id: id, name: e.name, poster: e.poster, type: e.type,
+    return { _id: id, name: e.name, poster: e.poster, type: e.type, fresh: !!e.fresh && e.fresh === e.vid,
       state: { timeOffset: e.sec > 0 ? e.sec * 1000 : (e.vid && e.type === 'series' ? 1 : 0), duration: (e.len || 0) * 1000, video_id: e.vid } };
   },
   continuing(type) {
@@ -1890,6 +1893,7 @@ const Mine = {
     const e = this.get(meta.id) || this.blank(type, meta);
     e.seen = e.seen || {};
     if (on) e.seen[vid] = Date.now(); else delete e.seen[vid];
+    if (on && !e.at) e.at = Date.now();   // ticked by hand: episodes out before today aren't "new" to you
     if (on && e.vid === vid) { e.sec = 0; e.len = 0; e.vid = type === 'series' ? Stremio.after(meta, vid) : null; }
     if (!e.name) e.name = meta.name || '';
     if (!e.poster) e.poster = meta.poster || null;
@@ -1936,9 +1940,57 @@ const Mine = {
     const e = this.get(id);
     if (!e) return;
     e.vid = null; e.sec = 0; e.len = 0;
+    delete e.fresh;
+    if (e.type === 'series') e.quiet = 1;   // taken out by hand: new episodes don't bring it back until you watch it again
     this.tidy(id, e);
+  },
+
+  /** Series you are caught up on: when an episode has aired since you last watched, the show comes back into Continue
+      watching with that episode next, marked New. Asks the catalogue at most every six hours, for the 25 series you
+      watched most recently. Returns the names of the shows that came back. */
+  async airing(force) {
+    if (Stremio.on() || this.asking) return [];
+    if (!force && Date.now() - Store.get('wave.mineAired', 0) < 6 * 3600e3) return [];
+    this.asking = true;
+    const back = [];
+    try {
+      const m = this.all();
+      const ids = Object.keys(m).filter(id => m[id].type === 'series' && !m[id].vid && !m[id].quiet && Object.keys(m[id].seen || {}).length)
+        .sort((a, b) => (m[b].at || 0) - (m[a].at || 0)).slice(0, 25);
+      let asked = 0;
+      for (const id of ids) {
+        let meta = null;
+        try { meta = await Addons.meta('series', id); asked++; } catch (e) { continue; }
+        const e = this.get(id);
+        if (!meta || !e || e.vid || e.quiet) continue;
+        const vids = (meta.videos || []).filter(v => v.season != null && v.season !== 0)
+          .sort((a, b) => a.season - b.season || (a.episode || a.number) - (b.episode || b.number));
+        let far = -1;
+        vids.forEach((v, i) => { if (e.seen[String(v.id)]) far = i; });
+        const n = far >= 0 ? vids[far + 1] : null;
+        // only an episode that came out after you last watched: one you skipped or left behind stays left behind
+        const out = n && n.released ? Date.parse(n.released) : NaN;
+        if (!n || !(out <= Date.now()) || !(out > (e.at || 0)) || e.seen[String(n.id)]) continue;
+        e.vid = String(n.id); e.sec = 0; e.len = 0; e.at = Date.now(); e.fresh = e.vid;
+        if (meta.name) e.name = meta.name;
+        if (meta.poster) e.poster = meta.poster;
+        this.put(id, e);
+        back.push(e.name || 'a series');
+      }
+      if (asked || !ids.length) Store.set('wave.mineAired', Date.now());   // nothing answered (offline): it asks again next time
+    } finally { this.asking = false; }
+    return back;
   }
 };
+/** Now and then (and soon after opening): has a show you are caught up on put out an episode? */
+function mineAiring() {
+  Mine.airing().then(back => {
+    if (back.length === 1) toast('A new episode of ' + back[0] + ' is out. It\'s in Continue watching.');
+    else if (back.length > 1) toast('New episodes are out for ' + back.length + ' of your series. They\'re in Continue watching.');
+  }).catch(e => console.warn('New episodes:', e.message));
+}
+setTimeout(mineAiring, 12000);
+setInterval(mineAiring, 3600e3);
 Host.on('played', m => Mine.played(m).catch(e => console.warn('Library:', e.message)));
 
 /** Where to pick up a film or an episode: Stremio's place when signed in, else the one kept here. */
@@ -2431,7 +2483,7 @@ function updatesTab() {
     else if (Updates.available()) msg.textContent = 'A new version is out: see below.';
     else if (c) msg.textContent = 'You have the newest version.';
     top.append(h('h3', null, 'This version'),
-      h('div.upd-ver', null, 'RD Wave ' + CFG.version),
+      h('div.upd-ver', null, 'RD Wave ' + CFG.version, EXP ? h('span.exptag', null, 'experimental') : null),
       h('div.faint', null, kindName + (c && c.at ? ' · last checked ' + new Date(c.at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '')),
       msg);
     const row = h('div.inline.upd-row');
@@ -2528,12 +2580,15 @@ function updatesTab() {
     }
   }
   past.append(h('h3', null, 'Past updates'), list, pstate, h('div.inline.upd-row', null, more));
+  // an experimental build says what it is trying, above everything from GitHub
+  const trying = EXP ? h('div.section.upd-new', null, h('h3', null, 'What this experimental build is trying'),
+    h('div.faint', null, [EXP.name, fmtDate(EXP.date)].filter(Boolean).join(' · ')), mdView(EXP.notes)) : null;
 
   drawTop();
   drawFresh();
   load();
   if (!Updates.info) Updates.check(false).then(() => { if (top.isConnected) { drawTop(); drawFresh(); } }).catch(() => null);
-  return [top, fresh, past];
+  return [top, trying, fresh, past];
 }
 
 
@@ -2542,7 +2597,7 @@ function aboutSection() {
   const kind = Host.kind === 'pc' ? 'Windows' : Host.kind === 'android' ? 'Android' : Host.lg ? 'LG TV' : 'browser';
   const draw = (busy, note, bad) => {
     sec.innerHTML = '';
-    sec.append(h('h3', null, 'About'), h('div.faint', null, 'RD Wave ' + CFG.version + ' · ' + kind + ' · catalogue by Cinemeta'),
+    sec.append(h('h3', null, 'About'), h('div.faint', null, 'RD Wave ' + CFG.version + (EXP ? ' (experimental build)' : '') + ' · ' + kind + ' · catalogue by Cinemeta'),
       h('div.faint', { style: { fontSize: '12px', marginTop: '6px', maxWidth: '640px', lineHeight: '1.5' } },
         'Soundboard: most sounds CC0 from BigSoundBank (Joseph Sardin) and PDSounds. "Approx 800 Laugh 1" by lonemonk and "Sad Trombone" by Joe Lamb, CC BY 3.0; "DunDunDunnn" by copyc4t, CC BY 4.0; via Wikimedia Commons.'));
     if (Host.kind === 'pc' || (Host.kind === 'web' && !Host.lg)) sec.append(h('div.inline', { style: { marginTop: '12px' } }, btn('', null, 'Keyboard shortcuts', () => keysHelp())));
@@ -2792,6 +2847,7 @@ function stremioShelf(type, title, pick, info, from) {
         const m = /:(\d+):(\d+)$/.exec(s.video_id);
         if (m) p.append(h('div.epbadge', null, 'S' + m[1] + ' E' + m[2]));
       }
+      if (i.fresh) p.append(h('div.newbadge', null, 'NEW'));
       row.append(p);
     });
     return true;
@@ -3772,7 +3828,9 @@ function sourcesPanel(type, id, ctx, title, label) {
   const count = h('span.srccount');
   const head = h('h3', null, h('span', null, label ? 'Sources · ' + label : 'Sources'), count, h('span.grow'), h('span.spinner'));
   const filters = h('div.filters');
-  const panel = h('div.panel', null, head, filters, list);
+  const bestBar = h('div.bestbar');   // one press: the best version that plays at once
+  bestBar.hidden = true;
+  const panel = h('div.panel', null, head, bestBar, filters, list);
   const addons = Addons.sourcesFor(type, id);
   const tctx = Object.assign({ imdb: String(id).split(':')[0] }, ctx);
   if (!addons.length) {
@@ -3823,6 +3881,38 @@ function sourcesPanel(type, id, ctx, title, label) {
       if (!r.el.hidden) shown++;
     });
     count.textContent = rows.length ? (shown === rows.length ? String(rows.length) : shown + ' of ' + rows.length) : '';
+    drawBest();
+  }
+  /** The version "Play best" starts: among those shown that play at once, never a cinema recording or a Dolby-Vision-only
+      copy; the quality you picked last (1080p when you never picked) first; then the order the source listed them in. */
+  function best() {
+    const pref = filter !== 'All' ? filter : wantQ;
+    const rank = q => (pref !== 'All' && q === pref ? 0 : q === '1080p' ? 1 : q === '4K' ? 2 : q === '720p' ? 3 : 4);
+    const ok = rows.filter(r => !r.el.hidden && r.canPlay());
+    return ok.sort((a, b) => rank(a.d.q) - rank(b.d.q) || a.n - b.n)[0] || null;
+  }
+  let bestBusy = false, bestSig = null;
+  function drawBest() {
+    const r = best();
+    const sig = r ? r.n + '|' + bestBusy : '';
+    if (sig === bestSig) return;
+    bestSig = sig;
+    const had = bestBar.contains(document.activeElement);
+    bestBar.innerHTML = '';
+    bestBar.hidden = !r;
+    if (!r) { if (had) { const f = list.querySelector('.src:not([hidden])'); if (f) f.focus({ preventScroll: true }); } return; }
+    const what = [r.d.q, r.d.dvOnly ? '' : r.d.dvHdr ? 'DV HDR' : r.d.hdr, r.d.size, r.d.label || r.who].filter(Boolean).join(' · ');
+    const b = btn('primary', 'play', bestBusy ? 'Starting…' : 'Play best', async () => {
+      if (bestBusy) return;
+      bestBusy = true;
+      drawBest();
+      try { await r.playNow(); } catch (e) { fail(e); }
+      bestBusy = false;
+      drawBest();
+    });
+    b.title = 'Plays the best version that starts at once. Pick a quality below to change what "best" means.';
+    bestBar.append(b, h('span.faint', null, what));
+    if (had) b.focus({ preventScroll: true });
   }
   /** Puts the rows in the chosen order. Copies that look wrong in this player (Dolby Vision alone) and cinema
       recordings always go last, whatever the order. */
@@ -3953,7 +4043,38 @@ function sourcesPanel(type, id, ctx, title, label) {
       draw();
       if (open) { const b = acts.querySelector('.btn'); if (b) b.focus({ preventScroll: true }); }
     });
-    const r = { el, d, draw, n: rows.length };
+    /** Whether this one plays at once (for "Play best"): a link, a torrent played directly, or one Real-Debrid has. */
+    const canPlay = () => {
+      if (d.cam || d.dvOnly) return false;
+      if (d.kind === 'url') return true;
+      if (d.kind !== 'torrent' || !d.hash) return false;
+      if (!RD.hasAuth()) return Torrent.available();
+      const x = Activity.byHash.get(d.hash);
+      if (x && DONE.includes(x.status)) return !ep || Activity.fits(d.hash, ep) !== false || !!d.instant;
+      return !!d.instant && (!x || x.status === 'failed' || FAILED.includes(x.status));
+    };
+    /** Plays it the quickest way there is: adds it to Real-Debrid first when the source says Real-Debrid already has it. */
+    async function playNow() {
+      const bh = s.behaviorHints || {};
+      if (d.kind === 'url') return Player.stream(s.url, title, tctx, bh.filename || '', { binge: bh.bingeGroup });
+      if (!RD.hasAuth()) {   // straight from the torrent: the row's own button shows how it's going
+        if (acts.hidden) el.click();
+        const b = acts.querySelector('.btn.primary');
+        if (b) b.click();
+        return;
+      }
+      let x = Activity.byHash.get(d.hash);
+      const lacks = x && ep && DONE.includes(x.status) && Activity.fits(d.hash, ep) === false;
+      if (!x || lacks || x.status === 'failed' || FAILED.includes(x.status)) {
+        Skips.remember(d.hash, tctx);
+        x = await Activity.add(s, ctx);
+      }
+      if (!DONE.includes(x.status)) { toast('Real-Debrid is fetching it. It will be ready here in a moment.'); return; }
+      await ensureInfo(x);
+      Skips.remember(d.hash, tctx);
+      await Player.playTorrent(x.info, title, undefined, tctx);
+    }
+    const r = { el, d, draw, n: rows.length, canPlay, playNow, who: addon.manifest.name };
     rows.push(r);
     draw();
     return el;
@@ -3967,12 +4088,13 @@ function sourcesPanel(type, id, ctx, title, label) {
     if (!panel.isConnected && rows.length) { off(); return; }   // the page it was on is gone
     rows.forEach(r => r.draw());
     if (only === 'instant') apply();
+    else drawBest();
   });
   const stop = () => off();
   const top = Layer.stack[Layer.stack.length - 1];
   if (top) { const prev = top.cleanup; top.cleanup = () => { stop(); if (prev) prev(); }; }
 
-  Activity.known().then(() => rows.forEach(r => r.draw()));
+  Activity.known().then(() => { rows.forEach(r => r.draw()); drawBest(); });
   Addons.streams(type, id, (addon, streams, err) => {
     if (err) errs.push(addon.manifest.name + ': ' + err.message);
     const usable = streams.filter(s => s && (s.infoHash || s.url));
@@ -3986,7 +4108,7 @@ function sourcesPanel(type, id, ctx, title, label) {
       else if (errs.length) list.append(h('div.empty', { style: { padding: '10px 12px' } }, 'Not answering: ' + errs.join(' · ')));
     }
     if (!$('#layer').contains(document.activeElement) || document.activeElement.classList.contains('back')) {
-      const first = list.querySelector('.src:not([hidden])');
+      const first = bestBar.querySelector('.btn') || list.querySelector('.src:not([hidden])');
       if (first && rows.length === usable.length) first.focus({ preventScroll: true });
     }
   });
@@ -4776,5 +4898,8 @@ function boot() {
     }, 300);
   });
 }
+
+// an experimental build wears a small tag by its name, so it's never mistaken for the normal one beside it
+if (EXP && $('#brand')) $('#brand').append(h('span.exptag', { title: 'An experimental build: Settings → Updates says what it is trying.' }, 'experimental'));
 
 boot();

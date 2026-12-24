@@ -1632,3 +1632,15 @@ body.side::after { display: none; }
   .pv-text { min-width: 0; flex: 1; }
   #whatsnew { left: 12px; right: 12px; bottom: calc(84px + var(--sab, env(safe-area-inset-bottom))); flex-direction: column; align-items: stretch; gap: 10px; max-width: none; }
 }
+
+/* Play best: one press above the sources list */
+.bestbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 0 8px 12px; }
+.bestbar[hidden] { display: none; }
+.bestbar .faint { font-size: 12.5px; }
+.poster .newbadge { position: absolute; right: 8px; top: 8px; z-index: 2; padding: 2px 7px; border-radius: 7px; font-size: 10.5px; font-weight: 600;
+  letter-spacing: .12em; color: #06121a; background: var(--accent); box-shadow: 0 0 14px rgba(var(--glow), .55); }
+
+/* an experimental build's tag: by the name in the corner and beside the version in Settings */
+.exptag { display: inline-block; margin-left: 10px; padding: 2px 8px; border-radius: 8px; font-size: 9.5px; font-weight: 600; letter-spacing: .16em;
+  text-transform: uppercase; vertical-align: middle; color: var(--accent); border: 1px solid rgba(var(--glow), .45); background: rgba(var(--glow), .08); }
+#brand .exptag { margin-left: 0; }

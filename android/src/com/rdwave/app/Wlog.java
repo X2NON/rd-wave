@@ -57,6 +57,7 @@ final class Wlog {
     static final java.util.regex.Pattern NAMED = java.util.regex.Pattern.compile("\\b(realdebrid|alldebrid|premiumize|debridlink|torbox|offcloud|putio|easydebrid|token|apikey|api_key|auth_token|access_token|refresh_token|authKey|password)=[^\\s|/&\"']{6,}", java.util.regex.Pattern.CASE_INSENSITIVE);
     static final java.util.regex.Pattern BEARER = java.util.regex.Pattern.compile("\\bBearer\\s+[A-Za-z0-9._\\-]{8,}", java.util.regex.Pattern.CASE_INSENSITIVE);
     static final java.util.regex.Pattern QUERY = java.util.regex.Pattern.compile("(https?://[^\\s?#\"']+)\\?[^\\s\"']*");
+    static final java.util.regex.Pattern LINK = java.util.regex.Pattern.compile("(https?://[^\\s/\"']*real-debrid\\.com/d/)[^\\s/\"']+", java.util.regex.Pattern.CASE_INSENSITIVE);
     static final java.util.regex.Pattern PATH = java.util.regex.Pattern.compile("(https?://[^\\s/\"']+/)[A-Za-z0-9_\\-=%|.~]{48,}(?=/)");
 
     /** The log goes into problem reports: whatever a caller passes, keys and the private parts of addresses
@@ -67,6 +68,7 @@ final class Wlog {
             s = NAMED.matcher(s).replaceAll("$1=…");
             s = BEARER.matcher(s).replaceAll("Bearer …");
             s = QUERY.matcher(s).replaceAll("$1");
+            s = LINK.matcher(s).replaceAll("$1…");
             s = PATH.matcher(s).replaceAll("$1…");
         } catch (Exception ignored) { }
         return s;
