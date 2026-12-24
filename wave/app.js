@@ -3048,8 +3048,8 @@ function keysHelp() {
     rows([['↑ ↓ ← →', 'Move around'], ['Enter', 'Choose'], ['Esc / Backspace', 'Go back'], ['/', 'Search'], ['?', 'This card']].concat(pc ? [['F11', 'Full screen']] : [])),
     pc ? h('h3', null, 'While a video plays') : null,
     pc ? rows([['Space / K', 'Play or pause'], ['← →', 'Back or on 10 seconds (with Shift: a minute)'], ['↑ ↓', 'Volume'], ['M', 'Mute'], ['F', 'Full screen'],
-      ['A', 'Sound: language'], ['S', 'Subtitles'], ['G / H', 'Subtitles earlier or later'], ['[ / ]', 'Slower or faster'], ['Z', 'Fit the picture'], ['C', 'Crop'],
-      ['I', 'Skip the intro or credits'], ['N', 'Next episode'], ['Tab', 'Details about the video'], ['Home', 'From the start'], ['Esc', 'Close the video']]) : null,
+      ['A', 'Sound: language'], ['S', 'Subtitles'], ['G / H', 'Subtitles earlier or later'], ['[ / ]', 'Slower or faster (voices keep their pitch)'], [', / .', 'Sound earlier or later'], ['Z', 'Fit the picture'], ['C', 'Crop'],
+      ['I', 'Skip the intro or credits'], ['N', 'Next episode'], ['P', 'More: speed, sleep timer, sound timing'], ['Tab', 'Details about the video'], ['Home', 'From the start'], ['Esc', 'Close the video']]) : null,
     h('div.acts', null, btn('primary', null, 'Close', () => done(null)))));
 }
 
