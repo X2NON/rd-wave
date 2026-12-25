@@ -7,6 +7,14 @@ A film and series app for Windows, Android and LG TVs that plays what you find t
 RD Wave asks your Stremio add-ons (such as Torrentio, which you add yourself) for sources, sends the one you
 pick to Real-Debrid, and plays it in its own player. RD Wave ships no sources of its own.
 
+**New in 4.0:** **Play best** starts the best version that can play right away, sources can be sorted and filtered, and My list, watched ticks and new-episode badges work without a Stremio account.
+
+![Play best and the source filters, on a PC and a phone](docs/images/4.0/play-best.jpg)
+
+The player gets speed, a sleep timer and sound timing, and on Android a small window that keeps playing when you press Home.
+
+![The player's More menu, and the small window on Android](docs/images/4.0/player.jpg)
+
 **New in 3.50:** RD Wave is tested on Google TV, and the Android app now installs on TVs and boxes that run 32-bit Android. On a TV, text boxes wait for **OK** before the keyboard comes up and stay in view while you type, and the whole menu fits the screen.
 
 ![RD Wave on Google TV](docs/images/3.50/android-tv.jpg)
@@ -73,7 +81,10 @@ Some files use a sound format the TV can't play (DTS, TrueHD); if a film is sile
 
 - **Player** (libVLC): subtitles and audio remembered by language, online subtitles from OpenSubtitles,
   subtitle delay (G / H), subtitle style (colour, size, outline, shadow, box), crop and aspect ratio
-  remembered per film or show, Skip Intro, Next episode, and pitch-correct speed.
+  remembered per film or show, Skip Intro, Next episode, speed from 0.5× to 2× with the voices
+  kept, a sleep timer, sound timing, and on Android a small window over other apps.
+- **Finding things**: Play best, sources sorted and filtered, browsing by genre, and Continue watching, My list,
+  watched ticks and new episodes kept on the device, with or without Stremio.
 - **Downloads** on the PC go over many connections (aria2) and play while they arrive. Streams play straight
   from Real-Debrid.
 - **Stremio**: sign in to see your library and Continue Watching, with progress saved back.
