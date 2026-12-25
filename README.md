@@ -7,6 +7,10 @@ A film and series app for Windows, Android and LG TVs that plays what you find t
 RD Wave asks your Stremio add-ons (such as Torrentio, which you add yourself) for sources, sends the one you
 pick to Real-Debrid, and plays it in its own player. RD Wave ships no sources of its own.
 
+**New in 4.1:** when the connection drops, or a source can't be reached, the player says so and carries on by itself once it's back, from the same place.
+
+![The player waiting for the connection to come back](docs/images/4.1/carries-on.jpg)
+
 **New in 4.0:** **Play best** starts the best version that can play right away, sources can be sorted and filtered, and My list, watched ticks and new-episode badges work without a Stremio account.
 
 ![Play best and the source filters, on a PC and a phone](docs/images/4.0/play-best.jpg)
