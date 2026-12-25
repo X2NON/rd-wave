@@ -15,10 +15,11 @@ const TvPlayer = {
     this.build();
     const was = document.activeElement;
     if (was && !this.el.contains(was) && was !== document.body) this.backTo = was;   // where the remote goes after
+    if (this.o !== o) this.awayClear();
     this.o = o;
     this.ended = false;
     this.toldAt = Date.now();   // the first word on where it is comes a minute and a half in
-    this.cues = null; this.subOn = null; this.subs = null;
+    this.cues = null; this.subOn = null; this.subs = null; this.sound = 0; this.full = 0; this.lastAt = 0;
     this.closeMenu();
     this.hideUpNext();
     this.el.hidden = false;
@@ -33,6 +34,7 @@ const TvPlayer = {
     v.removeAttribute('src');
     v.load();
     v.src = o.url;
+    this.stalled();
     // where you left it: Stremio's place when signed in, else the one kept on this TV
     const resume = (typeof resumeFor === 'function' ? resumeFor(o.ctx) : Stremio.resumeFor(o.ctx)) || 0;
     if (this.openDone) this.openDone();   // an opening still waiting gives way to this one
@@ -79,6 +81,7 @@ const TvPlayer = {
   close() {
     if (!this.el || this.el.hidden) return;
     this.report(this.ended);
+    this.awayClear();
     this.closeMenu();
     this.hideUpNext();
     const v = this.v;
@@ -101,7 +104,7 @@ const TvPlayer = {
   report(ended) {
     const o = this.o, v = this.v;
     if (!o || !v) return;
-    const len = this.len(), sec = ended ? len : (v.currentTime || 0);
+    const len = this.len(), sec = ended ? len : this.where();
     if (!(len > 0) || sec < 5) return;
     Host.emit({ type: 'played', link: o.link || o.url, file: o.file || '', sec, len, watched: ended || sec > len * 0.9 });
   },
@@ -111,14 +114,14 @@ const TvPlayer = {
   progress(now) {
     const o = this.o, v = this.v;
     if (!o || !v || this.ended || (this.resumeBox && !this.resumeBox.hidden)) return;
-    const len = this.len(), sec = v.currentTime || 0;
+    const len = this.len(), sec = this.where();
     if (!(len > 0) || sec < 30 || sec > len * 0.9) return;
     if (!now && Date.now() - (this.toldAt || 0) < 90000) return;
     this.toldAt = Date.now();
     Host.emit({ type: 'played', link: o.link || o.url, file: o.file || '', sec, len, watched: false });
   },
 
-  len() { const d = this.v && this.v.duration; return isFinite(d) && d > 0 ? d : 0; },
+  len() { if (this.away && this.away.len) return this.away.len; const d = this.v && this.v.duration; return isFinite(d) && d > 0 ? d : 0; },
   isEpisode() { const o = this.o; return !!o && ((o.ctx && o.ctx.type === 'series') || !!Next.ep(o.file) || !!Next.ep(o.title)); },
 
   // ------------------------------------------------------------------ the screen
@@ -167,8 +170,16 @@ const TvPlayer = {
     const v = this.v;
     v.addEventListener('timeupdate', () => this.tick());
     v.addEventListener('progress', () => this.drawBuffered());
-    v.addEventListener('waiting', () => this.spin(true));
-    v.addEventListener('playing', () => { this.spin(false); this.drawPlay(); });
+    v.addEventListener('waiting', () => { this.spin(true); this.stalled(); });
+    v.addEventListener('playing', () => {
+      clearTimeout(this.stallT);
+      const a = this.away;
+      if (a && a.open) {   // it got going again by itself
+        this.away = null; clearTimeout(a.t); this.noteEl.hidden = true;
+        if (a.moved) this.seekTo(a.at);
+      }
+      this.spin(false); this.drawPlay();
+    });
     v.addEventListener('pause', () => {
       this.drawPlay(); this.showOsd(true);
       if (Date.now() - (this.toldAt || 0) > 15000) this.progress(true);   // paused, and the TV may be switched off like this
@@ -176,7 +187,7 @@ const TvPlayer = {
     v.addEventListener('play', () => this.drawPlay());
     v.addEventListener('ended', () => this.finished());
     v.addEventListener('error', () => this.failed());
-    v.addEventListener('loadedmetadata', () => { this.drawAudio(); this.tick(); });
+    v.addEventListener('loadedmetadata', () => { this.full = Math.max(this.full || 0, this.len()); this.drawAudio(); this.tick(); });
     this.el.addEventListener('mousemove', () => this.showOsd());   // the Magic Remote's pointer
     addEventListener('keydown', e => this.key(e), true);
     setInterval(() => { if (this.o && !this.v.paused) this.progress(false); this.sleepCheck(); }, 15000);
@@ -195,7 +206,8 @@ const TvPlayer = {
     this.playBtn.title = p ? 'Play' : 'Pause';
   },
   tick() {
-    const v = this.v, len = this.len(), t = v.currentTime || 0;
+    const len = this.len(), t = this.where();
+    if (!this.away && !this.v.ended && t > 0) this.lastAt = t;
     this.timeEl.textContent = clock(t);
     this.lenEl.textContent = len ? clock(len) : '';
     const f = len ? Math.min(1, t / len) : 0;
@@ -248,31 +260,172 @@ const TvPlayer = {
     this.noteEl.textContent = text;
     this.noteEl.classList.toggle('bad', !!failed);
     clearTimeout(this.noteT);
-    this.noteT = setTimeout(() => { this.noteEl.hidden = true; }, failed ? 8000 : 5000);
+    this.noteT = setTimeout(() => { this.noteEl.hidden = true; if (this.away) this.awaySay(); }, failed ? 8000 : 5000);
+  },
+
+  // ------------------------------------------------------------------ when the connection goes
+  /* At the start or half way: it says so, keeps asking, and carries on from the same place by itself once the video
+     answers again (as the PC's and Android's players do). */
+
+  away: null, returns: 0, backAt: 0, lostAt: -99,
+  AWAY_WAITS: [2, 3, 4, 5, 8, 10, 15],
+  AWAY_FOR: 15 * 60000,   // after this long it waits for OK: nobody wants a film starting by itself at night
+
+  awayClear() { clearTimeout(this.stallT); if (this.away) clearTimeout(this.away.t); this.away = null; this.returns = 0; this.lostAt = -99; if (this.noteEl) this.noteEl.hidden = true; },
+
+  /** Does the link answer? 'up', 'busy', 'off' (nothing does) or 'gone'. */
+  async reach(url) {
+    let st;
+    try { st = (await Host.fetch(url, { headers: { Range: 'bytes=0-0' }, wait: 12000 })).status; }
+    catch (e) {
+      if (/too big/i.test(e.message)) return 'up';   // it sent the video itself
+      // the TV's service couldn't ask: its browser can at least tell whether anything is there
+      try { await window.fetch(url, { method: 'HEAD', mode: 'no-cors' }); return 'up'; } catch (x) { return 'off'; }
+    }
+    return st < 400 || st === 405 ? 'up' : st >= 500 || st === 408 || st === 429 ? 'busy' : 'gone';
+  },
+
+  /** Waiting for more of the video. A TV can go on like that for minutes before it calls it an error: after a few
+      seconds the link is asked, and if nothing answers it says so. */
+  stalled(again) {
+    clearTimeout(this.stallT);
+    this.stallT = setTimeout(async () => {
+      const o = this.o, v = this.v, stuck = () => this.o === o && !this.away && (!v.paused || !this.len()) && !v.error && v.readyState < 3;
+      if (!o || !stuck()) return;
+      const got = await this.reach(o.url);
+      if (!stuck()) return;
+      if (got === 'up') { this.stalled(true); return; }
+      this.away = { at: this.where(), begun: this.len() > 0, len: this.len(), state: got === 'gone' ? 'off' : got, tries: 0, since: Date.now(), t: 0, held: false, open: true };
+      this.awayNext();
+    }, again ? 10000 : 4000);
+  },
+
+  /** The video stopped with an error: is it the connection? The TV says "can't play this format" for that too. */
+  async lost(why) {
+    const o = this.o, at = this.v.ended || !this.v.currentTime ? this.lastAt || 0 : this.where(), begun = this.len() > 0 || this.full > 0;
+    if (this.backAt && Date.now() - this.backAt > 25000) this.returns = 0;
+    this.away = { at, begun, len: Math.max(this.full || 0, this.len()), state: 'off', tries: 0, since: Date.now(), t: 0, held: false };
+    const a = this.away;
+    this.spin(true);
+    const got = await this.reach(o.url);
+    if (this.away !== a || this.o !== o) return;
+    const same = Math.abs(at - this.lostAt) < 5;
+    this.lostAt = at;
+    if (got === 'up' && (!begun || this.returns >= (this.v.ended && same ? 1 : 3))) {   // the link is fine, so it is this file
+      this.awayClear();
+      this.spin(false);
+      this.note(why, true);
+      this.showOsd(true);
+      return;
+    }
+    a.state = got;
+    if (got === 'up') { this.comeBack(); return; }
+    this.awayNext();
+  },
+
+  awayNext() {
+    const a = this.away;
+    if (!a) return;
+    if (this.sleepAt && this.sleepAt <= Date.now()) { this.sleepAt = 0; a.held = true; }
+    if (a.state === 'gone' || Date.now() - a.since > this.AWAY_FOR) a.held = true;
+    this.awaySay();
+    clearTimeout(a.t);
+    if (!a.held) a.t = setTimeout(() => this.awayAsk(), this.AWAY_WAITS[Math.min(a.tries, this.AWAY_WAITS.length - 1)] * 1000);
+  },
+
+  async awayAsk() {
+    const a = this.away, o = this.o;
+    if (!a || !o || a.asking) return;
+    clearTimeout(a.t);
+    if (document.hidden) { a.t = setTimeout(() => this.awayAsk(), 3000); return; }   // nothing starts while another app is up
+    a.asking = true;
+    a.tries++;
+    const got = await this.reach(o.url);
+    a.asking = false;
+    if (this.away !== a || this.o !== o) return;
+    a.state = got;
+    if (got === 'up' && !a.held && !document.hidden) this.comeBack(); else this.awayNext();
+  },
+
+  awaySay() {
+    const a = this.away;
+    if (!a) return;
+    const what = a.state === 'busy' ? 'The video\'s server is busy.' : 'The connection dropped.';
+    this.spin(!a.held);
+    clearTimeout(this.noteT);
+    this.noteEl.hidden = false;
+    this.noteEl.classList.toggle('bad', a.held);
+    this.noteEl.textContent = a.state === 'gone' ? 'This link doesn\'t work any more. Go back and pick another source.'
+      : a.held ? what + ' Press OK on Play to try again.'
+      : what + (a.begun ? ' It carries on by itself when ' : ' It starts by itself when ') + (a.state === 'busy' ? 'it answers.' : 'the connection is back.');
+  },
+
+  /** The video answers again: opened afresh, from where it was, with the sound track that was on. */
+  comeBack() {
+    const a = this.away, o = this.o, v = this.v;
+    if (a.open && !a.moved && !v.error && !a.waited) {   // still open: it gets a moment to go on by itself
+      a.waited = true;
+      a.t = setTimeout(() => { if (this.away === a) this.comeBack(); }, 4000);
+      return;
+    }
+    this.away = null;
+    this.returns++;
+    this.backAt = Date.now();
+    this.noteEl.hidden = true;
+    if (!a.begun) { this.open(o); return; }
+    const on = this.sound || 0;
+    v.src = o.url;
+    v.addEventListener('loadedmetadata', () => {
+      if (this.o !== o) return;
+      if ((this.rate || 1) !== 1) try { v.playbackRate = this.rate; } catch (e) { /* this TV plays at its own speed */ }
+      const t = this.tracks();
+      if (on > 0 && t[on]) t.forEach((x, i) => { x.enabled = i === on; });
+      this.start(a.at);
+    }, { once: true });
+  },
+
+  /** Where it is, or will carry on. */
+  where() { return this.away ? this.away.at : this.cutShort() ? this.lastAt : (this.v && this.v.currentTime) || 0; },
+
+  /** It "ended", but long before its length: a stream that broke off, or a copy that isn't whole. */
+  cutShort() {
+    const full = this.full || 0;
+    return !!(this.v && this.v.ended && full > 0 && (this.lastAt || 0) < full - (full < 1440 ? Math.min(90, full / 8) : Math.max(90, full / 30)));
   },
 
   failed() {
     const e = this.v.error;
-    if (!this.o || !e) return;
+    if (this.away) this.away.open = false;
+    if (!this.o || !e || this.away) return;
     this.spin(false);
     const why = e.code === 4 ? 'This TV can\'t play this file\'s format. Try another source: MP4 or MKV with H.264 or H.265 video and AAC or Dolby Digital sound play on every LG TV.'
       : e.code === 2 ? 'The video stopped coming in. Check the TV\'s internet connection, then try again.'
       : 'The TV couldn\'t play this (error ' + e.code + '). Try another source.';
-    this.note(why, true);
     this.showOsd(true);
+    this.lost(why);
   },
 
   // ------------------------------------------------------------------ playing
 
   toggle() {
     const v = this.v;
+    if (this.away) {   // Play, while it waits: asks at once
+      const a = this.away;
+      if (a.held) { a.held = false; a.since = Date.now(); }
+      a.tries = 0;
+      if (a.state === 'gone') a.state = 'off';
+      this.awaySay();
+      this.awayAsk();
+      return;
+    }
     if (v.paused) { const p = v.play(); if (p && p.catch) p.catch(() => {}); }
     else v.pause();
   },
-  skip(sec) { this.seekTo((this.v.currentTime || 0) + sec); },
+  skip(sec) { this.seekTo(this.where() + sec); },
   seekTo(t) {
     const len = this.len();
     t = Math.max(0, len ? Math.min(len - 1, t) : t);
+    if (this.away) { this.away.at = t; this.away.moved = true; this.tick(); return; }   // it carries on from there once it is back
     try { this.v.currentTime = t; } catch (e) { return; }
     this.tick();
   },
@@ -283,6 +436,9 @@ const TvPlayer = {
     Next.go({ id: Date.now(), file: this.o.file || '', title: this.o.title || '', link: this.o.link || '' });
   },
   finished() {
+    if (this.away) return;
+    // a stream that breaks off "ends" too (and the browser then calls that its length): only the real end counts
+    if (this.cutShort()) { this.lost('This copy stops here. Go back and pick another source.'); return; }
     this.ended = true;
     this.report(true);
     // the sleep timer: this ending is where the evening stops
@@ -363,6 +519,7 @@ const TvPlayer = {
   /** Every few seconds: the timer's minute of warning, then a pause that keeps your place. */
   sleepCheck() {
     if (!this.sleepAt || !this.o) return;
+    if (this.away && !this.away.held && this.sleepAt <= Date.now()) { this.awayNext(); return; }
     const left = this.sleepAt - Date.now();
     if (left <= 0) {
       this.sleepAt = 0;
@@ -380,7 +537,7 @@ const TvPlayer = {
   audioMenu() {
     const t = this.tracks();
     if (t.length < 2) { this.note('This video has one sound track.'); return; }
-    this.openMenu('Audio', t.map((x, i) => ({ label: trackName(x, i), on: x.enabled, pick: () => { t.forEach((y, j) => { y.enabled = j === i; }); } })));
+    this.openMenu('Audio', t.map((x, i) => ({ label: trackName(x, i), on: x.enabled, pick: () => { t.forEach((y, j) => { y.enabled = j === i; }); this.sound = i; } })));
   },
 
   // ------------------------------------------------------------------ subtitles

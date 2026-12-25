@@ -130,11 +130,13 @@ namespace RdPlayer
             {
                 LibVlc.libvlc_media_player_set_time(vlc.Mp, restartAt);
                 Paths.Log("player: carried on at " + Fmt.Clock(restartAt / 1000.0) + " after the stream broke off");
+                settleAt = restartAt;
+                settleUntil = DateTime.Now.AddSeconds(30);
                 restartAt = 0;
             }
             // nothing heard about the next episode for ten minutes: the wait is over
             if (nextNote != null && nextSpin && (DateTime.Now - nextSaidAt).TotalMinutes > 10) { nextNote = null; nextSpin = false; Status(null, false); }
-            if (sleepAt != default(DateTime) && !req.Room)
+            if (sleepAt != default(DateTime) && !req.Room && !away)   // while the connection is gone, AwayTick minds it
             {
                 double left = (sleepAt - DateTime.Now).TotalSeconds;
                 if (left <= 0)

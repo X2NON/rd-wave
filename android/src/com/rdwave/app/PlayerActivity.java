@@ -274,6 +274,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         broke = false; resumeHold = false; offerUnseen = false; offered = 0; speedApplied = false; audioDelayApplied = false; sleepWarned = false;
         brokeAt = -1; shortEnd = false; toldWatched = false; reopened = false; onlineChosen = onlineAgain = -1; onlinePicked = false; freshLoad = true; opens++;
         sleepAtEnd = false;       // "when this video ends" was about the one before
+        awayReset();
         autoTried = false;
         autoAt = lastPos = 0;
         reported = false;
@@ -483,7 +484,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         if (!started) {
             started = true;
             begin();
-        } else if (wasPlaying && !ended && !room) {
+        } else if (wasPlaying && !ended && !room && !away) {
             mp.play();
         }
         ui.removeCallbacks(tick);
@@ -529,10 +530,11 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         }
         if (u.startsWith("/")) return new Media(lib, u);
         String s = u;
+        relayed = null;
         // a torrent played directly is served on this phone already (Torrent.java): no relay in between
         boolean torrent = u.matches("^http://127\\.0\\.0\\.1:\\d+/[0-9a-f]{40}/\\d+/.*");
         if (!torrent && (u.startsWith("http://") || u.startsWith("https://"))) {
-            try { s = Relay.get().wrap(u); } catch (Exception e) { Wlog.w(TAG, "relay unavailable: " + e); }
+            try { s = relayed = Relay.get().wrap(u); } catch (Exception e) { Wlog.w(TAG, "relay unavailable: " + e); }
         }
         return new Media(lib, Uri.parse(s));
     }
@@ -701,8 +703,11 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         return resumeHold;
     }
 
+    /** How close to its length a video's real end is: its last 90 seconds or its last thirtieth; for a short one, its last eighth. */
+    long endMargin() { return length < 1440000 ? Math.min(90000, length / 8) : Math.max(90000, length / 30); }
+
     /** Where it is: where it last played when the stream broke off. */
-    long placeMs() { return broke || (shortEnd && ended) ? lastPos : mp.getTime(); }
+    long placeMs() { return away ? awayAt : settleAt > 0 ? settleAt : broke || (shortEnd && ended) ? lastPos : mp.getTime(); }
 
     void savePosition() {
         if (mp == null || length <= 0 || room || resumeHeld()) return;
@@ -796,6 +801,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
                 buffering = false;
                 ended = false;
                 broke = false;
+                failed = false;
                 autoTried = false;
                 autoAt = 0;
                 errorText = null;
@@ -832,7 +838,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
             case MediaPlayer.Event.EndReached:
                 ended = true;
                 // a stream that broke off "ends" too: only the video's real end clears the place and counts as watched
-                broke = !room && !isLocal() && length > 0 && lastPos < length - Math.max(90000, length / 30) && !(stopSec > 0 && lastPos >= (stopSec - 30) * 1000);
+                broke = !room && !isLocal() && length > 0 && lastPos < length - endMargin() && !(stopSec > 0 && lastPos >= (stopSec - 30) * 1000);
                 if (broke && brokeAt >= 0 && Math.abs(lastPos - brokeAt) < 5000) {
                     // twice at the same place: this copy is cut short (or its length is wrong). Not a dropped connection,
                     // and not a video seen to its end either.
@@ -850,6 +856,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
                 break;
             case MediaPlayer.Event.EncounteredError:
                 opening = false;
+                failed = true;
                 errorText = isLocal() ? "This file couldn't be played." : "This couldn't be played. The link may have expired; go back and press Play again.";
                 keepAwake(false);
                 if (nextNote != null && nextSpin) nextNote = null;
@@ -867,7 +874,9 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         public void run() {
             long t = mp.getTime();
             if (length <= 0) length = mp.getLength();
-            if (t > 0 && mp.isPlaying()) lastPos = t;
+            if (settleAt > 0 && t > 0 && (t >= settleAt - 15000 || SystemClock.uptimeMillis() > settleUntil)) settleAt = 0;
+            if (t > 0 && mp.isPlaying() && !away && settleAt == 0) lastPos = t;
+            if (away) t = awayAt;
             if (!seek.scrubbing && length > 0) seek.set(t / (float) length);
             tTime.setText(clock(t));
             tLeft.setText(length > 0 ? "−" + clock(Math.max(0, length - t)) : "");
@@ -892,13 +901,146 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
                 Wlog.i(TAG, "the next episode never arrived");
                 nextNote = null; nextSpin = false; sleepCarry = false;
             }
-            keepAwake(mp.isPlaying());
+            keepAwake(mp.isPlaying() || (away && !awayHeld));
+            checkAway();
             extrasTick();
             updateSkip(t);
             refreshStatus();
             ui.postDelayed(this, 250);
         }
     };
+
+    // ------------------------------------------------------------------ when the connection goes
+
+    /* At the start or half way: the player says so, keeps asking, and carries on from the same place by itself once
+       the video answers again (as on the PC: PlayerAway.cs). */
+    static final int[] AWAY_WAITS = { 2, 3, 4, 5, 8, 10, 15 };
+    static final long AWAY_FOR = 15 * 60000;     // after this long it waits for Play: nobody wants a film starting by itself at night
+    String relayed;               // the address VLC has open, when it goes through Relay
+    boolean away, awayBusy, awayHeld, awayStuck, awayMoved, cutHere, neverOn;
+    boolean failed;               // VLC gave up on it
+    long awayAt, awaySince, awayNext, awayBack, backAt;
+    int awayTries, awayReturns, awayGen;
+    long seenAt = -1, seenLife;
+    long settleAt, settleUntil;   // opened again at this place, and not there yet: VLC says 0 meanwhile
+
+    void awayReset() {
+        away = awayHeld = awayStuck = awayMoved = cutHere = neverOn = failed = false;
+        awayReturns = awayTries = 0; awayBack = 0; seenLife = 0; settleAt = 0; awayGen++;
+    }
+
+    void checkAway() {
+        if (room || relayed == null) return;
+        long now = SystemClock.uptimeMillis(), t = mp.getTime();
+        boolean halted = failed || ended, paused = !halted && !opening && !buffering && !mp.isPlaying();
+        boolean life = t != seenAt;
+        if (life || paused || seenLife == 0) { seenAt = t; seenLife = now; }
+        Relay.Trouble f = Relay.trouble(relayed);
+        if (away) {
+            if (awayStuck && halted) awayStuck = false;
+            if (awayStuck && life && f == null) {      // it got going again without being opened afresh
+                away = awayStuck = false;
+                Wlog.i(TAG, "the connection is back after " + (now - awaySince) / 1000 + " s, and the video carried on");
+                if (awayMoved) mp.setTime(awayAt);
+            } else awayTick(f, now);
+            return;
+        }
+        boolean stuck = !halted && !life && now - seenLife > 2500 && f != null;
+        if (!stuck && !halted) {
+            if (awayReturns > 0 && now - backAt > 25000 && mp.isPlaying()) { awayReturns = awayTries = 0; }
+            return;
+        }
+        boolean really = ended && length > 0 && lastPos >= length - endMargin();
+        // VLC plays out what it had fetched first, so the end can come after the connection is back: early is early
+        boolean quiet = f == null;   // nothing went wrong on the way: once more, and then it is the copy
+        if (f == null && ended && length > 0 && !really) { f = new Relay.Trouble(); f.passing = true; }
+        if (f == null || really || (stopSec > 0 && lastPos >= (stopSec - 30) * 1000)) return;
+        long at = length > 0 ? lastPos : 0;
+        // the server answers each time: a copy that plays and stops at the same place ends there; one that never gets going is let be
+        boolean same = Math.abs(at - awayAt) < 5000;
+        cutHere = at > 0 && same && (quiet ? awayReturns >= 1 : awayReturns >= 3 && settleAt == 0);
+        neverOn = !cutHere && awayReturns >= 5 && same;
+        away = true;
+        awayHeld = cutHere || neverOn;
+        awayStuck = stuck;
+        awayMoved = false;
+        awayBack = 0;
+        awayAt = at;
+        ended = broke = shortEnd = false;
+        errorText = null;
+        brokeAt = -1;
+        autoAt = 0;
+        if (awayReturns == 0) awaySince = now;
+        awayNext = now + (awayReturns == 0 ? 1000 : AWAY_WAITS[Math.min(awayReturns, AWAY_WAITS.length - 1)] * 1000L);
+        if (awayHeld) Wlog.w(TAG, "stopped at " + clock(at) + " " + (awayReturns + 1) + " times: " + (cutHere ? "this copy stops here" : "it never gets going"));
+        else Wlog.w(TAG, "the connection to the video is gone at " + clock(at) + (f.code > 0 ? " (the server answered " + f.code + ")" : "") + (f.passing ? "; trying again by itself" : ""));
+        savePosition();
+        showControls(true);
+    }
+
+    void awayTick(Relay.Trouble f, long now) {
+        if (!awayBusy && !awayHeld && f != null) {
+            boolean asleep = sleepAt != 0 && sleepAt <= SystemClock.elapsedRealtime();
+            if (asleep) sleepAt = 0;
+            if (!f.passing || asleep || now - awaySince >= AWAY_FOR) {
+                awayHeld = true;
+                Wlog.i(TAG, "stopped trying: " + (!f.passing ? "the link is gone (" + f.code + ")" : asleep ? "the sleep timer" : "15 minutes"));
+            }
+        }
+        if (awayBack != 0) {
+            // the server answers: a video VLC still has open gets a moment to go on by itself
+            if (!awayStuck || awayMoved || now - awayBack > 4000) comeBack();
+            return;
+        }
+        if (awayBusy || awayHeld || now < awayNext) return;
+        awayBusy = true;
+        awayTries++;
+        final String target = relayed;
+        final int gen = awayGen;
+        Thread th = new Thread(() -> {
+            final boolean ok = Relay.again(target);
+            ui.post(() -> {
+                awayBusy = false;
+                if (gen != awayGen || !away || mp == null || mp.isReleased()) return;
+                if (ok) awayBack = SystemClock.uptimeMillis();
+                else awayNext = SystemClock.uptimeMillis() + AWAY_WAITS[Math.min(awayTries, AWAY_WAITS.length) - 1] * 1000L;
+            });
+        }, "away");
+        th.setDaemon(true);
+        th.start();
+    }
+
+    String awayWords() {
+        Relay.Trouble f = Relay.trouble(relayed);
+        if (awayHeld && cutHere) return "This copy stops here. Go back and pick another source.";
+        if (awayHeld && neverOn) return "It keeps breaking off here. Press play to try again, or pick another source.";
+        if (awayHeld && f != null && !f.passing) return "This link doesn't work any more. Go back and pick another source.";
+        String who = f != null && f.who != null ? f.who + " can't be reached." : f != null && f.code > 0 ? "The video's server is busy." : "The connection dropped.";
+        if (awayHeld) return who + " Press play to try again.";
+        return who + (length > 0 || awayAt > 0 ? " It carries on by itself when " : " It starts by itself when ") + (f != null && f.code > 0 ? "it answers." : "the connection is back.");
+    }
+
+    /** Play, while it waits: asks at once. */
+    void awayNow() {
+        Relay.Trouble f = Relay.trouble(relayed);
+        if (awayHeld) { awaySince = SystemClock.uptimeMillis(); awayReturns = 0; if (f != null) f.passing = true; }
+        awayHeld = cutHere = neverOn = false;
+        awayTries = 0;
+        awayBack = 0;
+        awayNext = SystemClock.uptimeMillis();
+        flash.show(Btn.PLAY);
+        touch();
+        refreshStatus();
+    }
+
+    void comeBack() {
+        away = awayStuck = failed = false;
+        awayReturns++;
+        backAt = SystemClock.uptimeMillis();
+        seenLife = 0;
+        Wlog.i(TAG, "the connection is back after " + (backAt - awaySince) / 1000 + " s (" + awayTries + (awayTries == 1 ? " try)" : " tries)"));
+        reopen(awayAt <= 0 && length <= 0 && startSec >= 1 ? (long) (startSec * 1000) : awayAt);
+    }
 
     // ------------------------------------------------------------------ the middle: the ring and a line of text
 
@@ -907,6 +1049,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
 
     void refreshStatus() {
         if (nextNote != null) { status(nextNote.isEmpty() ? null : nextNote, nextSpin); return; }
+        if (away) { status(awayWords(), !awayHeld); return; }
         if (errorText != null) { status(errorText, false); return; }
         if (ended) { atEnd(); return; }
         boolean wait = !ended && ((opening && !(room && everShown)) || (buffering && SystemClock.uptimeMillis() - bufferSince > 450) || waitingNow);
@@ -916,7 +1059,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
     /** The end: with Autoplay on, five seconds' notice and then the next episode (once; it isn't asked for again if
         there's none). Playing again, turning Autoplay off or leaving the player stops the count. */
     void atEnd() {
-        boolean really = length > 0 && lastPos >= length - Math.max(90000, length / 30);
+        boolean really = length > 0 && lastPos >= length - endMargin();
         if (sleepHoldsEnd() && really && !autoTried) {   // the sleep timer: this is where the evening stops
             autoTried = true; sleepAtEnd = false; sleepAt = 0;
             Wlog.i(TAG, "the end, and the sleep timer stops here");
@@ -1105,6 +1248,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
 
     void toggle() {
         if (debug) Wlog.i(TAG, "toggle: " + (mp.isPlaying() ? "pausing" : "playing"));
+        if (away) { awayNow(); return; }
         if (ended) {
             // after a stream that broke off, it carries on where it was; after the real end, from the start
             long from = broke ? lastPos : 0;
@@ -1149,6 +1293,8 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
             onlineTrack.clear(); trackNames.clear(); onlineAutoTried = false;
             audioDelayApplied = false; speedApplied = false; playingSince = 0;
             lastPos = ms;
+            settleAt = Math.max(0, ms);
+            settleUntil = SystemClock.uptimeMillis() + 30000;
             reopened = ms >= 1000;
             opening = true;
             mp.play();
@@ -1161,7 +1307,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
     }
 
     void seekBy(long ms) {
-        long t = Math.max(0, (ended ? (broke || shortEnd ? lastPos : length) : mp.getTime()) + ms);
+        long t = Math.max(0, (away ? awayAt : ended ? (broke || shortEnd ? lastPos : length) : mp.getTime()) + ms);
         if (length > 0) t = Math.min(length - 1000, t);
         seekTo(t);
         osd((ms < 0 ? "−" : "+") + Math.abs(ms / 1000) + " s   ·   " + clock(t));
@@ -1201,7 +1347,9 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
     /** Goes to ms; in a room, tells everyone, and waits there if that part hasn't arrived yet. */
     void seekTo(long ms) {
         if (length > 0) ms = Math.max(0, Math.min(length - 500, ms));
+        if (away) { awayAt = lastPos = Math.max(0, ms); awayMoved = true; return; }   // it carries on from there once it is back
         if (ended && !room) { reopen(ms); return; }   // VLC doesn't move once a video is over: it is opened again there
+        settleAt = 0;
         mp.setTime(ms);
         if (!room) lastPos = ms;   // dragged to the very end, it can be over before the next tick reads the place
         if (room) {
@@ -2210,7 +2358,13 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
 
     // ------------------------------------------------------------------ continue watching
 
-    final Runnable resumeTimeout = () -> hideResume(true);
+    final Runnable resumeTimeout = new Runnable() {
+        @Override
+        public void run() {
+            if (away && !isFinishing()) ui.postDelayed(this, 6000);   // nothing plays yet: the offer stands until it does
+            else hideResume(true);
+        }
+    };
 
     void showResume(final double sec) {
         resumeBox.removeAllViews();
@@ -2226,7 +2380,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
         LinearLayout row = new LinearLayout(this);
         offered = sec;
         resumeHold = true;
-        row.addView(pill("Continue", true, () -> { resumeHold = false; mp.setTime((long) (sec * 1000)); Wlog.i(TAG, "resumed at " + clock((long) (sec * 1000))); hideResume(true); }));
+        row.addView(pill("Continue", true, () -> { resumeHold = false; if (away) seekTo((long) (sec * 1000)); else mp.setTime((long) (sec * 1000)); Wlog.i(TAG, "resumed at " + clock((long) (sec * 1000))); hideResume(true); }));
         row.addView(pill("From the start", false, () -> { resumeHold = false; hideResume(true); }));
         resumeBox.addView(row);
         resumeBox.setVisibility(View.VISIBLE);
@@ -2586,7 +2740,7 @@ public class PlayerActivity extends Activity implements MediaPlayer.EventListene
             if (audioDelayMs() != 0) mp.setAudioDelay(audioDelayMs() * 1000);
             if (subDelayMs != 0) mp.setSpuDelay(subDelayMs * 1000);   // after the same video was opened again
         }
-        if (sleepAt != 0 && !room) {
+        if (sleepAt != 0 && !room && !away) {   // while the connection is gone, awayTick minds it
             long left = sleepAt - now;
             if (left <= 0 && nextNote != null && nextSpin) return;   // the next episode is on its way: it pauses as that arrives
             if (left <= 0) {

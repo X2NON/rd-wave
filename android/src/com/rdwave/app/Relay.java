@@ -233,6 +233,7 @@ final class Relay {
                 src.resolve();
             } catch (IOException e) {
                 Wlog.w(TAG, "resolve: " + e);
+                src.fault = explain(e);
                 head(out, 502, "Bad Gateway", null, 0);
                 return;
             }
@@ -308,6 +309,85 @@ final class Relay {
         }
     }
 
+    // ------------------------------------------------------------------ a link that stops answering
+
+    /** Why a video can't be fetched just now. */
+    static final class Trouble {
+        boolean passing;            // the connection, or a busy server: worth trying again (else the link itself is gone)
+        int code;                   // what the server answered, 0 when nothing did
+        volatile String who;        // the service that can't be reached, once known
+    }
+
+    static final class Answered extends IOException {
+        final int code;
+        Answered(int code) { super("The server answered " + code); this.code = code; }
+    }
+
+    static Trouble explain(IOException e) {
+        Trouble t = new Trouble();
+        t.code = e instanceof Answered ? ((Answered) e).code : 0;
+        t.passing = t.code == 0 || t.code >= 500 || t.code == 408 || t.code == 429;
+        return t;
+    }
+
+    private static Source find(String wrapped) {
+        Relay r = instance;
+        if (r == null || wrapped == null) return null;
+        String at = "http://127.0.0.1:" + r.port + "/v/";
+        if (!wrapped.startsWith(at)) return null;
+        String id = wrapped.substring(at.length());
+        int slash = id.indexOf('/');
+        return r.sources.get(slash >= 0 ? id.substring(0, slash) : id);
+    }
+
+    /** What is wrong with a link the player opened through here; null when nothing is known to be. */
+    static Trouble trouble(String wrapped) {
+        Source s = find(wrapped);
+        return s == null ? null : s.fault;
+    }
+
+    /** Asks for the video again: the file itself, or a fresh way to it from the link it came from. True once it
+        answers; the player can open its address again then. Not for the main thread. */
+    static boolean again(String wrapped) {
+        Source s = find(wrapped);
+        if (s == null) return true;
+        if (s.url != null) {
+            Source same = new Source(s.url);
+            try {
+                same.resolve(10000);
+                if (same.size == s.size) { s.fault = null; return true; }
+            } catch (IOException ignored) { }
+        }
+        Source fresh = new Source(s.original);
+        try {
+            fresh.resolve(15000);
+        } catch (IOException e) {
+            Trouble t = explain(e), was = s.fault;
+            t.who = was != null && was.who != null ? was.who : t.code == 0 ? whoIsAway(s.original) : null;
+            s.fault = t;
+            return false;
+        }
+        if (s.size > 0 && fresh.size != s.size) {
+            // Some services answer with a short clip saying it didn't work: another file isn't this video come back.
+            Trouble t = new Trouble();
+            t.passing = true;
+            s.fault = t;
+            return false;
+        }
+        synchronized (s) { s.size = fresh.size; s.ranges = fresh.ranges; s.type = fresh.type; s.url = fresh.url; s.fault = null; }
+        return true;
+    }
+
+    /** The name of the service a link starts at, if that is what can't be reached (null: it is reached, or not known). */
+    private static String whoIsAway(String link) {
+        try {
+            URL u = new URL(link);
+            String h = u.getHost().toLowerCase(Locale.ROOT);
+            try { Net.request("HEAD", new URL(u, "/"), new HashMap<>(), null, 6000).close(); return null; }
+            catch (IOException e) { return h.contains("torrentio") ? "Torrentio" : h.equals("real-debrid.com") || h.endsWith(".real-debrid.com") ? "Real-Debrid" : null; }
+        } catch (Exception e) { return null; }
+    }
+
     // ------------------------------------------------------------------ a link, resolved once
 
     static final class Source {
@@ -318,18 +398,32 @@ final class Relay {
         volatile boolean tails;     // the server ignores where a range ends: fewer, bigger requests
         String type;
 
+        volatile Trouble fault;     // why the video last stopped coming (null: it comes)
+
         Source(String original) { this.original = original; }
+
+        /** The file itself didn't answer. Even "gone" may only mean this way to it ran out, so a fresh one is asked for. */
+        void lost(IOException e) {
+            Trouble t = explain(e), was = fault;
+            if (!original.equals(url)) t.passing = true;
+            if (was != null) t.who = was.who;
+            fault = t;
+        }
 
         /** Follows redirects to the file itself and learns its size and whether it takes ranges. */
         synchronized void resolve() throws IOException {
             if (url != null) return;
+            resolve(30000);
+        }
+
+        private void resolve(int ms) throws IOException {
             String target = original;
             for (int hop = 0; hop < 8; hop++) {
                 URL u = new URL(target);
                 Map<String, String> h = new HashMap<>();
                 h.put("Range", "bytes=0-0");
                 h.put("Accept-Encoding", "identity");
-                Net.Response r = Net.request("GET", u, h, null, 30000);
+                Net.Response r = Net.request("GET", u, h, null, ms);
                 try {
                     if (r.code >= 300 && r.code < 400 && r.header("location") != null) {
                         target = new URL(u, r.header("location")).toString();
@@ -346,7 +440,7 @@ final class Relay {
                         size = r.length;
                         ranges = false;
                     } else {
-                        throw new IOException("The server answered " + r.code);
+                        throw new Answered(r.code);
                     }
                     type = r.header("content-type");
                     url = target;
@@ -431,6 +525,7 @@ final class Relay {
                     c.close();
                     return pos;
                 }
+                src.fault = null;
             } catch (IOException e) {
                 return pos;
             }
@@ -500,7 +595,7 @@ final class Relay {
                         w = f;
                         continue;
                     }
-                    if (s.failed != null) throw s.failed;
+                    if (s.failed != null) { src.lost(s.failed); throw s.failed; }
                     if (System.currentTimeMillis() - s.moved > STALL_MS) s.kick();
                     try { Thread.sleep(15); } catch (InterruptedException e) { throw new IOException("Stopped."); }
                 }
@@ -554,9 +649,10 @@ final class Relay {
                     if (r.code != 206 || Seg0.start(r.header("content-range")) != a) {
                         c.close();
                         mine.set(null);
-                        last = new IOException("The server answered " + r.code + " for " + a + "-" + b);
-                        Wlog.w(TAG, last.getMessage());
+                        last = new Answered(r.code);
+                        Wlog.w(TAG, last.getMessage() + " for " + a + "-" + b);
                         if (r.code == 403 || r.code == 404 || r.code == 410) break;   // the link itself is gone
+                        if (attempt > 0) src.lost(last);
                         pause(attempt);
                         continue;
                     }
@@ -567,6 +663,7 @@ final class Relay {
                         if (n < 0) throw new java.io.EOFException("The connection ended early.");
                         s.filled += n;
                         s.moved = System.currentTimeMillis();
+                        if (src.fault != null) src.fault = null;
                     }
                     // Servers that send past the end asked for (to the end of the file) can't take another request on this connection.
                     if (debug) Wlog.i(TAG, "stretch at " + (s.start >> 20) + " MB: " + (need >> 10) + " KB, set-up " + (t1 - t0) + " ms, then "
@@ -582,6 +679,7 @@ final class Relay {
                     if (!stopped) Wlog.w(TAG, "fill " + s.start + "+" + s.filled + ", try " + (attempt + 1) + ": " + e);
                     if (c != null) c.close();
                     mine.set(null);
+                    if (attempt > 0 && !stopped) src.lost(e);
                     pause(attempt);
                 }
             }

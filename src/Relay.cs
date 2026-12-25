@@ -321,7 +321,121 @@ namespace RdPlayer
             public bool Ranges, Tails;
             public string Type;
             public readonly SemaphoreSlim Gate = new SemaphoreSlim(1);
+            public volatile Trouble Fault;        // why the video last stopped coming (null: it comes)
             public Source(string u) { Original = u; }
+
+            /// <summary>The file itself didn't answer. Even "gone" may only mean this way to it ran out, so a fresh one is asked for.</summary>
+            public void Lost(Exception ex)
+            {
+                Trouble t = Explain(ex), was = Fault;
+                if (Url != Original) t.Passing = true;
+                if (was != null) t.Who = was.Who;
+                Fault = t;
+            }
+        }
+
+        // ------------------------------------------------------------------ a link that stops answering
+
+        /// <summary>Why a video can't be fetched just now.</summary>
+        public class Trouble
+        {
+            public bool Passing;     // the connection, or a busy server: worth trying again (else the link itself is gone)
+            public int Code;         // what the server answered, 0 when nothing did
+            public volatile string Who;       // the service that can't be reached, once known
+        }
+
+        class Answered : Exception
+        {
+            public readonly int Code;
+            public Answered(int code) : base("The server answered " + code) { Code = code; }
+        }
+
+        static Trouble Explain(Exception ex)
+        {
+            Answered a = ex as Answered;
+            if (a == null) return new Trouble { Passing = true };
+            return new Trouble { Code = a.Code, Passing = a.Code >= 500 || a.Code == 408 || a.Code == 429 };
+        }
+
+        Source Find(string wrapped)
+        {
+            string at = "http://127.0.0.1:" + Port + "/v/";
+            if (wrapped == null || !wrapped.StartsWith(at, StringComparison.Ordinal)) return null;
+            string id = wrapped.Substring(at.Length);
+            int slash = id.IndexOf('/');
+            Source s;
+            lock (sources) sources.TryGetValue(slash >= 0 ? id.Substring(0, slash) : id, out s);
+            return s;
+        }
+
+        /// <summary>What is wrong with a link the player opened through here; null when nothing is known to be.</summary>
+        public static Trouble TroubleWith(string wrapped)
+        {
+            Relay r;
+            lock (typeof(Relay)) r = instance;
+            Source s = r == null ? null : r.Find(wrapped);
+            return s == null ? null : s.Fault;
+        }
+
+        /// <summary>Is this a link the player opened through here?</summary>
+        public static bool Knows(string wrapped)
+        {
+            Relay r;
+            lock (typeof(Relay)) r = instance;
+            return r != null && r.Find(wrapped) != null;
+        }
+
+        /// <summary>Asks for the video again: the file itself, or a fresh way to it from the link it came from.
+        /// True once it answers; the player can open its address again then.</summary>
+        public static async Task<bool> Again(string wrapped)
+        {
+            Relay r;
+            lock (typeof(Relay)) r = instance;
+            Source s = r == null ? null : r.Find(wrapped);
+            if (s == null) return true;
+            if (s.Url != null)
+            {
+                Source same = new Source(s.Url);
+                try
+                {
+                    await r.Resolve(same, 10000);
+                    if (same.Size == s.Size) { s.Fault = null; return true; }
+                }
+                catch (Exception) { }
+            }
+            Source fresh = new Source(s.Original);
+            Exception failed = null;
+            try { await r.Resolve(fresh, 15000); }
+            catch (Exception ex) { failed = ex; }
+            if (failed == null)
+            {
+                // Some services answer with a short clip saying it didn't work: another file isn't this video come back.
+                if (s.Size > 0 && fresh.Size != s.Size) { s.Fault = new Trouble { Passing = true }; return false; }
+                await s.Gate.WaitAsync();
+                s.Size = fresh.Size; s.Ranges = fresh.Ranges; s.Type = fresh.Type; s.Url = fresh.Url;
+                s.Fault = null;
+                s.Gate.Release();
+                return true;
+            }
+            Trouble t = Explain(failed), was = s.Fault;
+            t.Who = was != null && was.Who != null ? was.Who : t.Code == 0 ? await r.WhoIsAway(s.Original) : null;
+            s.Fault = t;
+            return false;
+        }
+
+        /// <summary>The name of the service a link starts at, if that is what can't be reached (null: it is reached, or not known).</summary>
+        async Task<string> WhoIsAway(string url)
+        {
+            Uri u = new Uri(url);
+            try
+            {
+                using (CancellationTokenSource t = new CancellationTokenSource(6000))
+                using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Head, u.GetLeftPart(UriPartial.Authority) + "/"))
+                using (await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, t.Token)) return null;
+            }
+            catch (Exception) { }
+            string h = u.Host.ToLowerInvariant();
+            return h.Contains("torrentio") ? "Torrentio" : h == "real-debrid.com" || h.EndsWith(".real-debrid.com", StringComparison.Ordinal) ? "Real-Debrid" : null;
         }
 
         static readonly Regex RangeRx = new Regex(@"bytes=(\d*)-(\d*)");
@@ -351,12 +465,13 @@ namespace RdPlayer
                         lock (sources) sources.TryGetValue(slash >= 0 ? rest.Substring(0, slash) : rest, out src);
                     }
                     if (src == null || (method != "GET" && method != "HEAD")) { await Head(ns, 404, "Not Found", null, 0); return; }
-                    string failed = null;
-                    try { await Resolve(src); }
-                    catch (Exception ex) { failed = ex.Message; }
+                    Exception failed = null;
+                    try { await Resolve(src, 30000); }
+                    catch (Exception ex) { failed = ex; }
                     if (failed != null)
                     {
-                        Paths.Log("relay: couldn't open the link: " + failed);
+                        src.Fault = Explain(failed);
+                        Paths.Log("relay: couldn't open the link: " + (failed is HttpRequestException && failed.InnerException != null ? failed.InnerException.Message : failed.Message));
                         await Head(ns, 502, "Bad Gateway", null, 0);
                         return;
                     }
@@ -416,7 +531,7 @@ namespace RdPlayer
         }
 
         /// <summary>Follows redirects to the file itself and learns its size and whether it takes ranges.</summary>
-        async Task Resolve(Source src)
+        async Task Resolve(Source src, int ms)
         {
             await src.Gate.WaitAsync();
             try
@@ -425,7 +540,8 @@ namespace RdPlayer
                 using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Get, src.Original))
                 {
                     req.Headers.Range = new RangeHeaderValue(0, 0);
-                    using (HttpResponseMessage r = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead))
+                    using (CancellationTokenSource limit = new CancellationTokenSource(ms))
+                    using (HttpResponseMessage r = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, limit.Token))
                     {
                         int code = (int)r.StatusCode;
                         if (code == 206 && r.Content.Headers.ContentRange != null && r.Content.Headers.ContentRange.Length.HasValue)
@@ -438,7 +554,7 @@ namespace RdPlayer
                             src.Size = r.Content.Headers.ContentLength ?? -1;
                             src.Ranges = false;
                         }
-                        else throw new Exception("The server answered " + code);
+                        else throw new Answered(code);
                         if (r.Content.Headers.ContentType != null) src.Type = r.Content.Headers.ContentType.ToString();
                         src.Url = r.RequestMessage.RequestUri.ToString();
                     }
@@ -562,6 +678,7 @@ namespace RdPlayer
                     using (CancellationTokenSource t = new CancellationTokenSource(15000))
                         r = await relay.http.SendAsync(Ranged(from, to), HttpCompletionOption.ResponseHeadersRead, t.Token);
                     if (StartOf(r) != from) { r.Dispose(); return pos; }
+                    src.Fault = null;
                     body = await r.Content.ReadAsStreamAsync();
                 }
                 catch (Exception)
@@ -665,7 +782,12 @@ namespace RdPlayer
                             w = f;
                             continue;
                         }
-                        if (cur.Failed != null) throw new IOException("The link stopped answering: " + cur.Failed.Message);
+                        if (cur.Failed != null)
+                        {
+                            src.Lost(cur.Failed);
+                            Paths.Log("relay: the link stopped answering: " + cur.Failed.Message);
+                            throw new IOException("The link stopped answering");
+                        }
                         if (DateTime.UtcNow.Ticks - Interlocked.Read(ref cur.Moved) > StallMs * TimeSpan.TicksPerMillisecond) cur.Kick();
                         await Task.Delay(15);
                     }
@@ -703,7 +825,7 @@ namespace RdPlayer
                             int code = (int)r.StatusCode;
                             if (StartOf(r) != a)
                             {
-                                last = new Exception("The server answered " + code);
+                                last = new Answered(code);
                                 if (code == 403 || code == 404 || code == 410) break;   // the link itself is gone
                             }
                             else
@@ -722,7 +844,11 @@ namespace RdPlayer
                         {
                             if (r != null) r.Dispose();
                         }
-                        if (s.Filled < s.Len && !stop.IsCancellationRequested) await Task.Delay(300 * (attempt + 1));
+                        if (s.Filled < s.Len && !stop.IsCancellationRequested)
+                        {
+                            if (attempt > 0 && last != null) src.Lost(last);
+                            await Task.Delay(300 * (attempt + 1));
+                        }
                     }
                     if (s.Filled < s.Len) s.Failed = last ?? new Exception("Stopped.");
                 }
@@ -738,6 +864,7 @@ namespace RdPlayer
                 {
                     int n = await body.ReadAsync(s.Buf, s.Filled, Math.Min(65536, s.Len - s.Filled));
                     if (n <= 0) throw new IOException("The connection ended early.");
+                    if (src.Fault != null) src.Fault = null;
                     s.Filled += n;
                     Interlocked.Exchange(ref s.Moved, DateTime.UtcNow.Ticks);
                 }
